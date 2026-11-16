@@ -1,0 +1,148 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
+import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
+import type { PlatformDatabase } from '../database.js'
+import { activeModules } from '../licensing/claims.js'
+import { createTravelApplications } from '../travel/applications.js'
+import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
+
+// Travel registration is registration-and-print only (no approval flow), exactly like the legacy service.
+//   school staff   /api/schools/:schoolUid/travel/...    admin, HR and finance of the school
+//   public by QR   /api/public/travel/...                no login; random slug, rate limited
+//   desktop        /api/integration/applications...      token; legacy field names and numeric ids
+const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
+  if (response.headersSent) { next(error); return }
+  const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
+  if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
+  else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
+  else if (error instanceof Error && /[一-龥]/.test(error.message)) response.status(400).json({ error: 'rejected', message: error.message })
+  else response.status(500).json({ error: 'travel_unavailable' })
+}
+
+const staff = ['school_admin', 'school_hr', 'school_finance']
+const access = (response: Response) => response.locals.access as SchoolAccess
+const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
+const query = (request: Request, key: string) => typeof request.query[key] === 'string' ? request.query[key] as string : undefined
+
+export function createTravelRouter(db: PlatformDatabase, options: GateOptions) {
+  const router = express.Router({ mergeParams: true })
+  const gate = createSchoolGate(options)
+  const travel = createTravelApplications(db, options.now)
+  const json = [(request: Request, response: Response, next: () => void) => {
+    if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
+    else next()
+  }, express.json({ limit: '256kb', inflate: false })]
+  const notFound = (response: Response) => response.status(404).json({ error: 'application_not_found' })
+
+  router.get('/applications', gate.requireSchool(staff, 'travel'), (request, response) => {
+    response.json(travel.list(access(response).school.schoolUid, { month: query(request, 'month'), keyword: query(request, 'keyword'), status: query(request, 'status') }))
+  })
+  router.get('/applications/:uid', gate.requireSchool(staff, 'travel'), (request, response) => {
+    const found = travel.detail(access(response).school.schoolUid, String(request.params.uid))
+    if (found) response.json(found); else notFound(response)
+  })
+  router.post('/applications', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), ...json, (request, response) => {
+    const body = object(request.body)
+    if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
+    const { school, accountUid } = access(response)
+    response.status(201).json(travel.create(school.schoolUid, accountUid, body, 'web'))
+  })
+  router.put('/applications/:uid', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), ...json, (request, response) => {
+    const body = object(request.body)
+    if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
+    const saved = travel.update(access(response).school.schoolUid, String(request.params.uid), body)
+    if (saved) response.json(saved); else notFound(response)
+  })
+  router.delete('/applications/:uid', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), (request, response) => {
+    if (travel.remove(access(response).school.schoolUid, String(request.params.uid))) response.json({ success: true }); else notFound(response)
+  })
+
+  router.get('/settings', gate.requireSchool(staff, 'travel'), (_request, response) => {
+    const { school } = access(response)
+    response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid) })
+  })
+  router.put('/settings', gate.requireSchool(['school_admin'], 'travel', true), ...json, (request, response) => {
+    const body = object(request.body)
+    if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
+    response.json({ settings: travel.saveSettings(access(response).school.schoolUid, body) })
+  })
+  router.post('/qr/reset', gate.requireSchool(['school_admin'], 'travel', true), (_request, response) => {
+    response.json({ qrSlug: travel.qrSlug(access(response).school.schoolUid, true) })
+  })
+  router.use(handleError)
+  return router
+}
+
+// A small in-memory limiter. Behind a proxy every client shares one socket address, so the first forwarded address is
+// used for the per-client limit; the global limit does not depend on it.
+function limiter(now: () => number) {
+  const hits = new Map<string, number[]>()
+  return (key: string, limit: number, windowMs: number) => {
+    const time = now()
+    const recent = (hits.get(key) ?? []).filter(stamp => time - stamp < windowMs)
+    if (recent.length >= limit) { hits.set(key, recent); return false }
+    hits.set(key, [...recent, time])
+    return true
+  }
+}
+
+export function createTravelPublicRouter(db: PlatformDatabase, options: { now: () => number; licenseEnforcement?: boolean }) {
+  const router = express.Router()
+  const travel = createTravelApplications(db, options.now)
+  const allow = limiter(options.now)
+  const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
+  const eligible = (schoolUid: string) => !options.licenseEnforcement || !hasLicensing() || activeModules(db, schoolUid, options.now()).includes('travel')
+
+  router.get('/school', (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const uid = travel.schoolBySlug(query(request, 's') ?? '')
+    const name = uid ? db.prepare<[string], string>('SELECT name FROM org_schools WHERE school_uid = ?').pluck().get(uid) : undefined
+    if (!uid || !name) { response.status(404).json({ error: 'school_not_found' }); return }
+    response.json({ school_name: name })
+  })
+  router.post('/applications', express.json({ limit: '256kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const forwarded = request.get('X-Forwarded-For')?.split(',')[0].trim()
+    const client = forwarded || request.socket.remoteAddress || 'unknown'
+    if (!allow('pub:' + client, 10, 60_000) || !allow('pub:all', 120, 60_000)) { response.status(429).json({ error: 'too_many_requests', message: '提交过于频繁，请稍后再试' }); return }
+    const body = object(request.body)
+    const slug = typeof body?.school_slug === 'string' ? body.school_slug : ''
+    const uid = body && travel.schoolBySlug(slug)
+    if (!body || !uid || !eligible(uid)) { response.status(403).json({ error: 'school_unavailable', message: '该学校未开通或授权已过期，暂不能提交差旅登记' }); return }
+    response.json(travel.create(uid, null, body, 'qr'))
+  })
+  router.use(handleError)
+  return router
+}
+
+export function createTravelIntegrationRouter(db: PlatformDatabase, token: string, now: () => number) {
+  const router = express.Router()
+  const travel = createTravelApplications(db, now)
+  const digest = (value: string) => createHash('sha256').update(value).digest()
+  const expected = digest(token)
+  const authorized = (request: Request) => {
+    const header = /^Bearer\s+(.+)$/i.exec((request.get('Authorization') ?? '').trim())
+    const provided = (header ? header[1] : request.get('X-Integration-Token') ?? '').trim()
+    return provided !== '' && timingSafeEqual(digest(provided), expected)
+  }
+  const deny = (response: Response) => response.status(403).json({ success: false, error: '集成令牌无效或未配置' })
+  const fail = (response: Response, error: unknown) => response.status(400).json({ success: false, error: error instanceof Error ? error.message : String(error) })
+
+  router.get('/applications', (request, response) => {
+    if (!authorized(request)) { deny(response); return }
+    response.set('Cache-Control', 'no-store')
+    response.json({ success: true, data: travel.integrationList({ status: query(request, 'status'), month: query(request, 'month'), schoolCode: query(request, 'school_code'), keyword: query(request, 'keyword') }) })
+  })
+  router.post('/applications/:id/reimbursed', (request, response) => {
+    if (!authorized(request)) { deny(response); return }
+    fail(response, new Error('差旅已改为登记打印模式，不再标记报销状态'))
+  })
+  router.delete('/applications/:id', (request, response) => {
+    if (!authorized(request)) { deny(response); return }
+    try {
+      const id = Number(request.params.id)
+      response.json({ success: true, data: travel.integrationDelete(id, query(request, 'school_code') ?? '') })
+    } catch (error) { fail(response, error) }
+  })
+  router.use(handleError)
+  return router
+}

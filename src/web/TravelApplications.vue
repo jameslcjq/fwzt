@@ -1,0 +1,174 @@
+<script setup lang="ts">
+import { ElButton, ElInput } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import GenericTable, { type Column } from './GenericTable.vue'
+import TravelForm, { type TravelPayload } from './TravelForm.vue'
+import { isRecord } from './api'
+import { describeSchoolError, schoolRequest } from './school-api'
+
+const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const emit = defineEmits<{ expired: [] }>()
+
+const canWrite = computed(() => props.roles.includes('school_admin') || props.roles.includes('school_hr'))
+const isAdmin = computed(() => props.roles.includes('school_admin'))
+const columns: Column[] = [
+  { key: 'applicationNo', label: '登记编号' }, { key: 'applicantName', label: '出差人' }, { key: 'department', label: '部门' },
+  { key: 'dates', label: '出差日期' }, { key: 'totalDays', label: '天数' }, { key: 'totalAmount', label: '金额（元）' }, { key: 'sourceChannel', label: '来源', format: v => v === 'qr' ? '扫码登记' : '网页登记' },
+]
+const applications = ref<Record<string, unknown>[]>([])
+const filter = reactive({ month: '', keyword: '' })
+const editing = ref<{ uid?: string; initial?: Partial<TravelPayload> } | null>(null)
+const settings = ref<Record<string, string>>({})
+const qrSlug = ref('')
+const settingsForm = reactive({ defaultTransport: '', defaultAllowanceStandard: '', approverName: '', handlerName: '' })
+const showSettings = ref(false)
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+
+const rows = computed(() => applications.value.map(item => ({ ...item, dates: item.startDate ? (item.startDate === item.endDate ? item.startDate : item.startDate + ' 至 ' + item.endDate) : '—' })))
+const registerLink = computed(() => qrSlug.value ? window.location.origin + '/travel/register?s=' + qrSlug.value : '')
+
+async function run(action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  notice.value = ''
+  try {
+    await action()
+  } catch (failure) {
+    if (failure && typeof failure === 'object' && 'status' in failure && failure.status === 401) emit('expired')
+    else error.value = describeSchoolError(failure)
+  } finally {
+    busy.value = false
+  }
+}
+
+async function load() {
+  const query = new URLSearchParams()
+  if (filter.month) query.set('month', filter.month)
+  if (filter.keyword.trim()) query.set('keyword', filter.keyword.trim())
+  const data = await schoolRequest(props.schoolUid, 'travel/applications' + (query.toString() ? '?' + query.toString() : ''))
+  if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected applications response')
+  applications.value = data
+}
+
+async function loadSettings() {
+  const data = await schoolRequest(props.schoolUid, 'travel/settings')
+  if (!isRecord(data) || !isRecord(data.settings) || typeof data.qrSlug !== 'string') throw new Error('Unexpected settings response')
+  settings.value = data.settings as Record<string, string>
+  qrSlug.value = data.qrSlug
+  Object.assign(settingsForm, { defaultTransport: settings.value.defaultTransport ?? '', defaultAllowanceStandard: settings.value.defaultAllowanceStandard ?? '',
+    approverName: settings.value.approverName ?? '', handlerName: settings.value.handlerName ?? '' })
+}
+
+function edit(item?: Record<string, unknown>) {
+  if (!item) { editing.value = { initial: {} }; return }
+  void run(async () => {
+    const detail = await schoolRequest(props.schoolUid, 'travel/applications/' + encodeURIComponent(String(item.uid)))
+    if (!isRecord(detail) || !Array.isArray(detail.lines)) throw new Error('Unexpected detail response')
+    editing.value = { uid: String(item.uid), initial: { applicant_name: String(detail.applicantName), department: String(detail.department ?? ''), transport: String(detail.transport ?? ''),
+      traveler_count: Number(detail.travelerCount), remark: String(detail.remark ?? ''), lines: detail.lines as Record<string, string | number>[] } }
+  })
+}
+
+function save(payload: TravelPayload) {
+  const target = editing.value
+  if (!target) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'travel/applications' + (target.uid ? '/' + encodeURIComponent(target.uid) : ''), { method: target.uid ? 'PUT' : 'POST', body: payload })
+    notice.value = target.uid ? '差旅登记已更新。' : '差旅登记已保存。'
+    editing.value = null
+    await load()
+  })
+}
+
+function remove(item: Record<string, unknown>) {
+  if (!window.confirm('确认删除登记 ' + item.applicationNo + '？删除后不再显示。')) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'travel/applications/' + encodeURIComponent(String(item.uid)), { method: 'DELETE' })
+    notice.value = '已删除 ' + item.applicationNo + '。'
+    await load()
+  })
+}
+
+function saveSettings() {
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'travel/settings', { method: 'PUT', body: { ...settingsForm } })
+    notice.value = '差旅设置已保存。'
+    await loadSettings()
+  })
+}
+
+function resetQr() {
+  if (!window.confirm('重置后，已经印出去的旧二维码立即失效。确认重置？')) return
+  void run(async () => {
+    const data = await schoolRequest(props.schoolUid, 'travel/qr/reset', { method: 'POST', body: {} })
+    if (!isRecord(data) || typeof data.qrSlug !== 'string') throw new Error('Unexpected reset response')
+    qrSlug.value = data.qrSlug
+    notice.value = '二维码链接已重置。'
+  })
+}
+
+onMounted(() => { void run(async () => { await load(); await loadSettings() }) })
+</script>
+
+<template>
+  <section class="travel-page" aria-labelledby="travel-title">
+    <h2 id="travel-title" class="page-subtitle">差旅登记</h2>
+    <p v-if="busy" role="status">正在处理…</p>
+    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+
+    <template v-if="!editing">
+      <form class="filter-bar" @submit.prevent="run(load)">
+        <div class="ui-field"><label for="travel-month">出差月份</label><input id="travel-month" v-model="filter.month" type="month" :disabled="busy"></div>
+        <div class="ui-field"><label for="travel-keyword">关键字</label><ElInput id="travel-keyword" v-model="filter.keyword" clearable :disabled="busy" placeholder="编号、姓名、地点、事由" /></div>
+        <ElButton native-type="submit" :disabled="busy">查询</ElButton>
+        <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="edit()">新增登记</ElButton>
+      </form>
+      <GenericTable :columns="columns" :rows="rows" empty="没有找到差旅登记。" />
+      <ul v-if="canWrite && applications.length" class="row-actions">
+        <li v-for="item in applications" :key="String(item.uid)">
+          <span>{{ item.applicationNo }} · {{ item.applicantName }}</span>
+          <ElButton size="small" :disabled="busy" @click="edit(item)">编辑</ElButton>
+          <ElButton size="small" :disabled="busy" @click="remove(item)">删除</ElButton>
+        </li>
+      </ul>
+      <p class="hint">打印由工资报账软件完成；网页只做登记和查看。</p>
+
+      <section v-if="isAdmin" class="ui-panel settings" aria-labelledby="travel-settings-title">
+        <div class="ui-panel-head"><h3 id="travel-settings-title">本校差旅设置</h3></div>
+        <ElButton @click="showSettings = !showSettings">{{ showSettings ? '收起' : '展开' }}</ElButton>
+        <template v-if="showSettings">
+          <div class="ui-field"><label for="ts-transport">默认交通工具</label><ElInput id="ts-transport" v-model="settingsForm.defaultTransport" :disabled="busy" /></div>
+          <div class="ui-field"><label for="ts-standard">默认补助标准（元/天）</label><ElInput id="ts-standard" v-model="settingsForm.defaultAllowanceStandard" type="number" min="0" :disabled="busy" /></div>
+          <div class="ui-field"><label for="ts-approver">审批人</label><ElInput id="ts-approver" v-model="settingsForm.approverName" :disabled="busy" /></div>
+          <div class="ui-field"><label for="ts-handler">经办人</label><ElInput id="ts-handler" v-model="settingsForm.handlerName" :disabled="busy" /></div>
+          <ElButton type="primary" :disabled="busy" @click="saveSettings">保存设置</ElButton>
+          <div class="ui-field"><label for="ts-link">教师扫码登记链接</label><ElInput id="ts-link" :model-value="registerLink" readonly /></div>
+          <ElButton :disabled="busy" @click="resetQr">重置二维码链接</ElButton>
+        </template>
+      </section>
+    </template>
+
+    <section v-else class="ui-panel edit-panel" aria-labelledby="travel-edit-title">
+      <div class="ui-panel-head"><h3 id="travel-edit-title">{{ editing.uid ? '编辑差旅登记' : '新增差旅登记' }}</h3></div>
+      <TravelForm :busy="busy" :initial="editing.initial" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" @submit="save" @cancel="editing = null" />
+    </section>
+  </section>
+</template>
+
+<style scoped>
+.page-subtitle { margin: 0 0 0.75rem; font-size: 1rem; }
+.travel-page { display: grid; gap: 0.75rem; max-width: 64rem; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
+.filter-bar .el-button { margin-left: 0; }
+.filter-bar input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
+.row-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
+.row-actions li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.row-actions .el-button, .settings .el-button { margin-left: 0; }
+.settings, .edit-panel { padding: 1rem; display: grid; gap: 0.75rem; max-width: 40rem; }
+.settings h3, .edit-panel h3 { margin: 0; font-size: 0.95rem; }
+.hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
+</style>

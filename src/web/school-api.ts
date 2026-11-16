@@ -19,7 +19,7 @@ export function describeSchoolError(error: unknown): string {
   return '暂时无法办理，请稍后再试。'
 }
 
-export async function schoolRequest(schoolUid: string, path: string, options: { method?: 'GET' | 'POST'; body?: unknown; requestId?: string } = {}): Promise<unknown> {
+export async function schoolRequest(schoolUid: string, path: string, options: { method?: 'GET' | 'POST' | 'PUT' | 'DELETE'; body?: unknown; requestId?: string } = {}): Promise<unknown> {
   const response = await fetch('/api/schools/' + encodeURIComponent(schoolUid) + '/' + path, {
     method: options.method ?? 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json', ...(options.requestId ? { 'X-Request-Id': options.requestId } : {}) },

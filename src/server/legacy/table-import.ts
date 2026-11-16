@@ -19,6 +19,8 @@ export interface ColumnSpec {
   ref?: string
   // school/account: what to do when the legacy value has no mapping.
   unmapped?: 'issue' | 'null'
+  // Used when the legacy row has no value (the target column is NOT NULL with a default).
+  defaultValue?: string | number
 }
 
 export interface TableSpec {
@@ -133,6 +135,7 @@ function run(db: PlatformDatabase, input: TablePackage, commit: boolean): Import
           if (found) value = found.target
           else flag('unknown-reference', column.column)
         }
+        if (value === null && column.defaultValue !== undefined) value = column.defaultValue
         columns.push(column.column)
         values.push(value)
       }

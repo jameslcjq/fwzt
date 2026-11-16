@@ -57,12 +57,13 @@ export const travelSpecs: TableSpec[] = [
     text('remark'), text('rejection_reason'), text('batch_no'), int('approval_print_count', true), text('approval_printed_at'),
     int('reimbursement_print_count', true), text('reimbursement_printed_at'), account('created_by_account_uid', 'created_by'),
     text('created_at', true), text('updated_at', true), text('submitted_at'), text('approved_at'), text('archived_at'),
+    int('seq', false, 'id'), text('deleted_at'),
   ], { extraColumn: 'extra_json' }),
   travel('travel_trip_lines', ['id'], [
     ref('application_uid', 'application_id', 'travel_applications'), text('travel_date', true), text('start_place', true), text('end_place', true),
     text('purpose', true), real('days', true), real('allowance_standard', true), real('allowance_amount', true), real('transport_fee', true),
     real('hotel_fee', true), real('meal_allowance', true), real('city_transport_fee', true), real('insurance_fee', true), real('ticket_fee', true),
-    real('line_amount', true), int('sort_order', true),
+    real('line_amount', true), int('sort_order', true), { ...real('meeting_fee'), defaultValue: 0 }, { ...real('hotel_nights'), defaultValue: 0 },
   ], { extraColumn: 'extra_json' }),
   travel('travel_approval_logs', ['id'], [
     ref('application_uid', 'application_id', 'travel_applications'), text('step_name', true), text('approver_name', true), text('decision', true),

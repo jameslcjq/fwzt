@@ -13,7 +13,7 @@ const school = (id: string, system = 'travel', table = 'schools') => ({ system, 
 const alice = '11010119900101004X'
 
 function setup(t: TestContext) {
-  const db = openPlatformDatabase(':memory:', 13)
+  const db = openPlatformDatabase(':memory:', 15)
   t.after(() => db.close())
   initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
   registerSchool(db, { uid: 's1', name: '虚构学校一', sources: [school('1'), school('u1', 'fpgl', 'units'), school('虚构学校一', 'fund', 'schools')],
@@ -56,9 +56,10 @@ test('travel data keeps parents, children, unknown columns and approval history'
   const report = importTables(db, travelPackage())
   assert.deepEqual([report.inserted, report.existing], [8, 0])
   assert.deepEqual([count('travel_applications'), count('travel_trip_lines'), count('travel_approval_logs'), count('travel_settings'), count('travel_school_settings')], [2, 3, 1, 1, 1])
-  const lines = db.prepare<[], { extra_json: string | null; application_uid: string }>('SELECT extra_json, application_uid FROM travel_trip_lines ORDER BY sort_order').all()
-  assert.deepEqual(JSON.parse(lines[0].extra_json ?? '{}'), { hotel_nights: 1 })
-  assert.equal(lines[1].extra_json, null)
+  const lines = db.prepare<[], { extra_json: string | null; application_uid: string; hotel_nights: number; meeting_fee: number }>('SELECT extra_json, application_uid, hotel_nights, meeting_fee FROM travel_trip_lines ORDER BY sort_order').all()
+  assert.deepEqual([lines[0].hotel_nights, lines[1].hotel_nights, lines[0].meeting_fee], [1, 0, 0])
+  assert.equal(lines[0].extra_json, null)
+  assert.deepEqual(db.prepare<[], { seq: number }>('SELECT seq FROM travel_applications ORDER BY seq').all().map(row => row.seq), [1, 2])
   assert.equal(lines[0].application_uid, lines[1].application_uid)
   const owner = db.prepare<[], { school_uid: string; created_by_account_uid: string }>("SELECT school_uid, created_by_account_uid FROM travel_applications WHERE application_no = 'T20262'").get()
   assert.equal(owner?.school_uid, 's2')

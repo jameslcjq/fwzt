@@ -13,6 +13,7 @@ import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
 import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
+import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRouter } from './travel-routes.js'
 import type { TrustedKeys } from '../licensing/claims.js'
 import type { PersonKeys } from '../people/person-import.js'
 import type { createBackupService } from '../backup.js'
@@ -27,6 +28,8 @@ interface PlatformAppOptions {
   bureauCollect?: boolean
   bureauSchools?: boolean
   hr?: boolean
+  travel?: boolean
+  travelIntegrationToken?: string
   identityKeys?: PersonKeys
   licenseClaims?: TrustedKeys
   licenseEnforcement?: boolean
@@ -65,6 +68,10 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if ((options.licenseClaims !== undefined || options.licenseEnforcement === true) && (db.readonly || !hasMigration.get(14))) {
     throw new Error('Licensing requires a writable database with migration 014')
   }
+  if ((options.travel === true || options.travelIntegrationToken !== undefined) && (db.readonly || !hasMigration.get(15))) {
+    throw new Error('Travel requires a writable database with migration 015')
+  }
+  if (options.travelIntegrationToken !== undefined && options.travelIntegrationToken.length < 24) throw new Error('The travel integration token must be at least 24 characters')
   const registryAuth = options.bureauRegistryAuth === true
   if (registryAuth && (db.readonly || !hasMigration.get(4) || !hasMigration.get(6) || (!db.memory && !hasMigration.get(5)))) {
     throw new Error('Registry key authentication requires a writable database with migrations 004, 005 and 006')
@@ -94,6 +101,11 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.hr === true) {
     app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
   }
+  if (options.travel === true) {
+    app.use('/api/schools/:schoolUid/travel', createTravelRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+    app.use('/api/public/travel', createTravelPublicRouter(db, { now, licenseEnforcement: options.licenseEnforcement === true }))
+  }
+  if (options.travelIntegrationToken !== undefined) app.use('/api/integration', createTravelIntegrationRouter(db, options.travelIntegrationToken, now))
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {
@@ -105,7 +117,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.webDirectory !== undefined) {
     const webDirectory = resolve(options.webDirectory)
     app.use('/assets', express.static(join(webDirectory, 'assets'), { immutable: true, maxAge: '1y', index: false }))
-    app.get(publicFormPreview === undefined && !registryAuth ? '/' : ['/', '/form/:schoolCode'], (_request, response) => {
+    const pages = ['/', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : [])]
+    app.get(pages, (_request, response) => {
       response.set('Cache-Control', 'no-store').sendFile(join(webDirectory, 'index.html'))
     })
   }

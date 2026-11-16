@@ -61,6 +61,7 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
       { scope: 'school', schoolSource: primary, role: 'school_hr' },
       { scope: 'school', schoolSource: primary, role: 'approver' },
       { scope: 'school', schoolSource: primary, role: 'school_finance' },
+      { scope: 'school', schoolSource: primary, role: 'school_admin' },
       { scope: 'school', schoolSource: secondary, role: 'school_finance' },
       { scope: 'region', role: 'bureau_operator' },
     ],
@@ -101,13 +102,13 @@ if (!values.cert || !values.key || !Number.isInteger(port) || port < 1024 || por
 const tls = { cert: readFileSync(values.cert), key: readFileSync(values.key) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 14)
+const db = openPlatformDatabase(':memory:', 15)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 seed(db, values['force-change'])
 const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
 const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
-  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, identityKeys: previewKeys,
+  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, identityKeys: previewKeys, travel: true, travelIntegrationToken: 'preview-integration-token-0123456789',
   bureauPublicFormPreview: formKey ? [
     { schoolUid: 'preview-secondary', schoolCode: '000002', keyDigest: desktopReportDigest(formKey) },
   ] : undefined,

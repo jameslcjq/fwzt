@@ -14,16 +14,17 @@ import { travelMigration } from './migrations/011-travel.js'
 import { invoicesMigration } from './migrations/012-invoices.js'
 import { fundMigration } from './migrations/013-fund.js'
 import { licensingMigration } from './migrations/014-licensing.js'
+import { travelFieldsMigration } from './migrations/015-travel-fields.js'
 
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15
 const migrations = [
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
   peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
-  licensingMigration,
+  licensingMigration, travelFieldsMigration,
 ].map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),
