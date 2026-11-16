@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import type { PlatformDatabase } from '../database.js'
 import { decryptIdentityNumber } from './identity-cipher.js'
 import { identityNumberDigest } from './identity-number.js'
+import { assertKeyId } from './key-state.js'
 import type { PersonKeys } from './person-import.js'
 
 // One 32-byte master secret per region (custody rules: doc/密钥保管方案-20261116.md). It is stored in a single
@@ -35,7 +36,7 @@ export function parseRegionKeyLine(text: string, regionUid: string): { master: B
 // Two independent keys are derived so that using one never reveals the other.
 export function deriveRegionKeys(master: Uint8Array, regionUid: string): PersonKeys {
   const derive = (label: string) => new Uint8Array(hkdfSync('sha256', master, Buffer.from(regionUid), Buffer.from(label), 32))
-  return { digestKey: derive('identity-digest-v1'), encryptionKey: derive('identity-encryption-v1') }
+  return { digestKey: derive('identity-digest-v1'), encryptionKey: derive('identity-encryption-v1'), keyId: checkCode(regionUid, master) }
 }
 
 export interface RegionKeySource {
@@ -60,6 +61,7 @@ export function loadRegionKeys(source: RegionKeySource): PersonKeys & { check: s
 
 // A wrong or substituted key must stop the service at start-up instead of silently failing to match people.
 export function assertKeysMatchDatabase(db: PlatformDatabase, keys: PersonKeys): void {
+  assertKeyId(db, keys.keyId)
   const sample = db.prepare<[], { identity_digest: string; identity_cipher: string }>(
     'SELECT identity_digest, identity_cipher FROM people_persons ORDER BY person_uid LIMIT 1').get()
   if (!sample) return

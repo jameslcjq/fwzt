@@ -72,7 +72,7 @@ test('keys load from a systemd credentials directory or an explicit file, with s
 })
 
 test('start-up verification catches a key that does not match the stored people', t => {
-  const db = openPlatformDatabase(':memory:', 7)
+  const db = openPlatformDatabase(':memory:', 8)
   t.after(() => db.close())
   initializeRegion(db, { uid: region, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
   const keys = deriveRegionKeys(randomBytes(32), region)
@@ -82,7 +82,8 @@ test('start-up verification catches a key that does not match the stored people'
   importPeople(db, { regionUid: region, rows: [{ source: { system: 'hr', table: 'hr_people', id: 'a' }, schoolSource: school,
     identity: '11010119900101004X', name: '虚构张三' }] }, keys, Date.now(), 'tester')
   assertKeysMatchDatabase(db, keys)
-  assert.throws(() => assertKeysMatchDatabase(db, deriveRegionKeys(randomBytes(32), region)), /does not decrypt/)
+  assert.throws(() => assertKeysMatchDatabase(db, deriveRegionKeys(randomBytes(32), region)), /key id does not match/)
+  assert.throws(() => assertKeysMatchDatabase(db, { ...keys, encryptionKey: randomBytes(32) }), /does not decrypt/)
   assert.throws(() => assertKeysMatchDatabase(db, { ...keys, digestKey: randomBytes(32) }), /digests/)
 })
 

@@ -4,7 +4,7 @@ import { test, type TestContext } from 'node:test'
 import { openPlatformDatabase } from '../src/server/database.js'
 import { initializeRegion } from '../src/server/regions.js'
 import { registerSchool } from '../src/server/schools.js'
-import { decryptIdentityNumber, encryptIdentityNumber } from '../src/server/people/identity-cipher.js'
+import { decryptIdentityNumber, encryptIdentityNumber, identityCipherKeyId } from '../src/server/people/identity-cipher.js'
 import { identityNumberDigest } from '../src/server/people/identity-number.js'
 import { buildPersonImportPreview, importPeople, type LegacyPersonInput, type PersonKeys } from '../src/server/people/person-import.js'
 
@@ -13,14 +13,15 @@ const now = Date.parse('2026-11-16T00:00:00Z')
 const alice = '11010119900101004X'
 const bob = '110101199001010015'
 const carol = '110101198505050012'
-const keys: PersonKeys = { digestKey: randomBytes(32), encryptionKey: randomBytes(32) }
+const keyId = '0a1b2c3d'
+const keys: PersonKeys = { digestKey: randomBytes(32), encryptionKey: randomBytes(32), keyId }
 const school = (id: string) => ({ system: 'travel', table: 'schools', id })
 const source = (id: string) => ({ system: 'hr', table: 'hr_people', id })
 const person = (id: string, schoolId: string, identity: unknown, name: unknown = '虚构人员 ' + id): LegacyPersonInput =>
   ({ source: source(id), schoolSource: school(schoolId), identity, name })
 
 function setup(t: TestContext) {
-  const db = openPlatformDatabase(':memory:', 7)
+  const db = openPlatformDatabase(':memory:', 8)
   t.after(() => db.close())
   initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
   for (const id of ['1', '2']) {
@@ -32,18 +33,23 @@ function setup(t: TestContext) {
 
 test('identity numbers are encrypted with an authenticated, per-value random cipher', () => {
   const key = randomBytes(32)
-  const stored = encryptIdentityNumber(alice, key)
-  assert.match(stored, /^v1\.[\w-]+\.[\w-]+\.[\w-]+$/)
+  const stored = encryptIdentityNumber(alice, key, keyId)
+  assert.match(stored, /^v1\.0a1b2c3d\.[\w-]+\.[\w-]+\.[\w-]+$/)
   assert.equal(stored.includes(alice), false)
-  assert.notEqual(encryptIdentityNumber(alice, key), stored)
+  assert.notEqual(encryptIdentityNumber(alice, key, keyId), stored)
   assert.equal(decryptIdentityNumber(stored, key), alice)
   assert.throws(() => decryptIdentityNumber(stored, randomBytes(32)))
   const parts = stored.split('.')
-  const tampered = [parts[0], parts[1], parts[2], Buffer.from(Buffer.from(parts[3], 'base64url').map(byte => byte ^ 1)).toString('base64url')].join('.')
+  const tampered = [...parts.slice(0, 4), Buffer.from(Buffer.from(parts[4], 'base64url').map(byte => byte ^ 1)).toString('base64url')].join('.')
   assert.throws(() => decryptIdentityNumber(tampered, key))
+  const relabelled = ['v1', 'ffffffff', ...parts.slice(2)].join('.')
+  assert.throws(() => decryptIdentityNumber(relabelled, key))
+  assert.equal(identityCipherKeyId(stored), keyId)
   assert.throws(() => decryptIdentityNumber('v2.a.b.c', key), /Unsupported/)
-  assert.throws(() => encryptIdentityNumber(alice.toLowerCase(), key), /normalized/)
-  assert.throws(() => encryptIdentityNumber(alice, randomBytes(16)), /32 bytes/)
+  assert.throws(() => decryptIdentityNumber('v1.a.b.c', key), /Unsupported/)
+  assert.throws(() => encryptIdentityNumber(alice.toLowerCase(), key, keyId), /normalized/)
+  assert.throws(() => encryptIdentityNumber(alice, randomBytes(16), keyId), /32 bytes/)
+  assert.throws(() => encryptIdentityNumber(alice, key, 'XYZ'), /key id/)
 })
 
 test('a preview classifies each row and never exposes identity numbers or digests', t => {

@@ -3,6 +3,7 @@ import type { LegacySource } from '../auth/accounts.js'
 import type { PlatformDatabase } from '../database.js'
 import { readRegion } from '../regions.js'
 import { encryptIdentityNumber } from './identity-cipher.js'
+import { assertKeyId, bindKeyId } from './key-state.js'
 import { hasValidIdentityChecksum, identityNumberDigest, normalizeIdentityNumber, type IdentityNumberRejection } from './identity-number.js'
 
 export interface LegacyPersonInput {
@@ -13,7 +14,7 @@ export interface LegacyPersonInput {
 }
 
 interface PersonPackage { regionUid: string; rows: LegacyPersonInput[] }
-export interface PersonKeys { digestKey: Uint8Array; encryptionKey: Uint8Array }
+export interface PersonKeys { digestKey: Uint8Array; encryptionKey: Uint8Array; keyId: string }
 
 type IssueCode = 'invalid-identity' | 'invalid-name' | 'unknown-school' | 'source-conflict' | 'duplicate-in-school' |
   'name-conflict' | 'existing-person-differs'
@@ -43,6 +44,7 @@ function inspectPackage(db: PlatformDatabase, input: PersonPackage, keys: Person
   const region = readRegion(db)
   if (!region || !input || input.regionUid !== region.uid) throw new Error('Person package region does not match the database')
   if (!Array.isArray(input.rows)) throw new Error('Person package rows must be an array')
+  assertKeyId(db, keys.keyId)
 
   const schoolBySource = db.prepare<[string, string, string], string>(
     'SELECT target_uid FROM migration_school_id_map WHERE source_system = ? AND source_table = ? AND source_id = ?').pluck()
@@ -154,6 +156,7 @@ export function importPeople(db: PlatformDatabase, input: PersonPackage, keys: P
   return db.transaction(() => {
     const candidates = inspectPackage(db, input, keys)
     if (candidates.some(candidate => candidate.issues.length > 0)) throw new Error('Person package requires review')
+    bindKeyId(db, keys.keyId, now)
     const insertPerson = db.prepare(`INSERT INTO people_persons (person_uid, identity_digest, identity_cipher, name, created_at)
       VALUES (?, ?, ?, ?, ?)`)
     const insertMap = db.prepare(`INSERT INTO migration_person_id_map (source_system, source_table, source_id, target_uid)
@@ -173,7 +176,7 @@ export function importPeople(db: PlatformDatabase, input: PersonPackage, keys: P
         linked += 1
       } else {
         personUid = randomUUID()
-        insertPerson.run(personUid, candidate.digest, encryptIdentityNumber(candidate.normalized, keys.encryptionKey), candidate.name, now)
+        insertPerson.run(personUid, candidate.digest, encryptIdentityNumber(candidate.normalized, keys.encryptionKey, keys.keyId), candidate.name, now)
         created.set(candidate.digest, personUid)
         insertEvent.run(personUid, 'import', actor, now, detail)
         createdCount += 1
