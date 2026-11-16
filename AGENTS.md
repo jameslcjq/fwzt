@@ -38,6 +38,8 @@
 - 统一的是网页端；统一技术栈；能复用的全部复用。
 - 前端：Vue 3 + TypeScript + Element Plus + Vite + Pinia。
 - 后端：Node.js + TypeScript + Express，一个进程，按业务域分目录。
+- **Node 版本：24（长期支持）及以上**，`package.json` 的 `engines` 为 `>=24`。Node 20 已于 2026-04-30 结束支持，不再收到安全修复，**新代码不得以 Node 20 为目标**。22 将于 2027-04-30 结束，不作为目标。升到 26 之前要先验证 `better-sqlite3` 等原生模块。
+- 服务器当前运行 Node 20.20.2（已停止维护）。升级服务器上的 Node 是生产变更，须单独确认，并且先在副本上验证各服务：差旅服务优先使用 `node:sqlite`，Node 22 以上会从 `better-sqlite3` 自动切换驱动；原生模块升级后要重新编译。
 - 数据库：SQLite（WAL）+ better-sqlite3。不用 PostgreSQL、MySQL。
 - 界面按 `doc/统一门户视觉风格统一与设计方案-20261115.md`。
 
