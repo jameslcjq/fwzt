@@ -9,15 +9,19 @@ import { bureauSchoolRegistryMigration } from './migrations/006-bureau-school-re
 import { peopleMigration } from './migrations/007-people.js'
 import { peopleKeyStateMigration } from './migrations/008-people-key-state.js'
 import { hrProfileMigration } from './migrations/009-hr-profile.js'
+import { hrWorksheetsMigration } from './migrations/010-hr-worksheets.js'
+import { travelMigration } from './migrations/011-travel.js'
+import { invoicesMigration } from './migrations/012-invoices.js'
+import { fundMigration } from './migrations/013-fund.js'
 
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13
 const migrations = [
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
-  peopleKeyStateMigration, hrProfileMigration,
+  peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
 ].map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),
