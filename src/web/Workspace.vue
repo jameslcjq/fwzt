@@ -124,7 +124,8 @@ function changeRole(event: Event) {
       <BureauSchools v-else-if="schoolsOpen && data.bureauSchools" :backup="data.bureauBackup === true"
         @close="closePanel" @expired="emit('expired')" />
       <SchoolPageHost v-else-if="schoolPageKey && schoolContext" :school-uid="schoolContext.uid" :school-name="schoolContext.name"
-        :page-key="schoolPageKey" @close="closePanel" @expired="emit('expired')" />
+        
+        :page-key="schoolPageKey" :roles="grants.map(grant => grant.role)" @close="closePanel" @expired="emit('expired')" />
       <template v-else>
       <div class="ui-archive-head">
         <div class="ui-page-head">

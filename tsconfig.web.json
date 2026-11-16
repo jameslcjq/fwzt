@@ -9,5 +9,5 @@
     "noEmit": true,
     "skipLibCheck": true
   },
-  "include": ["src/web/**/*.ts", "src/web/**/*.vue"]
+  "include": ["src/web/**/*.ts", "src/web/**/*.vue", "src/shared/**/*.ts"]
 }

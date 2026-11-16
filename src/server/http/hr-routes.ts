@@ -1,6 +1,9 @@
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import type { PlatformDatabase } from '../database.js'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
+import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
+import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
+import type { PersonKeys } from '../people/person-import.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
 // School-scoped HR and payroll API for the school's own staff. Paths: /api/schools/:schoolUid/...
@@ -9,7 +12,8 @@ import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
   if (response.headersSent) { next(error); return }
   const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
-  if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
+  if (error instanceof ProfileConflictError) response.status(409).json({ error: 'conflict', message: error.message })
+  else if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
   else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
   else if (error instanceof Error && /[一-龥]/.test(error.message)) response.status(400).json({ error: 'rejected', message: error.message })
   else response.status(500).json({ error: 'hr_unavailable' })
@@ -17,7 +21,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
 
 const maskIdentity = (value: unknown) => typeof value === 'string' && value.length === 18 ? value.slice(0, 3) + '*'.repeat(11) + value.slice(-4) : null
 
-export function createHrRouter(db: PlatformDatabase, options: GateOptions) {
+export function createHrRouter(db: PlatformDatabase, options: GateOptions & { identityKeys?: PersonKeys }) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const publications = createPayrollPublications(db)
@@ -56,6 +60,50 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions) {
       const identity = row.values_json ? (JSON.parse(row.values_json) as Record<string, unknown>)['身份证号码'] : undefined
       return { personUid: row.person_uid, name: row.name, identity: canSeeIdentity ? (identity ?? null) : maskIdentity(identity) }
     }))
+  })
+
+  // Profile records. Read: HR, admin, academic, finance (identity shown only to HR and admins). Write: by the kind's department.
+  const records = createProfileRecords(db, { keys: options.identityKeys })
+  const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
+  const writers = ['school_hr', 'school_admin', 'school_academic']
+  const seesIdentity = (roles: string[]) => roles.includes('school_hr') || roles.includes('school_admin')
+  const maskValues = (values: unknown, show: boolean) => {
+    if (show || !values || typeof values !== 'object' || !('身份证号码' in values)) return values
+    return { ...(values as Record<string, unknown>), 身份证号码: maskIdentity((values as Record<string, unknown>)['身份证号码']) }
+  }
+  const maskRecord = (record: ProfileRecord, show: boolean) => ({ ...record, values: maskValues(record.values, show) })
+  const maskSnapshot = (snapshot: Record<string, unknown> | null, show: boolean) =>
+    snapshot === null ? null : { ...snapshot, values: maskValues(snapshot.values, show) }
+
+  router.get('/people/:personUid/records', gate.requireSchool(readers, 'hr'), (request, response) => {
+    const { school, roles } = access(response)
+    const found = records.list(school.schoolUid, String(request.params.personUid))
+    if (!found) { response.status(404).json({ error: 'person_not_found' }); return }
+    response.json(found.map(record => maskRecord(record, seesIdentity(roles))))
+  })
+  router.get('/records/:recordUid/versions', gate.requireSchool(readers, 'hr'), (request, response) => {
+    const { school, roles } = access(response)
+    const found = records.versions(school.schoolUid, String(request.params.recordUid))
+    if (!found) { response.status(404).json({ error: 'record_not_found' }); return }
+    const show = seesIdentity(roles)
+    response.json(found.map(version => ({ ...version, before: maskSnapshot(version.before, show), after: maskSnapshot(version.after, show) })))
+  })
+  router.post('/records', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '64kb', inflate: false }), (request, response) => {
+    const { school, roles, accountUid, accountName } = access(response)
+    const body = request.body as Record<string, unknown> | null
+    if (!body || typeof body !== 'object' || typeof body.personUid !== 'string' || !Number.isSafeInteger(body.baseRevision) || (body.baseRevision as number) < 0 ||
+        (body.recordUid !== undefined && (typeof body.recordUid !== 'string' || !body.recordUid.trim()))) {
+      response.status(400).json({ error: 'invalid_body' })
+      return
+    }
+    const kind = body.kind
+    if (typeof kind !== 'string' || !recordKinds.includes(kind as RecordKind)) { response.status(400).json({ error: 'rejected', message: '资料类型无效' }); return }
+    const allowed = definitions[kind as RecordKind].department === 'academic' ? ['school_academic', 'school_admin'] : ['school_hr', 'school_admin']
+    if (!allowed.some(role => roles.includes(role))) { response.status(403).json({ error: 'role_not_allowed' }); return }
+    const requestUid = request.get('X-Request-Id')
+    if (requestUid !== undefined && (requestUid.length < 8 || requestUid.length > 100)) { response.status(400).json({ error: 'invalid_body' }); return }
+    const saved = records.write(school.schoolUid, { accountUid, name: accountName }, body as unknown as RecordInput, requestUid ?? null, options.now())
+    response.json(maskRecord(saved, seesIdentity(roles)))
   })
   router.use(handleError)
   return router

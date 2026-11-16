@@ -9,7 +9,7 @@ export class SchoolApiError extends ApiError {
 }
 
 const errorNames: Record<string, string> = {
-  invalid_session: '登录已失效，请重新登录。', password_change_required: '请先修改密码。', role_not_allowed: '当前岗位无权办理该业务。',
+  invalid_session: '登录已失效，请重新登录。', conflict: '资料已被他人修改，请刷新后重新核对。', person_not_found: '人员不在本校。', record_not_found: '资料不存在。', password_change_required: '请先修改密码。', role_not_allowed: '当前岗位无权办理该业务。',
   module_inactive: '该学校的这项业务授权已到期或未开通。', school_not_found: '学校不存在或已停用。', origin_not_allowed: '请求来源无效，请刷新页面。',
   unsupported_media_type: '请求格式不正确。', body_too_large: '文件过大。', invalid_body: '请求内容不正确。', hr_unavailable: '服务暂时不可用，请稍后再试。',
 }
@@ -19,10 +19,10 @@ export function describeSchoolError(error: unknown): string {
   return '暂时无法办理，请稍后再试。'
 }
 
-export async function schoolRequest(schoolUid: string, path: string, options: { method?: 'GET' | 'POST'; body?: unknown } = {}): Promise<unknown> {
+export async function schoolRequest(schoolUid: string, path: string, options: { method?: 'GET' | 'POST'; body?: unknown; requestId?: string } = {}): Promise<unknown> {
   const response = await fetch('/api/schools/' + encodeURIComponent(schoolUid) + '/' + path, {
     method: options.method ?? 'GET', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-    headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json' },
+    headers: options.body === undefined ? undefined : { 'Content-Type': 'application/json', ...(options.requestId ? { 'X-Request-Id': options.requestId } : {}) },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   })
   const value: unknown = response.headers.get('Content-Type')?.startsWith('application/json') ? await response.json() : undefined

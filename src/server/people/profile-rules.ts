@@ -3,32 +3,10 @@ import { createHash } from 'node:crypto'
 // Ported from travel-web/hr-profile-rules.cjs (pure part only: record shape, field lists, enumerations, date precision).
 // Rules that need other records or other tables (overlaps, evidence, academic terms, attachments) belong to the
 // write API stage and are intentionally not here. Error messages are kept identical to the legacy ones.
-export type RecordKind = 'basic' | 'education' | 'credential' | 'registration' | 'employment' | 'title' | 'appointment' | 'teaching' | 'experience'
-export type RecordStatus = 'draft' | 'confirmed' | 'voided'
-export type DatePrecision = 'day' | 'month' | 'year' | 'unknown'
-export type Department = 'hr' | 'academic'
+import { dateFields, definitions, degreeRanks, enumerations, recordKinds, type DatePrecision, type Department, type RecordKind, type RecordStatus } from '../../shared/profile-fields.js'
 
-export const definitions: Record<RecordKind, { label: string; department: Department; fields: string[]; required: string[] }> = {
-  basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '进入教师行业时间', '本县入编时间', '核定工龄调整依据', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
-  education: { label: '学历经历', department: 'hr', fields: ['学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态'], required: ['学习形式', '学历', '毕业院校', '专业', '取得状态', '核实状态'] },
-  credential: { label: '教师资格', department: 'hr', fields: ['学段', '学科', '证书号码', '取得日期', '证书状态', '核实状态'], required: ['学段', '学科', '证书号码', '证书状态', '核实状态'] },
-  registration: { label: '资格注册', department: 'hr', fields: ['资格记录号', '注册结论', '办理日期', '依据'], required: ['资格记录号', '注册结论'] },
-  employment: { label: '编制与在岗', department: 'hr', fields: ['人员性质', '是否在编', '编制单位', '实际工作单位', '人员状态', '是否在岗', '不在岗原因', '现在何处', '依据'], required: ['编制单位', '实际工作单位', '人员状态', '是否在岗'] },
-  title: { label: '职称资格', department: 'hr', fields: ['职称', '学科', '获得日期', '评审单位', '依据'], required: ['职称', '学科'] },
-  appointment: { label: '岗位聘任', department: 'hr', fields: ['职务类别', '岗位职务', '岗位等级', '任命单位', '批复文号', '是否兼任', '依据编号', '依据'], required: ['职务类别', '岗位职务', '是否兼任', '依据'] },
-  teaching: { label: '任教安排', department: 'academic', fields: ['学期编号', '任教学校', '年级', '班级', '学科', '周课时', '安排类型', '是否班主任', '授课组', '课时归属', '核实状态'], required: ['学期编号', '任教学校', '班级', '学科', '周课时', '是否班主任', '核实状态'] },
-  experience: { label: '工作履历', department: 'hr', fields: ['工作单位', '职务岗位', '经历类型', '说明', '核实状态'], required: ['工作单位', '职务岗位', '核实状态'] },
-}
-
-export const recordKinds = Object.keys(definitions) as RecordKind[]
-export const degreeRanks: Record<string, number> = { 博士研究生: 7, 硕士研究生: 6, 研究生: 6, 本科: 5, 大学本科: 5, 专科: 4, 大学专科: 4, 中专: 3, 高中: 2, 初中: 1 }
-
-const enumerations: Record<string, string[]> = {
-  学习形式: ['全日制', '非全日制', '待确认'], 取得状态: ['已取得', '在读', '未取得'], 核实状态: ['已核实', '待核实'],
-  是否兼任: ['是', '否'], 是否在编: ['是', '否', '待确认'], 是否在岗: ['是', '否', '待确认'], 是否班主任: ['是', '否'],
-  课时归属: ['计入', '不计入'], 证书状态: ['有效', '撤销', '待确认'],
-}
-const dateFields = ['出生日期', '入党时间', '参加工作时间', '进入教师行业时间', '本县入编时间', '入学日期', '毕业日期', '取得日期', '获得日期', '办理日期']
+export { definitions, degreeRanks, recordKinds }
+export type { DatePrecision, Department, RecordKind, RecordStatus }
 
 export function canonical(value: unknown): unknown {
   if (Array.isArray(value)) return value.map(canonical)

@@ -2,10 +2,11 @@
 import { ElButton } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import HrPeople from './HrPeople.vue'
+import HrRecords from './HrRecords.vue'
 import PayrollPublish from './PayrollPublish.vue'
 import { schoolPages, type SchoolPageKey } from './school-pages'
 
-const props = defineProps<{ schoolUid: string; schoolName: string; pageKey: SchoolPageKey }>()
+const props = defineProps<{ schoolUid: string; schoolName: string; pageKey: SchoolPageKey; roles: string[] }>()
 const emit = defineEmits<{ close: []; expired: [] }>()
 const heading = ref<HTMLElement>()
 const page = schoolPages.find(item => item.key === props.pageKey)
@@ -20,6 +21,7 @@ onMounted(() => heading.value?.focus())
     </header>
     <div class="school-page-body">
       <HrPeople v-if="pageKey === 'people'" :school-uid="schoolUid" @expired="emit('expired')" />
+      <HrRecords v-else-if="pageKey === 'records'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <PayrollPublish v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" @expired="emit('expired')" />
     </div>
   </section>

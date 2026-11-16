@@ -14,6 +14,7 @@ import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-sch
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import type { TrustedKeys } from '../licensing/claims.js'
+import type { PersonKeys } from '../people/person-import.js'
 import type { createBackupService } from '../backup.js'
 
 interface PlatformAppOptions {
@@ -26,6 +27,7 @@ interface PlatformAppOptions {
   bureauCollect?: boolean
   bureauSchools?: boolean
   hr?: boolean
+  identityKeys?: PersonKeys
   licenseClaims?: TrustedKeys
   licenseEnforcement?: boolean
   bureauRegistryAuth?: boolean
@@ -90,7 +92,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (bureauCollect) app.use('/api/collect', createBureauCollectRouter(db, trustedOrigin, now, reportModes))
   if (options.licenseClaims !== undefined) app.use('/api/platform/license', createLicenseClaimRouter(db, options.licenseClaims, now))
   if (options.hr === true) {
-    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
   }
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))

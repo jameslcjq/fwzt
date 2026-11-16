@@ -15,6 +15,9 @@ import { importPeople } from './people/person-import.js'
 import { deriveRegionKeys } from './people/region-keys.js'
 import { registerSchool } from './schools.js'
 
+// Ephemeral keys for the in-memory preview only; they exist to let the profile pages verify identity numbers.
+const previewKeys = deriveRegionKeys(randomBytes(32), 'preview-district')
+
 function seed(db: PlatformDatabase, mustChangePassword: boolean) {
   const regionUid = 'preview-district'
   initializeRegion(db, { uid: regionUid, name: '示例教育局', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
@@ -71,7 +74,7 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     ['虚构甲老师', '11010119900101004X', '在职'], ['虚构乙老师', '110101199001010015', '在职'], ['虚构丙老师', '110101198505050012', '退休'],
   ] as const
   importPeople(db, { regionUid, rows: staff.map(([name, identity], index) => ({ source: { system: 'preview', table: 'people', id: String(index) },
-    schoolSource: primary, identity, name })) }, deriveRegionKeys(randomBytes(32), regionUid), Date.UTC(2026, 10, 1), 'preview')
+    schoolSource: primary, identity, name })) }, previewKeys, Date.UTC(2026, 10, 1), 'preview')
   let n = 0
   for (const [name, identity, status] of staff) {
     const personUid = db.prepare<[string], { person_uid: string }>('SELECT person_uid FROM people_persons WHERE name = ?').get(name)?.person_uid
@@ -104,7 +107,7 @@ const backup = createBackupService(db, { directory: backupDirectory, intervalHou
 seed(db, values['force-change'])
 const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
 const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
-  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true,
+  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, identityKeys: previewKeys,
   bureauPublicFormPreview: formKey ? [
     { schoolUid: 'preview-secondary', schoolCode: '000002', keyDigest: desktopReportDigest(formKey) },
   ] : undefined,
