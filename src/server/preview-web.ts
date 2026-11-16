@@ -1,0 +1,101 @@
+import { pbkdf2Sync, randomBytes } from 'node:crypto'
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { createServer } from 'node:https'
+import { join, resolve } from 'node:path'
+import { parseArgs } from 'node:util'
+import { importAccounts } from './auth/account-preview.js'
+import { createBackupService } from './backup.js'
+import { createDesktopReportWriter, desktopReportDigest, type DesktopReportPayload } from './bureau/desktop-report.js'
+import { importBureauReports } from './bureau/report-import.js'
+import { openPlatformDatabase, type PlatformDatabase } from './database.js'
+import { createPlatformApp } from './http/app.js'
+import { initializeRegion } from './regions.js'
+import { registerSchool } from './schools.js'
+
+function seed(db: PlatformDatabase, mustChangePassword: boolean) {
+  const regionUid = 'preview-district'
+  initializeRegion(db, { uid: regionUid, name: '示例教育局', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  const primary = { system: 'preview', table: 'schools', id: '000001' }
+  const secondary = { system: 'preview', table: 'schools', id: '000002' }
+  registerSchool(db, { uid: 'preview-primary', name: '示例第一小学',
+    identifiers: [{ scheme: 'finance_code', value: '000001' }, { scheme: 'bureau_code', value: '000001' }], sources: [primary] })
+  registerSchool(db, { uid: 'preview-secondary', name: '示例第二中学',
+    identifiers: [{ scheme: 'finance_code', value: '000002' }, { scheme: 'bureau_code', value: '000002' }], sources: [secondary] })
+
+  const report: DesktopReportPayload = {
+    school_code: '000001', school_name: '示例第一小学', month: '2026-10',
+    period_status: 'closed', submitted_at: '2026-11-01T02:00:00Z',
+    expense_detail: {
+      current: { rows: [{ key: 'grain', label: '示例食材支出', amount: '100.00', student: '100.00' }] },
+      cumulative: { grain: { amount: '300.00', student: '300.00' } },
+    },
+    income_expense: {
+      current: { income: { student: '600.00' }, expense: { student: '100.00' } },
+      cumulative: { income: { student: '900.00' }, expense: { student: '300.00' } },
+    },
+    meal_fee: { current: { opening_balance: '20.00', payments_school: '10.00', closing_balance: '10.00' } },
+    balance_sheet: [{ account_code: '0101', account_name: '示例科目', opening_debit: '20.00', closing_debit: '10.00' }],
+  }
+  importBureauReports(db, { regionUid, rows: [
+    { ...report, sourceId: 'preview-report', report_source: 'api', received_at: '2026-11-01T02:01:00Z' },
+  ] }, 'preview-batch')
+  const writer = createDesktopReportWriter(db, () => Date.UTC(2026, 10, 2, 2, 1))
+  const updated = writer.write({
+    schoolUid: 'preview-primary', schoolCode: primary.id,
+    keyDigest: desktopReportDigest('fictional-preview-bureau'), reportMode: 'api',
+  }, { ...report, period_status: 'open', submitted_at: '2026-11-02T02:00:00Z' })
+  if (updated.status !== 'accepted') throw new Error('Unable to seed current report preview')
+
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync('fictional-portal-preview', salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [{
+    source: { system: 'preview', table: 'users', id: 'demo' }, loginName: 'portal-preview', displayName: '示例账号',
+    passwordHash, disabled: false, mustChangePassword,
+    grants: [
+      { scope: 'school', schoolSource: primary, role: 'school_hr' },
+      { scope: 'school', schoolSource: primary, role: 'approver' },
+      { scope: 'school', schoolSource: secondary, role: 'school_finance' },
+      { scope: 'region', role: 'bureau_operator' },
+    ],
+  }, {
+    source: { system: 'preview', table: 'users', id: 'collect-admin' }, loginName: 'portal-collect-admin', displayName: '示例报表管理员',
+    passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'region', role: 'bureau_admin' }],
+  }] })
+}
+
+const { values } = parseArgs({
+  options: { cert: { type: 'string' }, key: { type: 'string' }, port: { type: 'string', default: '8443' },
+    'force-change': { type: 'boolean', default: false } },
+})
+const port = Number(values.port)
+if (!values.cert || !values.key || !Number.isInteger(port) || port < 1024 || port > 65_535) {
+  throw new Error('Usage: npm run preview:web -- --cert <127.0.0.1-cert> --key <127.0.0.1-key> [--port <1024–65535>] [--force-change]')
+}
+
+const tls = { cert: readFileSync(values.cert), key: readFileSync(values.key) }
+const webDirectory = resolve('dist/web')
+const origin = new URL(`https://127.0.0.1:${port}`).origin
+const db = openPlatformDatabase(':memory:', 6)
+const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
+const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
+seed(db, values['force-change'])
+const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
+const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
+  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true,
+  bureauPublicFormPreview: formKey ? [
+    { schoolUid: 'preview-secondary', schoolCode: '000002', keyDigest: desktopReportDigest(formKey) },
+  ] : undefined,
+  bureauSupervision: {
+    schoolReportModes: [{ schoolUid: 'preview-primary', mode: 'api' }, { schoolUid: 'preview-secondary', mode: 'form' }],
+    deadline: { dayOfMonth: 15, timeZone: 'Asia/Shanghai' },
+  },
+})
+const server = createServer(tls, app)
+server.on('error', error => {
+  console.error('Unable to start the local preview:', error.message)
+  process.exitCode = 1
+})
+server.on('close', () => { db.close(); rmSync(backupDirectory, { recursive: true, force: true }) })
+process.once('SIGINT', () => server.close())
+server.listen(port, '127.0.0.1', () => console.log('Local portal preview: ' + origin))

@@ -1,0 +1,284 @@
+<script setup lang="ts">
+import { ElButton } from 'element-plus'
+import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { ApiError } from './api'
+import {
+  archiveSections, bureauApi, type ArchiveReport, type BureauFinancialOverview, type BureauMonthlyStatus,
+  type BureauReportView, type BureauStatusMatrix, type BureauSupervision, type ReportSummary,
+} from './bureau-api'
+import BureauFinancialOverviewPanel from './BureauFinancialOverview.vue'
+import BureauMonthlyStatusPanel from './BureauMonthlyStatus.vue'
+import BureauStatusMatrixPanel from './BureauStatusMatrix.vue'
+import BureauSupervisionPanel from './BureauSupervision.vue'
+import BureauReportTables from './BureauReportTables.vue'
+
+type StatisticsPanel = { kind: 'monthly'; data: BureauMonthlyStatus } | { kind: 'matrix'; data: BureauStatusMatrix } |
+  { kind: 'finance'; data: BureauFinancialOverview } | { kind: 'supervision'; data: BureauSupervision }
+
+const emit = defineEmits<{ close: []; expired: [] }>()
+const filter = ref('')
+const currentMonth = ref('')
+const pageStarts = ref<(string | null)[]>([null])
+const index = ref(0)
+const nextCursor = ref<string | null>(null)
+const reports = ref<ReportSummary[]>([])
+const view = ref<BureauReportView>('archive')
+const currentReportsAvailable = ref(false)
+const statistics = ref<StatisticsPanel | null>(null)
+const matrixMonths = ref(12)
+const selected = ref<ArchiveReport | null>(null)
+const section = ref<typeof archiveSections[number][0]>('expense_detail')
+const title = ref<HTMLElement>()
+const heading = ref<HTMLElement>()
+const busy = ref(false)
+const error = ref('')
+let disposed = false
+
+onMounted(() => {
+  title.value?.focus()
+  void load('', [null], 0)
+})
+onBeforeUnmount(() => { disposed = true })
+
+function sourceLabel(source: ReportSummary['source']) {
+  return source === 'api' ? '桌面上报' : '网页填报'
+}
+
+function periodLabel(status: string) {
+  if (status === 'closed') return '已结账'
+  if (status === 'open') return '未结账'
+  return status || '—'
+}
+
+async function run(task: () => Promise<void>, failureMessage = '暂时无法读取报表归档，请重试。') {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await task()
+  } catch (caught) {
+    if (disposed) return
+    if (caught instanceof ApiError && caught.status === 401) {
+      emit('expired')
+      return
+    }
+    if (caught instanceof ApiError && caught.status === 403) {
+      reports.value = []
+      currentReportsAvailable.value = false
+      statistics.value = null
+      selected.value = null
+      nextCursor.value = null
+      index.value = 0
+      pageStarts.value = [null]
+      error.value = '当前岗位无法查看报表归档。'
+      return
+    }
+    error.value = caught instanceof ApiError && caught.status === 404
+      ? '找不到该归档记录。请重新查询。'
+      : failureMessage
+  } finally {
+    busy.value = false
+  }
+}
+
+async function load(month: string, starts: (string | null)[], page: number, requestedView = view.value) {
+  await run(async () => {
+    selected.value = null
+    const result = await bureauApi.page(month, starts[page], requestedView)
+    if (disposed) return
+    currentMonth.value = month
+    pageStarts.value = starts
+    index.value = page
+    reports.value = result.reports
+    view.value = requestedView
+    currentReportsAvailable.value = result.currentReportsAvailable
+    nextCursor.value = result.nextCursor
+    statistics.value = null
+  })
+}
+
+function changeView(event: Event) {
+  const select = event.currentTarget
+  if (!(select instanceof HTMLSelectElement)) return
+  const requested = select.value
+  select.value = view.value
+  if (requested === 'archive' || requested === 'current') void load(filter.value, [null], 0, requested)
+}
+
+async function loadMonthlyStatus(month: string) {
+  if (!month) return
+  await run(async () => {
+    selected.value = null
+    const result = await bureauApi.monthlyStatus(month, view.value)
+    if (disposed) return
+    statistics.value = { kind: 'monthly', data: result }
+  })
+}
+
+async function loadMatrix(month: string) {
+  if (!month) return
+  await run(async () => {
+    selected.value = null
+    const result = await bureauApi.statusMatrix(month, matrixMonths.value, view.value)
+    if (disposed) return
+    statistics.value = { kind: 'matrix', data: result }
+  })
+}
+
+async function loadFinancialOverview(month: string) {
+  if (!month) return
+  await run(async () => {
+    selected.value = null
+    const result = await bureauApi.financialOverview(month, view.value)
+    if (disposed) return
+    statistics.value = { kind: 'finance', data: result }
+  })
+}
+
+async function loadSupervision(month: string) {
+  if (!month) return
+  await run(async () => {
+    selected.value = null
+    const result = await bureauApi.supervision(month, matrixMonths.value, view.value)
+    if (disposed) return
+    statistics.value = { kind: 'supervision', data: result }
+  })
+}
+
+function closeStatistics() {
+  statistics.value = null
+  selected.value = null
+}
+
+function forward() {
+  if (nextCursor.value) void load(currentMonth.value, [...pageStarts.value.slice(0, index.value + 1), nextCursor.value], index.value + 1)
+}
+
+async function openReport(uid: string) {
+  await run(async () => {
+    selected.value = null
+    const report = await bureauApi.report(uid, view.value)
+    if (disposed) return
+    selected.value = report
+    section.value = 'expense_detail'
+    await nextTick()
+    heading.value?.focus()
+  })
+}
+
+function saveWorkbook({ blob, filename }: { blob: Blob; filename: string }) {
+  if (disposed) return
+  const url = URL.createObjectURL(blob)
+  const link = document.createElement('a')
+  link.href = url
+  link.download = filename
+  document.body.append(link)
+  try {
+    link.click()
+  } finally {
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000)
+  }
+}
+
+function exportReport(uid: string) {
+  void run(async () => saveWorkbook(await bureauApi.reportWorkbook(uid, view.value)), '暂时无法导出报表，请重试。')
+}
+
+function exportUnreported() {
+  const panel = statistics.value
+  if (panel?.kind !== 'matrix') return
+  const summary = panel.data
+  void run(async () => saveWorkbook(await bureauApi.unreportedWorkbook(summary.selectedMonth, summary.months.length, view.value)),
+    '暂时无法导出名单，请重试。')
+}
+</script>
+
+<template>
+  <div class="ui-archive">
+    <div class="ui-archive-head">
+      <div class="ui-page-head">
+        <h1 ref="title" tabindex="-1">教育局报表归档</h1>
+        <p>{{ view === 'current' ? '按月份查阅各校当前入库报表。' : '按月份查阅迁入时保存的原始报表。' }}</p>
+      </div>
+      <ElButton @click="emit('close')">返回工作台</ElButton>
+    </div>
+    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+    <section class="ui-panel" aria-label="教育局报表列表">
+      <form class="ui-archive-filter" @submit.prevent="load(filter, [null], 0)">
+        <template v-if="currentReportsAvailable">
+          <label for="archive-view">报表视图</label>
+          <select id="archive-view" :value="view" :disabled="busy" @change="changeView">
+            <option value="archive">原始归档</option>
+            <option value="current">当前报表</option>
+          </select>
+        </template>
+        <label for="archive-month">报表月份</label>
+        <input id="archive-month" v-model="filter" type="month" :disabled="busy">
+        <ElButton type="primary" native-type="submit" :disabled="busy">查询报表</ElButton>
+        <ElButton :disabled="busy || !filter" @click="loadMonthlyStatus(filter)">查询月度统计</ElButton>
+        <ElButton :disabled="busy || !filter" @click="loadFinancialOverview(filter)">查询财务汇总</ElButton>
+        <label for="archive-matrix-months">统计月数</label>
+        <select id="archive-matrix-months" v-model.number="matrixMonths" :disabled="busy">
+          <option v-for="count in [3, 6, 12, 24]" :key="count" :value="count">{{ count }} 个月</option>
+        </select>
+        <ElButton :disabled="busy || !filter" @click="loadMatrix(filter)">查询多月矩阵</ElButton>
+        <ElButton :disabled="busy || !filter" @click="loadSupervision(filter)">查询监管概览</ElButton>
+      </form>
+      <p v-if="busy" class="ui-archive-status" role="status">正在读取报表…</p>
+      <BureauMonthlyStatusPanel v-if="statistics?.kind === 'monthly'" :key="statistics.data.month" :data="statistics.data" :busy="busy"
+        :view="view" @open="openReport" @close="closeStatistics" />
+      <BureauStatusMatrixPanel v-else-if="statistics?.kind === 'matrix'" :key="statistics.data.selectedMonth + ':' + statistics.data.months.length" :data="statistics.data"
+        :busy="busy" :view="view" @open="openReport" @close="closeStatistics" @download="exportUnreported" />
+      <BureauFinancialOverviewPanel v-else-if="statistics?.kind === 'finance'" :key="statistics.data.month" :data="statistics.data" :busy="busy"
+        :view="view" @close="closeStatistics" />
+      <BureauSupervisionPanel v-else-if="statistics?.kind === 'supervision'" :key="statistics.data.selectedMonth + ':' + statistics.data.months.length"
+        :data="statistics.data" :busy="busy" :view="view" @open="openReport" @close="closeStatistics" />
+      <div v-else-if="reports.length" class="ui-table-wrap">
+        <table>
+          <thead><tr>
+            <th scope="col">学校编码</th><th scope="col">报表学校</th><th scope="col">月份</th>
+            <th scope="col">来源</th><th v-if="view === 'current'" scope="col">版本</th>
+            <th scope="col">期间状态</th><th scope="col">操作</th>
+          </tr></thead>
+          <tbody>
+            <tr v-for="item in reports" :key="item.uid" :class="{ 'is-selected': selected?.uid === item.uid }">
+              <td>{{ item.schoolCode }}</td><td>{{ item.schoolName }}</td><td>{{ item.month }}</td>
+              <td>{{ sourceLabel(item.source) }}</td>
+              <td v-if="view === 'current'">{{ item.revision ? '第 ' + item.revision + ' 版' : '迁入归档' }}</td>
+              <td>{{ periodLabel(item.periodStatus) }}</td>
+              <td><button type="button" class="ui-table-link" :disabled="busy"
+                :aria-label="'查看' + item.schoolName + item.month + '报表'" @click="openReport(item.uid)">查看明细</button></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p v-else-if="!busy && !error" class="ui-archive-status">没有符合条件的报表。</p>
+      <div v-if="!statistics && (nextCursor || index > 0)" class="ui-archive-pages">
+        <ElButton :disabled="busy || index === 0" @click="load(currentMonth, pageStarts, index - 1)">上一页</ElButton>
+        <span>第 {{ index + 1 }} 页</span>
+        <ElButton :disabled="busy || !nextCursor" @click="forward">下一页</ElButton>
+      </div>
+    </section>
+    <section v-if="selected" class="ui-panel" aria-labelledby="archive-detail-heading">
+      <div class="ui-panel-head ui-archive-head">
+        <h2 id="archive-detail-heading" ref="heading" tabindex="-1">{{ selected.schoolName }} · {{ selected.month }}</h2>
+        <ElButton :disabled="busy" @click="exportReport(selected.uid)">导出 XLSX</ElButton>
+      </div>
+      <dl class="ui-overview">
+        <div><dt>学校编码</dt><dd>{{ selected.schoolCode }}</dd></div>
+        <div><dt>报表来源</dt><dd>{{ sourceLabel(selected.source) }}</dd></div>
+        <div v-if="view === 'current'"><dt>版本</dt><dd>{{ selected.revision ? '第 ' + selected.revision + ' 版' : '迁入归档' }}</dd></div>
+        <div><dt>上报时间</dt><dd>{{ selected.submittedAt || '—' }}</dd></div>
+        <div><dt>接收时间</dt><dd>{{ selected.receivedAt || '—' }}</dd></div>
+      </dl>
+      <div class="ui-archive-filter">
+        <label for="archive-section">报表明细</label>
+        <select id="archive-section" v-model="section">
+          <option v-for="[key, label] in archiveSections" :key="key" :value="key">{{ label }}</option>
+        </select>
+      </div>
+      <BureauReportTables :key="section" :section="section" :value="selected.original[section]" />
+    </section>
+  </div>
+</template>

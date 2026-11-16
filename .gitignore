@@ -1,0 +1,40 @@
+# 依赖与构建产物
+node_modules/
+dist/
+build/
+*.tsbuildinfo
+
+# 凭据与密钥：任何情况下都不进仓库
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.ppk
+*.p12
+*.pfx
+id_rsa*
+id_ed25519*
+
+# 数据库与数据：任何情况下都不进仓库
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.db
+*.db-wal
+*.db-shm
+data/
+uploads/
+attachments/
+backups/
+
+# 日志与临时文件
+logs/
+*.log
+.DS_Store
+Thumbs.db
+
+# 本机工具目录
+.claude/settings.local.json
+.codex-dev/
+.codex-tmp/

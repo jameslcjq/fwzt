@@ -1,0 +1,36 @@
+:root {
+  --ui-brand: #2f54eb;
+  --ui-brand-hover: #1d39c4;
+  --ui-brand-active: #10239e;
+  --ui-brand-soft: #e7eefe;
+  --ui-brand-soft-2: #d6e4ff;
+  --ui-bg: #f5f7fb;
+  --ui-surface: #fff;
+  --ui-surface-2: #fafbff;
+  --ui-border: #e5e7eb;
+  --ui-border-strong: #d1d5db;
+  --ui-text: #1f2937;
+  --ui-text-2: #374151;
+  --ui-text-3: #6b7280;
+  --ui-ink-bar: #1e3a8a;
+  --ui-success-text: #166534;
+  --ui-success-bg: #f0fdf4;
+  --ui-error-text: #b91c1c;
+  --ui-error-bg: #fef2f2;
+  --ui-control-radius: 4px;
+  --ui-panel-radius: 6px;
+  --ui-overlay-radius: 8px;
+  --ui-overlay-shadow: 0 8px 24px -4px rgb(16 24 40 / 10%);
+  --ui-font: Inter, "Segoe UI", "Microsoft YaHei UI", "Microsoft YaHei", "PingFang SC", Arial, sans-serif;
+
+  --el-color-primary: var(--ui-brand);
+  --el-color-primary-light-3: var(--ui-brand-hover);
+  --el-color-primary-light-5: #8096f2;
+  --el-color-primary-light-7: var(--ui-brand-soft-2);
+  --el-color-primary-light-8: var(--ui-brand-soft);
+  --el-color-primary-light-9: var(--ui-brand-soft);
+  --el-color-primary-dark-2: var(--ui-brand-active);
+  --el-border-radius-base: var(--ui-control-radius);
+  --el-font-family: var(--ui-font);
+  --el-font-size-base: 13px;
+}

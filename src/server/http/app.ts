@@ -1,0 +1,97 @@
+import express from 'express'
+import { join, resolve } from 'node:path'
+import type { DesktopReportBinding } from '../bureau/desktop-report.js'
+import type { PublicFormPreviewBinding } from '../bureau/public-form-preview.js'
+import { registryReportModes } from '../bureau/school-registry.js'
+import { configureBureauSupervision, type BureauSupervisionOptions } from '../bureau/supervision-rules.js'
+import type { PlatformDatabase } from '../database.js'
+import { createAuthRouter } from './auth-routes.js'
+import { createBureauArchiveRouter } from './bureau-archive-routes.js'
+import { createBureauCollectRouter } from './bureau-collect-routes.js'
+import { createDesktopReportRouter } from './bureau-desktop-report-routes.js'
+import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
+import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
+import type { createBackupService } from '../backup.js'
+
+interface PlatformAppOptions {
+  db: PlatformDatabase
+  trustedOrigin: string
+  sessionTtlMs: number
+  now?: () => number
+  webDirectory?: string
+  bureauArchive?: boolean
+  bureauCollect?: boolean
+  bureauSchools?: boolean
+  bureauRegistryAuth?: boolean
+  bureauBackup?: ReturnType<typeof createBackupService>
+  bureauDesktopReportBindings?: readonly DesktopReportBinding[]
+  bureauPublicFormPreview?: readonly PublicFormPreviewBinding[]
+  bureauSupervision?: BureauSupervisionOptions
+}
+
+export function createPlatformApp(options: PlatformAppOptions) {
+  const { db, trustedOrigin, sessionTtlMs, now = Date.now } = options
+  if (typeof trustedOrigin !== 'string' || !URL.canParse(trustedOrigin)) {
+    throw new Error('A canonical HTTPS origin is required')
+  }
+  const url = new URL(trustedOrigin)
+  if (url.protocol !== 'https:' || url.origin !== trustedOrigin) {
+    throw new Error('A canonical HTTPS origin is required')
+  }
+  if (!Number.isSafeInteger(sessionTtlMs) || sessionTtlMs <= 0) {
+    throw new Error('A positive session lifetime is required')
+  }
+  const hasMigration = db.prepare<[number], { version: number }>(
+    'SELECT version FROM migration_schema_migrations WHERE version = ?',
+  )
+  if (!hasMigration.get(2)) throw new Error('Platform HTTP authentication requires migration 002')
+  const bureauArchive = options.bureauArchive === true
+  const bureauCollect = options.bureauCollect === true
+  if (bureauArchive && !hasMigration.get(3)) throw new Error('Bureau archive requires migration 003')
+  if (bureauCollect && (db.readonly || !hasMigration.get(5))) throw new Error('Bureau collect requires a writable database with migration 005')
+  if (options.bureauSchools === true && (db.readonly || !hasMigration.get(6))) {
+    throw new Error('Bureau school management requires a writable database with migration 006')
+  }
+  if (options.bureauBackup !== undefined && db.readonly) throw new Error('Bureau backup requires a writable database')
+  const registryAuth = options.bureauRegistryAuth === true
+  if (registryAuth && (db.readonly || !hasMigration.get(4) || !hasMigration.get(6) || (!db.memory && !hasMigration.get(5)))) {
+    throw new Error('Registry key authentication requires a writable database with migrations 004, 005 and 006')
+  }
+  const desktopBindings = options.bureauDesktopReportBindings
+  const publicFormPreview = options.bureauPublicFormPreview
+  const hasDesktopReports = Boolean(hasMigration.get(4))
+  if (desktopBindings !== undefined && !hasDesktopReports) throw new Error('Desktop reports require migration 004')
+  if (publicFormPreview !== undefined) {
+    if (db.readonly || !hasDesktopReports) throw new Error('Public form preview requires a writable database with migration 004')
+    if (!db.memory && !hasMigration.get(5)) throw new Error('File-backed public form preview requires migration 005')
+    if (publicFormPreview.some(form => desktopBindings?.some(desktop =>
+      form.schoolUid === desktop.schoolUid || form.schoolCode === desktop.schoolCode || form.keyDigest === desktop.keyDigest))) {
+      throw new Error('Public form preview and desktop report bindings cannot overlap')
+    }
+  }
+
+  const app = express()
+  app.disable('x-powered-by')
+  app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
+    bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined }))
+  if (bureauArchive) app.use('/api/platform/bureau/archive', createBureauArchiveRouter(db, now, hasDesktopReports, options.bureauSupervision, options.bureauSchools === true || registryAuth))
+  const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
+  const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes
+  if (bureauCollect) app.use('/api/collect', createBureauCollectRouter(db, trustedOrigin, now, reportModes))
+  if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
+  if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
+  if (desktopBindings !== undefined || registryAuth) {
+    app.use('/api/school-report', createDesktopReportRouter(db, desktopBindings ?? [], now, registryAuth))
+  }
+  if (publicFormPreview !== undefined || registryAuth) {
+    app.use('/api/public-form', createPublicFormPreviewRouter(db, publicFormPreview ?? [], now, registryAuth))
+  }
+  if (options.webDirectory !== undefined) {
+    const webDirectory = resolve(options.webDirectory)
+    app.use('/assets', express.static(join(webDirectory, 'assets'), { immutable: true, maxAge: '1y', index: false }))
+    app.get(publicFormPreview === undefined && !registryAuth ? '/' : ['/', '/form/:schoolCode'], (_request, response) => {
+      response.set('Cache-Control', 'no-store').sendFile(join(webDirectory, 'index.html'))
+    })
+  }
+  return app
+}

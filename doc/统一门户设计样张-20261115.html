@@ -1,0 +1,672 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>统一门户设计样张（本地风格升级版）</title>
+<style>
+:root{
+  color-scheme:light;
+  --ui-brand:#2f54eb;--ui-brand-hover:#1d39c4;--ui-brand-active:#10239e;
+  --ui-brand-soft:#e7eefe;--ui-brand-soft-2:#d6e4ff;
+  --ui-bg:#f5f7fb;--ui-surface:#fff;--ui-surface-2:#fafbff;
+  --ui-border:#e5e7eb;--ui-border-strong:#d1d5db;
+  --ui-text:#1f2937;--ui-text-2:#374151;--ui-text-3:#6b7280;--ui-text-placeholder:#9ca3af;
+  --ui-ink-bar:#1e3a8a;
+  --ui-r-ctl:4px;--ui-r-box:6px;--ui-r-pop:8px;
+  --ui-ring:0 0 0 3px rgb(47 84 235 / 25%);
+  --ui-shadow-pop:0 8px 24px -4px rgb(16 24 40 / 10%);
+  --ui-font:Inter,"Segoe UI","Microsoft YaHei UI","Microsoft YaHei","PingFang SC",Arial,sans-serif;
+  --s-draft:#4b5563;--s-draft-bg:#f3f4f6;
+  --s-doing:#2f54eb;--s-doing-bg:#e7eefe;
+  --s-warn:#b45309;--s-warn-bg:#fffbeb;
+  --s-ok:#15803d;--s-ok-bg:#f0fdf4;
+  --s-bad:#b91c1c;--s-bad-bg:#fef2f2;
+  --s-lock:#334155;--s-lock-bg:#e2e8f0;
+}
+*{box-sizing:border-box}
+html,body{margin:0}
+body{font:13px/1.5 var(--ui-font);color:var(--ui-text);background:#cfd6e4}
+.num{font-variant-numeric:tabular-nums}
+:where(button,a,input,select,textarea,[tabindex]):focus-visible{outline:none;box-shadow:var(--ui-ring)}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+
+/* ---------- 样张切换（说明用，不属于门户） ---------- */
+.deck{position:sticky;top:0;z-index:20;display:flex;flex-wrap:wrap;gap:6px;align-items:center;padding:10px 16px;background:#0f172a;color:#cbd5e1}
+.deck strong{color:#fff;margin-right:8px;font-weight:600}
+.deck button{font:inherit;color:#cbd5e1;background:transparent;border:1px solid #334155;border-radius:4px;padding:4px 10px;cursor:pointer}
+.deck button[aria-selected=true]{background:#fff;color:#0f172a;border-color:#fff}
+.deck .note{margin-left:auto;font-size:12px;color:#94a3b8}
+.view{display:none;padding:20px}
+.view.on{display:block}
+.frame{max-width:1360px;margin:0 auto;background:var(--ui-bg);border-radius:6px;overflow:hidden;box-shadow:0 10px 30px rgb(15 23 42 / 18%)}
+.caption{max-width:1360px;margin:0 auto 10px;color:#1f2937;font-size:12px}
+
+/* ---------- 骨架 ---------- */
+.ui-nav a,.ui-tool,.ui-user,.todo-sum span,.todo-sum em,.ui-steps li,.ui-ctx{white-space:nowrap}
+.ui-topbar{overflow:hidden}
+.ui-topbar{height:52px;display:flex;align-items:center;gap:24px;padding:0 20px;background:var(--ui-brand);color:#fff}
+.ui-brand{display:flex;align-items:center;gap:10px;font-size:15px;font-weight:600;white-space:nowrap}
+.ui-brand i{width:28px;height:28px;border-radius:6px;background:rgb(255 255 255 / 22%);display:grid;place-items:center;font-style:normal;font-size:14px}
+.ui-nav{display:flex;height:100%;gap:4px}
+.ui-nav a{display:flex;align-items:center;padding:0 12px;color:rgb(255 255 255 / 75%);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-0px}
+.ui-nav a:hover{color:#fff}
+.ui-nav a[aria-current]{color:#fff;border-bottom-color:#fff;font-weight:600}
+.ui-nav .badge{margin-left:6px;background:#fff;color:var(--ui-brand);border-radius:9px;padding:0 6px;font-size:11px;font-weight:600;line-height:16px}
+.ui-topbar .right{margin-left:auto;display:flex;align-items:center;gap:8px}
+.ui-tool{height:32px;padding:0 12px;border:0;border-radius:4px;background:rgb(255 255 255 / 12%);color:#fff;font:inherit;cursor:pointer}
+.ui-tool:hover{background:rgb(255 255 255 / 20%)}
+.ui-user{display:flex;align-items:center;gap:8px;padding:0 4px 0 8px}
+.ui-user b{width:28px;height:28px;border-radius:50%;background:#fff;color:var(--ui-brand);display:grid;place-items:center;font-size:12px}
+
+/* 语境条：本方案唯一刻意突出的元素 */
+.ui-context{height:40px;display:flex;align-items:stretch;background:#fff;border-bottom:1px solid var(--ui-border);padding:0 12px}
+.ui-ctx{display:flex;align-items:center;gap:8px;padding:0 12px;border-right:1px solid var(--ui-border);cursor:pointer;color:var(--ui-text);background:none;border-top:0;border-bottom:0;border-left:0;font:inherit}
+.ui-ctx:hover{background:var(--ui-surface-2)}
+.ui-ctx small{color:var(--ui-text-3);font-size:12px}
+.ui-ctx strong{font-weight:600}
+.ui-ctx .code{font-variant-numeric:tabular-nums;color:var(--ui-brand);font-weight:600;letter-spacing:.02em}
+.ui-ctx .caret{width:0;height:0;border:4px solid transparent;border-top-color:var(--ui-text-3);margin-top:4px}
+.ui-ctx.school{border-left:3px solid var(--ui-brand);padding-left:12px}
+.ui-context .sync{margin-left:auto;display:flex;align-items:center;gap:6px;color:var(--ui-text-3);font-size:12px;padding:0 8px}
+.dot{width:8px;height:8px;border-radius:50%;background:var(--s-ok)}
+
+.ui-body{display:flex;min-height:620px}
+.ui-side{width:200px;flex:none;background:#fff;border-right:1px solid var(--ui-border);padding:8px 0}
+.ui-side h4{margin:12px 16px 6px;font-size:12px;font-weight:500;color:var(--ui-text-3)}
+.ui-side a{display:block;padding:9px 14px;color:var(--ui-text);text-decoration:none;border-left:3px solid transparent}
+.ui-side a:hover{background:var(--ui-surface-2);color:var(--ui-brand)}
+.ui-side a[aria-current]{background:var(--ui-brand-soft);color:#2f6fed;border-left-color:var(--ui-brand);font-weight:500}
+.ui-main{flex:1;min-width:0;padding:20px 24px}
+
+.ui-pagehead{display:flex;align-items:flex-end;gap:16px;margin-bottom:16px}
+.ui-pagehead h1{margin:0;font-size:18px;font-weight:600;line-height:1.35}
+.ui-pagehead p{margin:4px 0 0;color:var(--ui-text-3)}
+.ui-pagehead .acts{margin-left:auto;display:flex;gap:8px}
+
+.ui-panel{background:#fff;border:1px solid var(--ui-border);border-radius:var(--ui-r-box)}
+.ui-panel + .ui-panel{margin-top:16px}
+.ui-panel-h{display:flex;align-items:center;gap:12px;padding:12px 16px;border-bottom:1px solid var(--ui-border)}
+.ui-panel-h h2{margin:0;font-size:14px;font-weight:600}
+.ui-panel-h .meta{margin-left:auto;color:var(--ui-text-3);font-size:12px}
+.ui-panel-b{padding:16px}
+
+/* ---------- 控件 ---------- */
+.ui-btn{height:32px;padding:0 14px;border-radius:var(--ui-r-ctl);border:1px solid var(--ui-border-strong);background:#fff;color:var(--ui-text-2);font:inherit;cursor:pointer;display:inline-flex;align-items:center;gap:6px;white-space:nowrap}
+.ui-btn:hover{border-color:var(--ui-brand);color:var(--ui-brand)}
+.ui-btn--primary{background:var(--ui-brand);border-color:var(--ui-brand);color:#fff}
+.ui-btn--primary:hover{background:var(--ui-brand-hover);border-color:var(--ui-brand-hover);color:#fff}
+.ui-btn--primary:active{background:var(--ui-brand-active)}
+.ui-btn--danger{color:#b91c1c;border-color:#fecaca}
+.ui-btn--danger:hover{color:#fff;background:#b91c1c;border-color:#b91c1c}
+.ui-btn--text{border-color:transparent;background:none;color:var(--ui-brand);padding:0 6px;height:24px}
+.ui-btn--text:hover{text-decoration:underline;border-color:transparent}
+.ui-btn--sm{height:28px;padding:0 10px}
+.ui-btn:disabled{background:#f3f4f6;color:var(--ui-text-placeholder);border-color:var(--ui-border);cursor:not-allowed}
+
+.ui-field{display:flex;flex-direction:column;gap:4px;min-width:0}
+.ui-field label{font-size:12px;font-weight:500;color:var(--ui-text-2)}
+.ui-field label .req{color:var(--ui-text-3);font-weight:400;margin-left:4px}
+.ui-input,.ui-select{height:32px;border:1px solid var(--ui-border-strong);border-radius:var(--ui-r-ctl);padding:0 10px;font:inherit;color:var(--ui-text);background:#fff;width:100%}
+.ui-input::placeholder{color:var(--ui-text-placeholder)}
+.ui-input:hover,.ui-select:hover{border-color:#9ca3af}
+.ui-input:focus,.ui-select:focus{border-color:var(--ui-brand)}
+.ui-input.err{border-color:#b91c1c}
+.ui-help{font-size:12px;color:var(--ui-text-3)}
+.ui-err{font-size:12px;color:#b91c1c}
+.ui-readonly{height:32px;display:flex;align-items:center;gap:8px;padding:0 10px;background:var(--s-lock-bg);border-radius:var(--ui-r-ctl);color:var(--s-lock)}
+.lock{width:10px;height:9px;border:1.5px solid currentColor;border-radius:2px;position:relative;margin-top:3px;flex:none}
+.lock::before{content:"";position:absolute;left:1px;top:-6px;width:5px;height:5px;border:1.5px solid currentColor;border-bottom:0;border-radius:4px 4px 0 0}
+
+.ui-filters{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--ui-border)}
+.ui-filters .ui-input{width:220px}.ui-filters .ui-select{width:140px}
+
+/* 表格 */
+.ui-table-wrap{overflow:auto}
+.ui-table{width:100%;border-collapse:separate;border-spacing:0}
+.ui-table th{position:sticky;top:0;background:var(--ui-surface-2);color:var(--ui-text-2);font-size:12px;font-weight:500;text-align:left;padding:0 12px;height:36px;border-bottom:1px solid var(--ui-border);white-space:nowrap}
+.ui-table td{padding:0 12px;height:38px;border-bottom:1px solid var(--ui-border);white-space:nowrap}
+.ui-table tr:hover td{background:var(--ui-surface-2)}
+.ui-table tr.sel td{background:var(--ui-brand-soft)}
+.ui-table tr.sel td:first-child{box-shadow:inset 3px 0 0 var(--ui-brand)}
+.ui-table .r{text-align:right;font-variant-numeric:tabular-nums}
+.ui-table .mono{font-variant-numeric:tabular-nums;color:var(--ui-text-2)}
+.ui-table .ops{text-align:right}
+.ui-table a.drill{color:var(--ui-brand);text-decoration:underline;text-underline-offset:3px;text-decoration-color:rgb(47 84 235 / 40%)}
+.ui-pager{display:flex;align-items:center;gap:8px;padding:10px 16px;color:var(--ui-text-3)}
+.ui-pager .sp{margin-left:auto}
+.ui-pager button{min-width:28px;height:28px;border:1px solid var(--ui-border);border-radius:4px;background:#fff;font:inherit;color:var(--ui-text-2);cursor:pointer}
+.ui-pager button[aria-current]{border-color:var(--ui-brand);color:var(--ui-brand);font-weight:600}
+
+/* 状态标签 */
+.ui-tag{display:inline-flex;align-items:center;gap:5px;height:22px;padding:0 8px;border-radius:var(--ui-r-ctl);font-size:12px;line-height:1;white-space:nowrap}
+.ui-tag::before{content:"";width:8px;height:8px;flex:none}
+.t-draft{color:var(--s-draft);background:var(--s-draft-bg)}.t-draft::before{border:1.5px solid currentColor;border-radius:50%;width:7px;height:7px}
+.t-doing{color:var(--s-doing);background:var(--s-doing-bg)}.t-doing::before{border-radius:50%;background:linear-gradient(90deg,currentColor 50%,transparent 50%);border:1.5px solid currentColor;width:7px;height:7px}
+.t-warn{color:var(--s-warn);background:var(--s-warn-bg)}.t-warn::before{width:0;height:0;border-left:4.5px solid transparent;border-right:4.5px solid transparent;border-bottom:8px solid currentColor}
+.t-ok{color:var(--s-ok);background:var(--s-ok-bg)}.t-ok::before{width:4px;height:8px;border:solid currentColor;border-width:0 2px 2px 0;transform:rotate(45deg) translate(-1px,-1px)}
+.t-bad{color:var(--s-bad);background:var(--s-bad-bg)}.t-bad::before{background:linear-gradient(45deg,transparent 42%,currentColor 42%,currentColor 58%,transparent 58%),linear-gradient(-45deg,transparent 42%,currentColor 42%,currentColor 58%,transparent 58%)}
+.t-lock{color:var(--s-lock);background:var(--s-lock-bg)}.t-lock::before{display:none}
+.t-void{color:#6b7280;text-decoration:line-through}.t-void::before{display:none}
+
+/* 页签 */
+.ui-tabs{display:flex;gap:4px;border-bottom:1px solid var(--ui-border);padding:0 16px}
+.ui-tabs a{padding:10px 12px;color:var(--ui-text-2);text-decoration:none;border-bottom:2px solid transparent;margin-bottom:-1px}
+.ui-tabs a[aria-current]{color:var(--ui-brand);border-bottom-color:var(--ui-brand);font-weight:600}
+.ui-tabs a .n{color:var(--ui-text-3);margin-left:4px;font-variant-numeric:tabular-nums}
+
+/* 步骤条：真实先后顺序 */
+.ui-steps{display:flex;gap:0;margin:0;padding:0;list-style:none}
+.ui-steps li{flex:1;display:flex;align-items:center;gap:8px;color:var(--ui-text-3);font-size:12px}
+.ui-steps li::after{content:"";flex:1;height:1px;background:var(--ui-border);margin:0 8px}
+.ui-steps li:last-child::after{display:none}
+.ui-steps b{width:20px;height:20px;border-radius:50%;border:1px solid var(--ui-border-strong);display:grid;place-items:center;font-weight:500;flex:none;background:#fff}
+.ui-steps .done{color:var(--ui-text-2)}.ui-steps .done b{background:var(--ui-brand);border-color:var(--ui-brand);color:#fff}
+.ui-steps .done::after{background:var(--ui-brand)}
+.ui-steps .cur{color:var(--ui-brand);font-weight:600}.ui-steps .cur b{border-color:var(--ui-brand);color:var(--ui-brand)}
+.ui-steps .back{color:#b91c1c}.ui-steps .back b{border-color:#b91c1c;color:#b91c1c}
+
+/* 待办 */
+.todo-grid{display:grid;grid-template-columns:repeat(3,1fr);gap:16px;margin-bottom:16px}
+.todo-sum{background:#fff;border:1px solid var(--ui-border);border-radius:var(--ui-r-box);padding:14px 16px;display:flex;align-items:baseline;gap:10px;cursor:pointer;text-align:left;font:inherit;color:inherit}
+.todo-sum:hover{border-color:var(--ui-brand)}
+.todo-sum .big{font-size:24px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1}
+.todo-sum span{color:var(--ui-text-2)}
+.todo-sum em{margin-left:auto;font-style:normal;font-size:12px;color:var(--s-warn)}
+.todo-item{display:grid;grid-template-columns:96px 1fr auto auto;gap:16px;align-items:center;padding:12px 16px;border-bottom:1px solid var(--ui-border)}
+.todo-item:last-child{border-bottom:0}
+.todo-item>.ui-tag,.todo-item>.ui-btn{justify-self:start}
+.todo-item .t{font-weight:500}
+.todo-item .s{color:var(--ui-text-3);font-size:12px;margin-top:2px}
+.todo-item .due{color:var(--ui-text-3);font-size:12px;font-variant-numeric:tabular-nums}
+.todo-item .due.soon{color:var(--s-warn)}
+
+/* 表单页 */
+.form-layout{display:grid;grid-template-columns:minmax(0,1fr) 280px;gap:16px;align-items:start}
+.form-layout>*{min-width:0}
+@media (max-width:1100px){.form-layout{grid-template-columns:minmax(0,1fr)}.form-layout>aside{order:-1}}
+.grid-2{display:grid;grid-template-columns:1fr 1fr;gap:14px 16px}
+.grid-3{display:grid;grid-template-columns:repeat(3,1fr);gap:14px 16px}
+.span-2{grid-column:span 2}.span-3{grid-column:1/-1}
+.suggest{position:relative}
+.suggest-pop{position:absolute;left:0;right:0;top:calc(100% + 4px);background:#fff;border:1px solid var(--ui-border);border-radius:var(--ui-r-pop);box-shadow:var(--ui-shadow-pop);z-index:5;padding:4px}
+.suggest-pop div{padding:8px 10px;border-radius:4px;display:flex;gap:10px;cursor:pointer}
+.suggest-pop div:hover,.suggest-pop div.hl{background:var(--ui-brand-soft)}
+.suggest-pop .acc{color:var(--ui-text-3);font-variant-numeric:tabular-nums;margin-left:auto}
+.suggest-pop mark{background:none;color:var(--ui-brand);font-weight:600}
+.suggest-pop .foot{color:var(--ui-text-3);font-size:12px;border-top:1px solid var(--ui-border);border-radius:0;margin-top:4px;padding-top:8px}
+.money{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+.money .ui-input{text-align:right;font-variant-numeric:tabular-nums}
+.sidecard dl{margin:0;display:grid;grid-template-columns:auto 1fr;gap:8px 12px}
+.sidecard dt{color:var(--ui-text-3)}.sidecard dd{margin:0;text-align:right}
+.actionbar{position:sticky;bottom:0;display:flex;gap:8px;justify-content:flex-end;padding:12px 16px;background:#fff;border-top:1px solid var(--ui-border);margin:16px -24px -20px}
+.actionbar .hint{margin-right:auto;align-self:center;color:var(--ui-text-3)}
+
+/* 导入预览 */
+.import-sum{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--ui-border)}
+.import-sum button{all:unset;cursor:pointer;padding:14px 16px;border-right:1px solid var(--ui-border);display:flex;align-items:baseline;gap:10px}
+.import-sum button:last-child{border-right:0}
+.import-sum button[aria-selected=true]{box-shadow:inset 0 -2px 0 var(--ui-brand);background:var(--ui-surface-2)}
+.import-sum .big{font-size:22px;font-weight:600;font-variant-numeric:tabular-nums}
+.import-sum .ok{color:var(--s-ok)}.import-sum .skip{color:var(--s-draft)}.import-sum .bad{color:var(--s-bad)}
+.ui-table td.reason{color:var(--ui-text-2);white-space:normal;min-width:220px}
+
+/* 登录 */
+.login{min-height:640px;background:var(--ui-ink-bar);display:grid;place-items:center;padding:24px;position:relative}
+.login::before{content:"";position:absolute;inset:0;background:repeating-linear-gradient(0deg,transparent 0 47px,rgb(255 255 255 / 4%) 47px 48px),repeating-linear-gradient(90deg,transparent 0 47px,rgb(255 255 255 / 4%) 47px 48px)}
+.login-card{position:relative;width:min(400px,100%);background:#fff;border-radius:var(--ui-r-pop);padding:32px 36px 28px;box-shadow:0 24px 48px -12px rgb(0 0 0 / 35%)}
+.login-card .mark{width:44px;height:44px;border-radius:8px;background:var(--ui-brand);color:#fff;display:grid;place-items:center;font-size:20px;font-weight:600;margin-bottom:16px}
+.login-card h1{margin:0;font-size:20px;font-weight:600}
+.login-card p{margin:6px 0 24px;color:var(--ui-text-3)}
+.login-card .ui-field{margin-bottom:14px}
+.login-card .ui-input{height:38px}
+.login-card .ui-btn--primary{width:100%;height:38px;justify-content:center;margin-top:6px;font-size:14px}
+.login-card .foot{margin-top:18px;padding-top:14px;border-top:1px solid var(--ui-border);color:var(--ui-text-3);font-size:12px}
+.login-alt{position:relative;margin-top:16px;color:rgb(255 255 255 / 70%);font-size:12px;text-align:center}
+
+/* 教师手机端 */
+.phones{display:flex;gap:32px;justify-content:center;flex-wrap:wrap;padding:8px 0}
+.phone{width:390px;height:780px;border-radius:36px;background:#111827;padding:12px;box-shadow:0 20px 40px rgb(15 23 42 / 30%)}
+.screen{height:100%;border-radius:26px;overflow:hidden;background:var(--ui-bg);display:flex;flex-direction:column;font-size:15px;line-height:1.6}
+.m-top{height:48px;flex:none;background:var(--ui-brand);color:#fff;display:flex;align-items:center;padding:0 16px;font-weight:600;gap:8px}
+.m-top small{margin-left:auto;font-weight:400;opacity:.8;font-size:13px}
+.m-ctx{background:#fff;border-bottom:1px solid var(--ui-border);padding:10px 16px;font-size:13px;color:var(--ui-text-2);display:flex;gap:6px;align-items:center}
+.m-ctx b{color:var(--ui-brand);font-variant-numeric:tabular-nums}
+.m-body{flex:1;overflow:auto;padding:12px}
+.m-card{background:#fff;border:1px solid var(--ui-border);border-radius:6px;margin-bottom:12px}
+.m-card h3{margin:0;padding:12px 14px;font-size:16px;font-weight:600;border-bottom:1px solid var(--ui-border);display:flex;align-items:center;gap:8px}
+.m-card h3 .ui-tag{margin-left:auto;font-weight:400}
+.m-row{display:flex;justify-content:space-between;gap:12px;padding:11px 14px;border-bottom:1px solid #f1f2f4}
+.m-row:last-child{border-bottom:0}
+.m-row span{color:var(--ui-text-3)}
+.m-row strong{font-weight:500;text-align:right;font-variant-numeric:tabular-nums}
+.m-row.changed{background:var(--s-warn-bg)}
+.m-row.changed strong small{display:block;font-weight:400;font-size:12px;color:var(--s-warn)}
+.m-bar{flex:none;display:flex;gap:10px;padding:10px 12px 14px;background:#fff;border-top:1px solid var(--ui-border)}
+.m-bar .ui-btn{flex:1;height:44px;justify-content:center;font-size:15px}
+.m-pay{padding:14px}
+.m-pay .total{font-size:28px;font-weight:600;font-variant-numeric:tabular-nums;line-height:1.2}
+.m-pay .lbl{color:var(--ui-text-3);font-size:13px}
+
+/* 组件页 */
+.spec{display:grid;grid-template-columns:repeat(2,1fr);gap:16px}
+.swatches{display:grid;grid-template-columns:repeat(4,1fr);gap:10px}
+.sw{border:1px solid var(--ui-border);border-radius:6px;overflow:hidden;font-size:12px}
+.sw i{display:block;height:44px}
+.sw div{padding:6px 8px}.sw code{color:var(--ui-text-3);font-variant-numeric:tabular-nums}
+.typescale div{display:flex;align-items:baseline;gap:16px;padding:8px 0;border-bottom:1px solid #f1f2f4}
+.typescale code{width:120px;color:var(--ui-text-3);font-size:12px;flex:none}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+.radius div{width:72px;height:48px;border:1.5px solid var(--ui-brand);background:var(--ui-brand-soft);display:grid;place-items:center;font-size:12px;color:var(--ui-brand)}
+.result{border:1px solid var(--ui-border);border-radius:6px;overflow:hidden}
+.result .h{padding:10px 14px;background:var(--s-warn-bg);color:var(--s-warn);font-weight:600;display:flex;gap:8px;align-items:center}
+.result ul{margin:0;padding:8px 14px 12px 30px;color:var(--ui-text-2)}
+.result .cnt{display:grid;grid-template-columns:repeat(3,1fr);border-bottom:1px solid var(--ui-border)}
+.result .cnt div{padding:10px 14px;border-right:1px solid var(--ui-border)}
+.result .cnt div:last-child{border-right:0}
+.result .cnt b{font-size:18px;font-variant-numeric:tabular-nums;display:block}
+.empty{text-align:center;padding:36px 16px;color:var(--ui-text-3)}
+.empty .ico{width:44px;height:44px;margin:0 auto 12px;border:1.5px dashed var(--ui-border-strong);border-radius:8px}
+.empty p{margin:0 0 14px}
+.timeline{list-style:none;margin:0;padding:0}
+.timeline li{position:relative;padding:0 0 14px 20px;border-left:1px solid var(--ui-border);margin-left:5px}
+.timeline li::before{content:"";position:absolute;left:-5px;top:5px;width:9px;height:9px;border-radius:50%;background:#fff;border:2px solid var(--ui-border-strong)}
+.timeline li.ok::before{border-color:var(--s-ok)}.timeline li.bad::before{border-color:var(--s-bad)}.timeline li.doing::before{border-color:var(--ui-brand)}
+.timeline li:last-child{border-left-color:transparent;padding-bottom:0}
+.timeline time{display:block;color:var(--ui-text-3);font-size:12px;font-variant-numeric:tabular-nums}
+.dialog{background:#fff;border-radius:var(--ui-r-pop);box-shadow:var(--ui-shadow-pop);border:1px solid var(--ui-border);max-width:420px}
+.dialog h3{margin:0;padding:16px 20px 8px;font-size:15px;font-weight:600}
+.dialog p{margin:0;padding:0 20px 12px;color:var(--ui-text-2)}
+.dialog .ui-field{padding:0 20px 16px}
+.dialog .f{display:flex;justify-content:flex-end;gap:8px;padding:12px 20px;border-top:1px solid var(--ui-border)}
+
+@media (max-width:760px){
+  .ui-side{display:none}.ui-nav{display:none}
+  .form-layout,.spec,.todo-grid,.grid-3{grid-template-columns:1fr}
+  .todo-item{grid-template-columns:1fr;gap:6px}
+}
+</style>
+</head>
+<body>
+
+<nav class="deck" role="tablist" aria-label="样张页面">
+  <strong>统一门户设计样张</strong>
+  <button role="tab" data-v="v-todo" aria-selected="true">我的待办</button>
+  <button role="tab" data-v="v-list">人员档案列表</button>
+  <button role="tab" data-v="v-invoice">发票登记表单</button>
+  <button role="tab" data-v="v-import">导入预览</button>
+  <button role="tab" data-v="v-mobile">教师手机端</button>
+  <button role="tab" data-v="v-login">登录</button>
+  <button role="tab" data-v="v-spec">组件规范</button>
+  <span class="note">全部为虚构样例数据 · 仅设计，未实施</span>
+</nav>
+
+<!-- 共用顶栏与语境条模板 -->
+<template id="shell-top">
+  <header class="ui-topbar">
+    <div class="ui-brand"><i>教</i>教育局统一门户</div>
+    <nav class="ui-nav" aria-label="日常入口">
+      <a href="#" data-k="list">人员档案</a>
+      <a href="#" data-k="task">任课采集与核对</a>
+      <a href="#" data-k="stat">统计报表</a>
+      <a href="#" data-k="todo">我的待办<span class="badge">7</span></a>
+    </nav>
+    <div class="right">
+      <button class="ui-tool">更多操作</button>
+      <div class="ui-user"><b>王</b>王老师</div>
+    </div>
+  </header>
+  <div class="ui-context" role="group" aria-label="当前办理语境">
+    <button class="ui-ctx school"><small>学校</small><span class="code">0512001</span><strong>扎下镇中心小学</strong><span class="caret"></span></button>
+    <button class="ui-ctx"><small>岗位</small><strong data-role>人事</strong><span class="caret"></span></button>
+    <button class="ui-ctx"><small data-plabel>学期</small><strong data-period>2026年秋季学期</strong><span class="caret"></span></button>
+    <div class="sync"><span class="dot"></span>资料已保存 · 10:42</div>
+  </div>
+</template>
+
+<!-- ============ 我的待办 ============ -->
+<section class="view on" id="v-todo">
+  <p class="caption">我的待办：按“需要我做什么”分组；状态标签全门户同义同色；完成项移入“已处理”，历史保留。</p>
+  <div class="frame" data-shell="todo">
+    <div class="ui-body">
+      <aside class="ui-side">
+        <h4>待办</h4>
+        <a href="#" aria-current="page">全部待办</a>
+        <a href="#">需要我审核</a>
+        <a href="#">需要我核对</a>
+        <a href="#">需要协调</a>
+        <h4>记录</h4>
+        <a href="#">已处理</a>
+      </aside>
+      <main class="ui-main">
+        <div class="ui-pagehead">
+          <div><h1>我的待办</h1><p>本校人事岗位需要你处理的事项。处理完成后自动移入“已处理”。</p></div>
+        </div>
+        <div class="todo-grid">
+          <button class="todo-sum"><span class="big">4</span><span>需要我审核</span><em>2 项 3 天内到期</em></button>
+          <button class="todo-sum"><span class="big">2</span><span>需要我核对</span></button>
+          <button class="todo-sum"><span class="big">1</span><span>需要协调</span></button>
+        </div>
+        <div class="ui-panel">
+          <div class="ui-tabs"><a href="#" aria-current="page">需要我审核<span class="n">4</span></a><a href="#">需要我核对<span class="n">2</span></a><a href="#">需要协调<span class="n">1</span></a></div>
+          <div class="todo-item"><span class="ui-tag t-warn">待审核</span><div><div class="t">李晓雯 提交的学历更正</div><div class="s">最高学历：本科 → 研究生 · 附证书扫描件 1 份</div></div><span class="due soon num">11月17日截止</span><button class="ui-btn ui-btn--sm">去审核</button></div>
+          <div class="todo-item"><span class="ui-tag t-warn">待审核</span><div><div class="t">赵一鸣 提交的联系电话更正</div><div class="s">核对任务：2026秋季基本信息核对（第1版）</div></div><span class="due soon num">11月18日截止</span><button class="ui-btn ui-btn--sm">去审核</button></div>
+          <div class="todo-item"><span class="ui-tag t-bad">已退回</span><div><div class="t">陈思远 的任职资格更正已退回，等待重新提交</div><div class="s">退回原因：证书编号与扫描件不一致</div></div><span class="due num">11月22日截止</span><button class="ui-btn ui-btn--sm">查看</button></div>
+          <div class="todo-item"><span class="ui-tag t-doing">待核对</span><div><div class="t">2026秋季任课核对：还有 6 位教师未完成</div><div class="s">已完成 42 / 48 · 可单独提醒未完成教师</div></div><span class="due num">11月25日截止</span><button class="ui-btn ui-btn--sm">查看进度</button></div>
+        </div>
+        <div class="ui-panel">
+          <div class="ui-panel-h"><h2>李晓雯 学历更正</h2><span class="meta">申请编号 HR-2026-0381</span></div>
+          <div class="ui-panel-b">
+            <ol class="ui-steps">
+              <li class="done"><b>1</b>发布冻结版本</li>
+              <li class="done"><b>2</b>教师核对并提出更正</li>
+              <li class="cur"><b>3</b>人事审核</li>
+              <li><b>4</b>完成</li>
+            </ol>
+          </div>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 人员档案列表 ============ -->
+<section class="view" id="v-list">
+  <p class="caption">列表页模板：页面头 + 一行筛选 + 吸顶表头；选中行用浅蓝底加左侧主色条（呼应桌面侧栏）；统计数字可点开明细。</p>
+  <div class="frame" data-shell="list">
+    <div class="ui-body">
+      <aside class="ui-side">
+        <h4>人员档案</h4>
+        <a href="#" aria-current="page">在编教职工</a>
+        <a href="#">校聘人员</a>
+        <a href="#">退休人员</a>
+        <a href="#">调出与离职</a>
+        <h4>结构化明细</h4>
+        <a href="#">学历学位</a>
+        <a href="#">任职与职称</a>
+        <a href="#">资格与注册</a>
+      </aside>
+      <main class="ui-main">
+        <div class="ui-pagehead">
+          <div><h1>在编教职工</h1><p>本校 48 人。点击姓名查看档案；修改会生成新版本，历史保留。</p></div>
+          <div class="acts"><button class="ui-btn">导出明细</button><button class="ui-btn ui-btn--primary">发布核对任务</button></div>
+        </div>
+        <div class="ui-panel">
+          <div class="ui-filters">
+            <input class="ui-input" placeholder="姓名或人员编号">
+            <select class="ui-select"><option>全部学段</option></select>
+            <select class="ui-select"><option>全部岗位类别</option></select>
+            <select class="ui-select"><option>核对状态：全部</option></select>
+            <button class="ui-btn ui-btn--text">更多筛选</button>
+            <span style="margin-left:auto;color:var(--ui-text-3)">已选 1 人</span>
+          </div>
+          <div class="ui-table-wrap">
+            <table class="ui-table">
+              <thead><tr><th>人员编号</th><th>姓名</th><th>岗位类别</th><th>职称</th><th>最高学历</th><th>任教学科</th><th class="r">教龄</th><th>本学期核对</th><th>档案版本</th><th class="ops">操作</th></tr></thead>
+              <tbody>
+                <tr><td class="mono">P0512-0031</td><td>李晓雯</td><td>专业技术</td><td>一级教师</td><td>本科</td><td>语文</td><td class="r">12</td><td><span class="ui-tag t-warn">待审核</span></td><td class="mono">v7</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr class="sel"><td class="mono">P0512-0032</td><td>赵一鸣</td><td>专业技术</td><td>二级教师</td><td>本科</td><td>数学</td><td class="r">6</td><td><span class="ui-tag t-ok">已确认</span></td><td class="mono">v4</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0033</td><td>陈思远</td><td>专业技术</td><td>高级教师</td><td>研究生</td><td>英语</td><td class="r">21</td><td><span class="ui-tag t-bad">已退回</span></td><td class="mono">v9</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0034</td><td>周敏</td><td>管理</td><td>—</td><td>本科</td><td>—</td><td class="r">15</td><td><span class="ui-tag t-doing">待核对</span></td><td class="mono">v3</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0035</td><td>吴佳</td><td>专业技术</td><td>一级教师</td><td>本科</td><td>科学</td><td class="r">9</td><td><span class="ui-tag t-draft">未发布</span></td><td class="mono">v2</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0036</td><td>孙浩然</td><td>工勤</td><td>—</td><td>大专</td><td>—</td><td class="r">18</td><td><span class="ui-tag t-ok">已确认</span></td><td class="mono">v5</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0037</td><td>郑雨桐</td><td>专业技术</td><td>二级教师</td><td>本科</td><td>音乐</td><td class="r">3</td><td><span class="ui-tag t-ok">已确认</span></td><td class="mono">v2</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+                <tr><td class="mono">P0512-0038</td><td>冯立</td><td>专业技术</td><td>一级教师</td><td>本科</td><td>体育</td><td class="r">14</td><td><span class="ui-tag t-doing">待核对</span></td><td class="mono">v6</td><td class="ops"><button class="ui-btn ui-btn--text">查看</button></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <div class="ui-pager"><span>共 48 人</span><span class="sp"></span><button aria-current="page">1</button><button>2</button><button>3</button><button>4</button></div>
+        </div>
+        <div class="ui-panel">
+          <div class="ui-panel-h"><h2>按职称统计</h2><span class="meta">数字可点开名单，与上表同一口径</span></div>
+          <table class="ui-table"><thead><tr><th>职称</th><th class="r">人数</th><th class="r">其中女</th><th class="r">35岁以下</th></tr></thead>
+          <tbody><tr><td>高级教师</td><td class="r"><a class="drill" href="#">6</a></td><td class="r"><a class="drill" href="#">4</a></td><td class="r">0</td></tr>
+          <tr><td>一级教师</td><td class="r"><a class="drill" href="#">22</a></td><td class="r"><a class="drill" href="#">15</a></td><td class="r"><a class="drill" href="#">5</a></td></tr>
+          <tr><td>二级教师</td><td class="r"><a class="drill" href="#">14</a></td><td class="r"><a class="drill" href="#">9</a></td><td class="r"><a class="drill" href="#">11</a></td></tr></tbody></table>
+        </div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 发票登记 ============ -->
+<section class="view" id="v-invoice">
+  <p class="caption">表单页模板：标签在上、必填写文字；收款人输入两个字即提示本校账号库；票面金额与实际支付金额分开；底部固定操作条。</p>
+  <div class="frame" data-shell="invoice">
+    <div class="ui-body">
+      <aside class="ui-side">
+        <h4>发票登记</h4>
+        <a href="#" aria-current="page">新登记</a>
+        <a href="#">登记列表</a>
+        <a href="#">收款账号库</a>
+      </aside>
+      <main class="ui-main">
+        <div class="ui-pagehead"><div><h1>新登记发票</h1><p>保存后进入本校登记列表，财务在本地“同步扫码发票”后才算入库。</p></div></div>
+        <div class="form-layout">
+          <div>
+            <div class="ui-panel">
+              <div class="ui-panel-h"><h2>收款信息</h2></div>
+              <div class="ui-panel-b grid-2">
+                <div class="ui-field suggest span-2">
+                  <label for="payee">收款人<span class="req">必填</span></label>
+                  <input id="payee" class="ui-input" value="扎下" aria-expanded="true">
+                  <div class="suggest-pop" role="listbox">
+                    <div class="hl"><span><mark>扎下</mark>镇文具批发部</span><span class="acc">农业银行 ···· 6218</span></div>
+                    <div><span><mark>扎下</mark>镇文具批发部</span><span class="acc">信用社 ···· 0457</span></div>
+                    <div><span><mark>扎下</mark>镇宏达印务</span><span class="acc">工商银行 ···· 3302</span></div>
+                    <div class="foot">同一收款人有 2 个账户，请选择本次使用的账户</div>
+                  </div>
+                </div>
+                <div class="ui-field"><label>银行账号<span class="req">必填</span></label><input class="ui-input num" value="6228 4800 0000 6218"></div>
+                <div class="ui-field"><label>开户行</label><input class="ui-input" value="农业银行扎下支行"><span class="ui-help">可留空，按原输入保存</span></div>
+              </div>
+            </div>
+            <div class="ui-panel">
+              <div class="ui-panel-h"><h2>金额与科目</h2></div>
+              <div class="ui-panel-b">
+                <div class="money" style="margin-bottom:14px">
+                  <div class="ui-field"><label>票面金额（元）<span class="req">必填</span></label><input class="ui-input" value="1,280.00"></div>
+                  <div class="ui-field"><label>实际支付金额（元）<span class="req">必填</span></label><input class="ui-input err" value="12,800.00"><span class="ui-err">实际支付比票面多 11,520.00 元，请核对小数点或填写差额原因</span></div>
+                </div>
+                <div class="grid-3">
+                  <div class="ui-field"><label>开票日期</label><input class="ui-input num" value="2026-11-12"></div>
+                  <div class="ui-field"><label>记账科目<span class="req">必填</span></label><select class="ui-select"><option>办公费</option></select></div>
+                  <div class="ui-field"><label>附件</label><button class="ui-btn">上传发票图片</button></div>
+                  <div class="ui-field span-3"><label>摘要</label><input class="ui-input" value="购买办公用品"><span class="ui-help">按科目带出默认摘要；你修改后不会被科目切换覆盖</span></div>
+                </div>
+              </div>
+            </div>
+          </div>
+          <aside class="ui-panel sidecard">
+            <div class="ui-panel-h"><h2>本次登记</h2></div>
+            <div class="ui-panel-b">
+              <dl>
+                <dt>状态</dt><dd><span class="ui-tag t-draft">未保存</span></dd>
+                <dt>学校</dt><dd class="num">0512001</dd>
+                <dt>登记人</dt><dd>王老师</dd>
+                <dt>本地入库</dt><dd style="color:var(--ui-text-3)">保存后等待同步</dd>
+              </dl>
+            </div>
+          </aside>
+        </div>
+        <div class="actionbar"><span class="hint">首次录入的收款人和账号会一并存入本校账号库</span><button class="ui-btn">取消</button><button class="ui-btn ui-btn--primary">保存登记</button></div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 导入预览 ============ -->
+<section class="view" id="v-import">
+  <p class="caption">导入预览模板：先预览再执行；新增 / 跳过 / 错误三栏汇总可切换明细，跳过与错误必须写原因；按钮写明人数。</p>
+  <div class="frame" data-shell="import">
+    <div class="ui-body">
+      <aside class="ui-side">
+        <h4>更多操作</h4>
+        <a href="#" aria-current="page">登记表初始化</a>
+        <a href="#">申请审核</a>
+        <a href="#">学期与账号设置</a>
+        <a href="#">工资发布</a>
+      </aside>
+      <main class="ui-main">
+        <div class="ui-pagehead"><div><h1>登记表初始化：导入预览</h1><p>文件“教职工登记表（虚构样例）.xlsx”，共 52 行。按身份证识别：已有人员整行跳过，不更新旧记录。</p></div>
+          <div class="acts"><button class="ui-btn">重新选择文件</button></div></div>
+        <div class="ui-panel">
+          <div class="import-sum" role="tablist">
+            <button role="tab" aria-selected="true"><span class="big ok">6</span>将新增</button>
+            <button role="tab"><span class="big skip">44</span>将跳过（已存在）</button>
+            <button role="tab"><span class="big bad">2</span>有错误，不会导入</button>
+          </div>
+          <div class="ui-table-wrap"><table class="ui-table">
+            <thead><tr><th class="r">行号</th><th>姓名</th><th>身份证（脱敏）</th><th>结构化明细</th><th>处理</th><th>说明</th></tr></thead>
+            <tbody>
+              <tr><td class="r">8</td><td>何晴</td><td class="mono">5301**********1024</td><td>学历 2 条、任职 1 条</td><td><span class="ui-tag t-ok">新增</span></td><td class="reason">—</td></tr>
+              <tr><td class="r">15</td><td>马骁</td><td class="mono">5301**********2231</td><td>学历 1 条</td><td><span class="ui-tag t-ok">新增</span></td><td class="reason">入职日期只有年月，按“2019年9月”保存，不补日</td></tr>
+              <tr><td class="r">22</td><td>李晓雯</td><td class="mono">5301**********0428</td><td>学历 2 条</td><td><span class="ui-tag t-draft">跳过</span></td><td class="reason">已有档案（v7），整行跳过，结构化明细也不导入</td></tr>
+              <tr><td class="r">37</td><td>（空）</td><td class="mono">5301**********77X</td><td>—</td><td><span class="ui-tag t-bad">错误</span></td><td class="reason">身份证位数不对（17位），请在原表更正后重新选择文件</td></tr>
+              <tr><td class="r">41</td><td>杨帆</td><td class="mono">—</td><td>任职 1 条</td><td><span class="ui-tag t-bad">错误</span></td><td class="reason">缺少身份证，无法识别人员</td></tr>
+            </tbody>
+          </table></div>
+        </div>
+        <div class="actionbar"><span class="hint">导入批次与来源文件会留档，可按批次追溯</span><button class="ui-btn">取消</button><button class="ui-btn ui-btn--primary">确认导入 6 人</button></div>
+      </main>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 教师手机端 ============ -->
+<section class="view" id="v-mobile">
+  <p class="caption">教师手机端：15px 正文、44px 按钮、单列卡片；与上次确认不同的字段用浅黄底标出；工资卡、工资金额只读带锁形。</p>
+  <div class="phones">
+    <div class="phone"><div class="screen">
+      <div class="m-top">本人资料核对<small>退出</small></div>
+      <div class="m-ctx">扎下镇中心小学 <b>0512001</b> · 2026秋季任课核对</div>
+      <div class="m-body">
+        <div class="m-card"><h3>任课信息<span class="ui-tag t-doing">待核对</span></h3>
+          <div class="m-row"><span>任教学科</span><strong>语文</strong></div>
+          <div class="m-row changed"><span>任教班级</span><strong>三年级(2)班、(3)班<small>上次确认：三年级(2)班</small></strong></div>
+          <div class="m-row"><span>周课时</span><strong>14</strong></div>
+          <div class="m-row"><span>班主任</span><strong>三年级(2)班</strong></div>
+        </div>
+        <div class="m-card"><h3>工资卡<span class="ui-tag t-lock"><span class="lock"></span>财务维护</span></h3>
+          <div class="m-row"><span>开户行</span><strong>农业银行扎下支行</strong></div>
+          <div class="m-row"><span>账号</span><strong>···· 4417</strong></div>
+        </div>
+        <ul class="timeline" style="padding:4px 6px">
+          <li class="doing"><time>2026-11-10 09:12</time>人事发布核对任务（第1版）</li>
+          <li class="ok"><time>2026-03-02 16:40</time>你确认了2026春季任课信息</li>
+        </ul>
+      </div>
+      <div class="m-bar"><button class="ui-btn">提出更正</button><button class="ui-btn ui-btn--primary">确认无误</button></div>
+    </div></div>
+    <div class="phone"><div class="screen">
+      <div class="m-top">我的工资<small>退出</small></div>
+      <div class="m-ctx">工资所属月 <b>2026年9月</b> · 已封存发布</div>
+      <div class="m-body">
+        <div class="m-card m-pay"><div class="lbl">实发合计（元）</div><div class="total">6,482.50</div><div class="lbl" style="margin-top:6px"><span class="ui-tag t-lock"><span class="lock"></span>封存数据，只读</span></div></div>
+        <div class="m-card"><h3>应发</h3>
+          <div class="m-row"><span>岗位工资</span><strong>2,120.00</strong></div>
+          <div class="m-row"><span>薪级工资</span><strong>1,856.00</strong></div>
+          <div class="m-row"><span>基础绩效</span><strong>2,310.00</strong></div>
+          <div class="m-row"><span>乡镇补贴</span><strong>800.00</strong></div>
+        </div>
+        <div class="m-card"><h3>代扣</h3>
+          <div class="m-row"><span>养老保险</span><strong>−412.80</strong></div>
+          <div class="m-row"><span>住房公积金</span><strong>−618.00</strong></div>
+          <div class="m-row"><span>个人所得税</span><strong>−32.70</strong></div>
+        </div>
+        <p style="font-size:13px;color:var(--ui-text-3);margin:4px 4px 0">对金额有疑问请联系本校财务。调整会在以后月份补发补扣，不修改本月。</p>
+      </div>
+    </div></div>
+  </div>
+</section>
+
+<!-- ============ 登录 ============ -->
+<section class="view" id="v-login">
+  <p class="caption">唯一一套登录页：深蓝纯色底加极淡网格（呼应表格），替代各模块的蓝黄、紫蓝渐变；不放下载链接。</p>
+  <div class="frame">
+    <div class="login">
+      <div>
+        <form class="login-card" onsubmit="return false">
+          <div class="mark">教</div>
+          <h1>教育局统一门户</h1>
+          <p>使用学校分配的账号登录。</p>
+          <div class="ui-field"><label for="u">账号</label><input id="u" class="ui-input" placeholder="例如 0512001rs" autocomplete="username"></div>
+          <div class="ui-field"><label for="p">密码</label><input id="p" class="ui-input" type="password" autocomplete="current-password"></div>
+          <button class="ui-btn ui-btn--primary">登录</button>
+          <div class="foot">首次登录需修改初始密码。忘记密码请联系本校管理员重置。</div>
+        </form>
+        <div class="login-alt">内网访问请使用正式域名，浏览器显示安全锁后再输入密码</div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ 组件规范 ============ -->
+<section class="view" id="v-spec">
+  <p class="caption">组件规范：令牌值与《统一门户视觉风格统一与设计方案》第3、5节一致。</p>
+  <div class="frame"><div class="ui-main">
+    <div class="spec">
+      <div class="ui-panel"><div class="ui-panel-h"><h2>基础颜色</h2><span class="meta">与桌面 base.css 一致</span></div><div class="ui-panel-b swatches">
+        <div class="sw"><i style="background:#2f54eb"></i><div>主色<br><code>#2f54eb</code></div></div>
+        <div class="sw"><i style="background:#1d39c4"></i><div>悬停<br><code>#1d39c4</code></div></div>
+        <div class="sw"><i style="background:#e7eefe"></i><div>选中底<br><code>#e7eefe</code></div></div>
+        <div class="sw"><i style="background:#1e3a8a"></i><div>深蓝底<br><code>#1e3a8a</code></div></div>
+        <div class="sw"><i style="background:#f5f7fb"></i><div>页面底<br><code>#f5f7fb</code></div></div>
+        <div class="sw"><i style="background:#fafbff"></i><div>表头<br><code>#fafbff</code></div></div>
+        <div class="sw"><i style="background:#e5e7eb"></i><div>分隔线<br><code>#e5e7eb</code></div></div>
+        <div class="sw"><i style="background:#1f2937"></i><div>正文<br><code>#1f2937</code></div></div>
+      </div></div>
+      <div class="ui-panel"><div class="ui-panel-h"><h2>业务状态</h2><span class="meta">颜色加图形，同义同色</span></div><div class="ui-panel-b">
+        <div class="row" style="margin-bottom:12px"><span class="ui-tag t-draft">草稿</span><span class="ui-tag t-doing">待核对</span><span class="ui-tag t-warn">待审核</span><span class="ui-tag t-ok">已批准</span><span class="ui-tag t-bad">已退回</span><span class="ui-tag t-lock"><span class="lock"></span>已封存</span><span class="ui-tag t-void">已撤销</span></div>
+        <div class="row"><span class="ui-tag t-warn">回执待发送</span><span class="ui-tag t-ok">已入库</span><span class="ui-tag t-bad">版本冲突</span><span class="ui-tag t-lock"><span class="lock"></span>快照已冻结</span><span class="ui-tag t-void">账号已停用</span></div>
+      </div></div>
+      <div class="ui-panel"><div class="ui-panel-h"><h2>字号</h2><span class="meta">办公端 / 手机端</span></div><div class="ui-panel-b typescale">
+        <div><code>18 / 20 · 600</code><span style="font-size:18px;font-weight:600">页面标题：在编教职工</span></div>
+        <div><code>14 / 16 · 600</code><span style="font-size:14px;font-weight:600">区块标题：金额与科目</span></div>
+        <div><code>13 / 15 · 400</code><span>正文与表格：按身份证识别人员，已有人员整行跳过。</span></div>
+        <div><code>12 / 13 · 500</code><span style="font-size:12px;color:var(--ui-text-3)">说明：可留空，按原输入保存</span></div>
+        <div><code>等宽数字</code><span class="num">1,280.00　12,800.00　0512001</span></div>
+      </div></div>
+      <div class="ui-panel"><div class="ui-panel-h"><h2>按钮与圆角</h2><span class="meta">控件 4 · 容器 6 · 浮层 8</span></div><div class="ui-panel-b">
+        <div class="row" style="margin-bottom:14px"><button class="ui-btn ui-btn--primary">发布核对任务</button><button class="ui-btn">导出明细</button><button class="ui-btn ui-btn--danger">撤销批准</button><button class="ui-btn ui-btn--text">查看</button><button class="ui-btn" disabled>不可用</button></div>
+        <div class="row radius"><div style="border-radius:4px">4px</div><div style="border-radius:6px">6px</div><div style="border-radius:8px">8px</div></div>
+        <div class="ui-field" style="margin-top:14px;max-width:320px"><label>工资卡账号</label><div class="ui-readonly"><span class="lock"></span>···· 4417　财务维护，教师只读</div></div>
+      </div></div>
+      <div class="ui-panel"><div class="ui-panel-h"><h2>部分成功结果</h2><span class="meta">不用轻提示，留在页面</span></div><div class="ui-panel-b">
+        <div class="result">
+          <div class="h"><span class="ui-tag t-warn" style="background:#fff">部分完成</span>同步扫码发票：有 1 项需要处理</div>
+          <div class="cnt"><div><b>12</b>已入库</div><div><b>1</b>回执待发送</div><div><b>0</b>失败</div></div>
+          <ul><li>发票 INV-20261112-007 已入库，回执未送达；下次同步按原编号重试，不会重复入库。</li></ul>
+        </div>
+      </div></div>
+      <div class="ui-panel"><div class="ui-panel-h"><h2>确认对话框与空状态</h2></div><div class="ui-panel-b" style="display:grid;grid-template-columns:1fr 1fr;gap:16px;align-items:start">
+        <div class="dialog"><h3>撤销已批准的更正？</h3><p>李晓雯的最高学历将恢复为“本科”，并生成新版本 v8。原申请和批准记录保留。</p><div class="ui-field"><label>撤销原因<span class="req">必填</span></label><input class="ui-input" placeholder="例如：证书核验未通过"></div><div class="f"><button class="ui-btn">返回</button><button class="ui-btn ui-btn--danger">撤销批准</button></div></div>
+        <div class="empty ui-panel"><div class="ico"></div><p>本学期还没有任课记录。<br>从发布核对任务开始采集。</p><button class="ui-btn ui-btn--primary">发布核对任务</button></div>
+      </div></div>
+    </div>
+  </div></div>
+</section>
+
+<script>
+(function(){
+  const tpl=document.getElementById('shell-top');
+  const ctx={todo:['人事','学期','2026年秋季学期','todo'],list:['人事','学期','2026年秋季学期','list'],invoice:['财务','办理月','2026年11月',null],import:['人事','学期','2026年秋季学期',null]};
+  document.querySelectorAll('[data-shell]').forEach(f=>{
+    const k=f.dataset.shell,c=ctx[k],node=tpl.content.cloneNode(true);
+    node.querySelector('[data-role]').textContent=c[0];
+    node.querySelector('[data-plabel]').textContent=c[1];
+    node.querySelector('[data-period]').textContent=c[2];
+    node.querySelectorAll('.ui-nav a').forEach(a=>{if(a.dataset.k===c[3])a.setAttribute('aria-current','page')});
+    f.prepend(node);
+  });
+  const tabs=document.querySelectorAll('.deck [role=tab]');
+  tabs.forEach(t=>t.addEventListener('click',()=>{
+    tabs.forEach(x=>x.setAttribute('aria-selected',x===t));
+    document.querySelectorAll('.view').forEach(v=>v.classList.toggle('on',v.id===t.dataset.v));
+    window.scrollTo(0,0);
+  }));
+  document.querySelectorAll('a[href="#"]').forEach(a=>a.addEventListener('click',e=>e.preventDefault()));
+})();
+</script>
+</body>
+</html>

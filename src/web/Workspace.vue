@@ -1,0 +1,165 @@
+<script setup lang="ts">
+import { ElButton } from 'element-plus'
+import { computed, nextTick, ref } from 'vue'
+import type { PortalGrant, PortalWorkspace } from './api'
+import BureauArchive from './BureauArchive.vue'
+import BureauCollect from './BureauCollect.vue'
+import BureauSchools from './BureauSchools.vue'
+
+const props = defineProps<{ data: PortalWorkspace; busy: boolean; error: string }>()
+const emit = defineEmits<{ change: []; logout: []; expired: [] }>()
+const archiveOpen = ref(false)
+const collectOpen = ref(false)
+const schoolsOpen = ref(false)
+const workspaceMain = ref<HTMLElement>()
+
+async function closePanel() {
+  archiveOpen.value = false
+  collectOpen.value = false
+  schoolsOpen.value = false
+  await nextTick()
+  workspaceMain.value?.focus()
+}
+
+const roleNames: Record<string, string> = {
+  school_admin: '学校管理员', approver: '审批', school_hr: '人事',
+  school_academic: '教务', school_finance: '财务', teacher: '教师',
+  bureau_admin: '教育局报表管理员', bureau_operator: '教育局报表操作员',
+  fund_admin: '经费年报管理员', fund_operator: '经费年报操作员', platform_admin: '平台管理员',
+}
+
+function roleName(role: string) { return roleNames[role] ?? role }
+function contextKey(grant: PortalGrant) { return grant.scope === 'school' ? 'school:' + grant.schoolUid : grant.scope }
+
+const contexts = computed(() => {
+  const grantKeys = new Set(props.data.session.grants.map(contextKey))
+  const schools = props.data.schools.map(school => ({
+    key: 'school:' + school.uid, name: school.name, codes: school.codes, scope: '学校',
+  }))
+  const wide = [
+    { key: 'region', name: props.data.region.name, codes: [], scope: '地区' },
+    { key: 'platform', name: '本地区平台', codes: [], scope: '平台' },
+  ]
+  return [...schools, ...wide].filter(context => grantKeys.has(context.key))
+})
+const selectedContext = ref('')
+const selectedRole = ref('')
+const context = computed(() => contexts.value.find(item => item.key === selectedContext.value) ?? contexts.value[0])
+const grants = computed(() => props.data.session.grants.filter(grant => contextKey(grant) === context.value?.key))
+const role = computed(() => grants.value.find(grant => grant.role === selectedRole.value) ?? grants.value[0])
+
+function selectContext(key: string) {
+  selectedContext.value = key
+  selectedRole.value = ''
+}
+
+function changeContext(event: Event) {
+  if (event.currentTarget instanceof HTMLSelectElement) selectContext(event.currentTarget.value)
+}
+
+function changeRole(event: Event) {
+  if (event.currentTarget instanceof HTMLSelectElement) selectedRole.value = event.currentTarget.value
+}
+</script>
+
+<template>
+  <div class="ui-portal">
+    <a class="ui-skip" href="#workspace-main">跳到工作台内容</a>
+    <header class="ui-topbar">
+      <div class="ui-topbar-inner">
+        <div class="ui-brand">
+          <span class="ui-brand-emblem" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round">
+              <path d="m3 9 9-5 9 5-9 5-9-5Zm4 2.5V16l5 2.5 5-2.5v-4.5M21 9v5" />
+            </svg>
+          </span>
+          教育局统一门户
+        </div>
+        <nav class="ui-topbar-nav" aria-label="主导航"><span aria-current="page">工作台</span></nav>
+        <details class="ui-account">
+          <summary>{{ data.session.user.displayName }}</summary>
+          <div class="ui-account-menu">
+            <button type="button" :disabled="busy" @click="emit('change')">修改密码</button>
+            <button type="button" :disabled="busy" @click="emit('logout')">退出登录</button>
+          </div>
+        </details>
+      </div>
+    </header>
+    <div class="ui-context">
+      <div class="ui-context-inner">
+        <span class="ui-context-cell"><span class="ui-context-label">地区</span>{{ data.region.name }}</span>
+        <label v-if="context" class="ui-context-cell">
+          <span class="ui-context-label">范围</span>
+          <select v-if="contexts.length > 1" aria-label="访问范围" :value="context.key"
+            @change="changeContext">
+            <option v-for="item in contexts" :key="item.key" :value="item.key">{{ item.name }}</option>
+          </select>
+          <span v-else>{{ context.name }}</span>
+        </label>
+        <label v-if="role" class="ui-context-cell">
+          <span class="ui-context-label">岗位</span>
+          <select v-if="grants.length > 1" aria-label="当前岗位" :value="role.role"
+            @change="changeRole">
+            <option v-for="grant in grants" :key="grant.role" :value="grant.role">{{ roleName(grant.role) }}</option>
+          </select>
+          <span v-else>{{ roleName(role.role) }}</span>
+        </label>
+      </div>
+    </div>
+    <main id="workspace-main" ref="workspaceMain" class="ui-workspace" tabindex="-1">
+      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+      <BureauArchive v-if="archiveOpen && data.bureauArchive" @close="closePanel" @expired="emit('expired')" />
+      <BureauCollect v-else-if="collectOpen && data.bureauCollect" @close="closePanel" @expired="emit('expired')" />
+      <BureauSchools v-else-if="schoolsOpen && data.bureauSchools" :backup="data.bureauBackup === true"
+        @close="closePanel" @expired="emit('expired')" />
+      <template v-else>
+      <div class="ui-archive-head">
+        <div class="ui-page-head">
+          <h1>工作台</h1>
+          <p>查看当前账号获分配的学校与岗位。</p>
+        </div>
+        <div v-if="data.bureauArchive || data.bureauCollect || data.bureauSchools" class="workspace-actions">
+          <ElButton v-if="data.bureauArchive" type="primary" :disabled="busy" @click="archiveOpen = true">教育局报表归档</ElButton>
+          <ElButton v-if="data.bureauCollect" :disabled="busy" @click="collectOpen = true">监管代填</ElButton>
+          <ElButton v-if="data.bureauSchools" :disabled="busy" @click="schoolsOpen = true">学校与备份管理</ElButton>
+        </div>
+      </div>
+      <div v-if="context" class="ui-workspace-grid">
+        <section class="ui-panel" aria-labelledby="scopes-heading">
+          <div class="ui-panel-head"><h2 id="scopes-heading">我的访问范围</h2></div>
+          <div class="ui-table-wrap">
+            <table>
+              <thead><tr><th scope="col">名称</th><th scope="col">范围</th><th scope="col">学校编码</th></tr></thead>
+              <tbody>
+                <tr v-for="item in contexts" :key="item.key" :class="{ 'is-selected': item.key === context.key }">
+                  <td><button type="button" class="ui-table-link" :aria-pressed="item.key === context.key"
+                    @click="selectContext(item.key)">{{ item.name }}</button></td>
+                  <td>{{ item.scope }}</td>
+                  <td>{{ item.codes.length ? item.codes.join('、') : '—' }}</td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </section>
+        <section class="ui-panel" aria-labelledby="overview-heading">
+          <div class="ui-panel-head"><h2 id="overview-heading">当前岗位</h2></div>
+          <dl class="ui-overview" v-if="role">
+            <div><dt>访问范围</dt><dd>{{ context.name }}</dd></div>
+            <div><dt>岗位</dt><dd>{{ roleName(role.role) }}</dd></div>
+            <div v-if="context.codes.length"><dt>学校编码</dt><dd>{{ context.codes.join('、') }}</dd></div>
+          </dl>
+        </section>
+      </div>
+      <section v-else class="ui-panel ui-empty" aria-labelledby="empty-heading">
+        <h2 id="empty-heading">暂无可访问岗位</h2>
+        <p>如需办理业务，请联系管理员分配对应学校和岗位。</p>
+      </section>
+      </template>
+    </main>
+  </div>
+</template>
+
+<style scoped>
+.workspace-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.workspace-actions .el-button { margin-left: 0; }
+</style>
