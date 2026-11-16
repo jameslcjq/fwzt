@@ -72,17 +72,19 @@ function setup(t: TestContext) {
 const basicValues = (identity = alice) => ({ 姓名: '虚构张三', 身份证号码: identity, 性别: '男' })
 const education = { 学习形式: '全日制', 学历: '本科', 毕业院校: '虚构大学', 专业: '虚构专业', 取得状态: '已取得', 核实状态: '已核实', 证书号: '12345678901234567' }
 
-test('a basic record is imported without the identity number, which stays only in the encrypted person row', t => {
+test('a basic record keeps the identity number in its JSON, as decided, and nothing else is copied', t => {
   const { db, count } = setup(t)
   const result = importProfiles(db, pkg([legacy('r1', 'basic', basicValues(), { revisions: 2 })]), keys)
   assert.deepEqual(result, { records: 1, versions: 2, events: 0, alreadyPresent: 0 })
   const row = db.prepare<[], { values_json: string; revision: number; person_uid: string; school_uid: string }>('SELECT * FROM hr_records').get()
   assert.equal(row?.revision, 2)
-  assert.deepEqual(JSON.parse(row?.values_json ?? '{}'), { 姓名: '虚构张三', 性别: '男' })
+  assert.deepEqual(JSON.parse(row?.values_json ?? '{}'), { 姓名: '虚构张三', 身份证号码: alice, 性别: '男' })
   assert.equal(row?.school_uid, 'school-1')
+  const versions = db.prepare<[], { after_json: string }>('SELECT after_json FROM hr_record_versions ORDER BY revision').all()
+  assert.ok(versions.every(version => JSON.parse(version.after_json).values.身份证号码 === alice))
   const dump = JSON.stringify(['hr_records', 'hr_record_versions', 'hr_profile_events', 'migration_hr_id_map'].map(table => db.prepare(`SELECT * FROM ${table}`).all()))
-  assert.equal(dump.includes(alice), false)
   assert.equal(dump.includes(identityNumberDigest(alice, keys.digestKey)), false)
+  assert.equal(dump.includes(bob), false)
   assert.equal(count('hr_record_versions'), 2)
 })
 
@@ -104,7 +106,6 @@ test('version history keeps order, actors, before and after and a verifiable has
   }
   assert.throws(() => db.prepare("UPDATE hr_record_versions SET actor_name = 'x'").run(), /immutable/)
   assert.throws(() => db.prepare('DELETE FROM hr_record_versions').run(), /immutable/)
-  assert.throws(() => db.prepare("INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, values_json, attachments_json, basis) SELECT 'x', person_uid, school_uid, 'basic', 1, 'draft', 'unknown', '{\"身份证号码\":\"1\"}', '[]', 'b' FROM hr_records LIMIT 1").run(), /CHECK|UNIQUE/)
 })
 
 test('records that break the legacy rules or the migration invariants are held for review', t => {
@@ -132,6 +133,12 @@ test('certificate numbers that look like identity numbers are allowed, other fre
   assert.deepEqual(codes([legacy('r', 'education', { ...education, 证书号: bob })]).records, [[]])
   assert.deepEqual(codes([legacy('c', 'credential', { 学段: '小学', 学科: '语文', 证书号码: alice, 证书状态: '有效', 核实状态: '已核实' })]).records, [[]])
   assert.deepEqual(codes([legacy('t', 'experience', { 工作单位: '虚构单位' + bob, 职务岗位: '教师', 核实状态: '已核实' })]).records, [['identity-in-text']])
+})
+
+test('an identity number outside the basic identity field is still held for review', t => {
+  const { codes } = setup(t)
+  assert.deepEqual(codes([legacy('n', 'basic', { ...basicValues(), 备注: '另见 ' + alice })]).records, [['identity-in-text']])
+  assert.deepEqual(codes([legacy('m', 'basic', basicValues())]).records, [[]])
 })
 
 test('duplicate record numbers and a second basic record for one person need review', t => {

@@ -7,9 +7,11 @@ import { assertKeyId } from './key-state.js'
 import type { PersonKeys } from './person-import.js'
 import { canonical, hashRecord, validateRecord, type ProfileRecordData } from './profile-rules.js'
 
-// Migrates legacy profile records, their immutable version history and profile events. The identity number is
-// removed from every `basic` record and version (it lives only in people_persons, encrypted); the migration
-// refuses any package where an identity-looking number remains anywhere else, so no plain copy can slip in.
+// Migrates legacy profile records, their immutable version history and profile events. By user decision
+// (2026-11-17) the identity number stays inside the `basic` record JSON, exactly as in the legacy system, so those
+// values are plain text in this table (an accepted risk, see doc/阶段4-人事迁移调查与方案-20261116.md section 9).
+// The migration still refuses any package where an identity-looking number appears anywhere else (free text,
+// events), so no further plain copy can slip in.
 export interface LegacyVersionInput {
   eventUid: string
   revision: number
@@ -47,7 +49,7 @@ interface ProfilePackage { regionUid: string; records: LegacyRecordInput[]; even
 type IssueCode = 'unknown-school' | 'unknown-person' | 'invalid-record' | 'kind-mismatch' | 'duplicate-record' | 'source-conflict' |
   'duplicate-basic' | 'revision-gap' | 'version-hash-mismatch' | 'latest-version-differs' | 'identity-mismatch' | 'identity-in-text' |
   'existing-record-differs' | 'invalid-event' | 'event-contains-identity'
-type NoteCode = 'unknown-actor' | 'historical-identity-removed'
+type NoteCode = 'unknown-actor'
 interface Issue { code: IssueCode; detail?: string; revision?: number }
 
 interface PlannedVersion {
@@ -86,7 +88,8 @@ interface EventPlan {
 
 const identityText = /\d{17}[\dXx]/
 const identityKey = '身份证号码'
-const certificateKeys = new Set(['证书号码', '证书号'])
+// The basic record's own identity field is allowed to hold the number; certificate numbers are long digit strings.
+const exemptKeys = new Set(['证书号码', '证书号', identityKey])
 const sourceKey = (source: LegacySource) => JSON.stringify([source.system, source.table, source.id])
 const nonemptyText = (value: unknown): value is string => typeof value === 'string' && value.trim().length > 0
 const validSource = (source: LegacySource) => !!source && nonemptyText(source.system) && nonemptyText(source.table) && nonemptyText(source.id)
@@ -96,17 +99,14 @@ const isObject = (value: unknown): value is Record<string, unknown> => value !==
 function containsIdentityText(value: unknown): boolean {
   if (typeof value === 'string') return identityText.test(value)
   if (Array.isArray(value)) return value.some(containsIdentityText)
-  if (isObject(value)) return Object.entries(value).some(([key, inner]) => !certificateKeys.has(key) && containsIdentityText(inner))
+  if (isObject(value)) return Object.entries(value).some(([key, inner]) => !exemptKeys.has(key) && containsIdentityText(inner))
   return false
 }
 
-function stripIdentity(record: Record<string, unknown>): { value: Record<string, unknown>; removed: unknown } {
+function withoutLocalIds(record: Record<string, unknown>): Record<string, unknown> {
   const copy: Record<string, unknown> = { ...record }
   delete copy.schoolId
-  if (!isObject(copy.values)) return { value: copy, removed: undefined }
-  const { [identityKey]: removed, ...rest } = copy.values
-  copy.values = rest
-  return { value: copy, removed }
+  return copy
 }
 
 function planRecord(db: PlatformDatabase, input: LegacyRecordInput, keys: PersonKeys, lookups: ReturnType<typeof createLookups>): RecordPlan {
@@ -140,15 +140,12 @@ function planRecord(db: PlatformDatabase, input: LegacyRecordInput, keys: Person
       throw new Error('Invalid profile version metadata for record ' + input.recordUid)
     }
     if (hashRecord(version.after) !== version.payloadHash) issues.push({ code: 'version-hash-mismatch', revision: version.revision })
-    const after = stripIdentity(version.after)
-    const before = version.before === null ? null : stripIdentity(version.before as Record<string, unknown>)
-    if (data?.kind === 'basic' && (after.removed !== undefined && version.revision !== input.revision || before?.removed !== undefined)) {
-      notes.add('historical-identity-removed')
-    }
+    const after = withoutLocalIds(version.after)
+    const before = version.before === null ? null : withoutLocalIds(version.before as Record<string, unknown>)
     const actorAccountUid = version.actorSource ? lookups.account(version.actorSource) : null
     if (version.actorSource && !actorAccountUid) notes.add('unknown-actor')
-    const migrated = { ...after.value, personUid: memo }
-    const migratedBefore = before ? { ...before.value, personUid: memo } : null
+    const migrated = { ...after, personUid: memo }
+    const migratedBefore = before ? { ...before, personUid: memo } : null
     plan.versions.push({
       eventUid: version.eventUid, revision: version.revision, before: migratedBefore, after: migrated, actorAccountUid,
       actorName: version.actorName, requestUid: version.requestUid, recordedAt: version.recordedAt,
@@ -167,11 +164,8 @@ function planRecord(db: PlatformDatabase, input: LegacyRecordInput, keys: Person
     const normalized = normalizeIdentityNumber(data.values[identityKey])
     if (!normalized.ok || identityNumberDigest(normalized.value, keys.digestKey) !== person.digest) issues.push({ code: 'identity-mismatch' })
   }
-  if (data) {
-    const { [identityKey]: _removed, ...values } = data.values
-    if (containsIdentityText({ ...data, values }) || plan.versions.some(version => containsIdentityText(version.after) || containsIdentityText(version.before))) {
-      issues.push({ code: 'identity-in-text' })
-    }
+  if (data && (containsIdentityText(data) || plan.versions.some(version => containsIdentityText(version.after) || containsIdentityText(version.before)))) {
+    issues.push({ code: 'identity-in-text' })
   }
 
   const mapped = lookups.record(input.source)
@@ -310,9 +304,8 @@ export function importProfiles(db: PlatformDatabase, input: ProfilePackage, keys
     let eventCount = 0
     for (const plan of records) {
       if (plan.existing || !plan.data || !plan.personUid || !plan.schoolUid) continue
-      const { [identityKey]: _removed, ...values } = plan.data.values
       insertRecord.run(plan.recordUid, plan.personUid, plan.schoolUid, plan.data.kind, plan.input.revision, plan.data.status,
-        plan.data.datePrecision, plan.data.validFrom, plan.data.validTo, JSON.stringify(values), JSON.stringify(plan.data.attachments),
+        plan.data.datePrecision, plan.data.validFrom, plan.data.validTo, JSON.stringify(plan.data.values), JSON.stringify(plan.data.attachments),
         plan.data.basis, plan.data.source === null ? null : JSON.stringify(plan.data.source))
       for (const version of plan.versions) {
         insertVersion.run(version.eventUid, plan.recordUid, version.revision, version.before ? JSON.stringify(canonical(version.before)) : null,

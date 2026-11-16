@@ -15,8 +15,7 @@ CREATE TABLE hr_records (
   values_json TEXT NOT NULL CHECK (json_valid(values_json) AND json_type(values_json) = 'object'),
   attachments_json TEXT NOT NULL CHECK (json_valid(attachments_json) AND json_type(attachments_json) = 'array'),
   basis TEXT NOT NULL CHECK (length(trim(basis)) > 0),
-  source_json TEXT CHECK (source_json IS NULL OR json_valid(source_json)),
-  CHECK (kind <> 'basic' OR json_extract(values_json, '$."身份证号码"') IS NULL)
+  source_json TEXT CHECK (source_json IS NULL OR json_valid(source_json))
 ) STRICT;
 
 CREATE INDEX hr_records_by_person ON hr_records (person_uid, kind);
