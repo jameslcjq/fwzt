@@ -1,0 +1,60 @@
+import type { Request, RequestHandler } from 'express'
+import { readSession } from '../auth/sessions.js'
+import type { PlatformDatabase } from '../database.js'
+import { activeModules, type ModuleName } from '../licensing/claims.js'
+import type { SchoolIdentity } from '../people/payroll-publication.js'
+import { readRegion } from '../regions.js'
+import { readSessionCookie } from './auth-routes.js'
+
+// One gate for every school-scoped API: a signed-in session, a grant for THIS school with an allowed role, and (when
+// licence enforcement is on) an active licensed module. Everything a handler needs is placed in response.locals.
+export interface SchoolAccess {
+  school: SchoolIdentity
+  accountUid: string
+  accountName: string
+  roles: string[]
+}
+
+export interface GateOptions {
+  db: PlatformDatabase
+  now: () => number
+  trustedOrigin: string
+  licenseEnforcement?: boolean
+  graceMs?: number
+}
+
+export function createSchoolGate(options: GateOptions) {
+  const { db, now } = options
+  const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
+  const readSchool = db.prepare<[string], { name: string }>("SELECT name FROM org_schools WHERE school_uid = ? AND status <> 'inactive'")
+  const readCode = db.prepare<[string, string], string>('SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = ? ORDER BY value LIMIT 1').pluck()
+
+  function requireSchool(roles: readonly string[], module?: ModuleName, write = false): RequestHandler {
+    return (request, response, next) => {
+      response.set('Cache-Control', 'no-store')
+      if (write && request.get('Origin') !== options.trustedOrigin) { response.status(403).json({ error: 'origin_not_allowed' }); return }
+      const token = readSessionCookie(request.headers.cookie)
+      const session = token ? readSession(db, token, now()) : null
+      if (!session) { response.status(401).json({ error: 'invalid_session' }); return }
+      if (session.state === 'password-change-required') { response.status(403).json({ error: 'password_change_required' }); return }
+      const schoolUid = String(request.params.schoolUid ?? '')
+      const held = session.grants.filter(grant => grant.scope === 'school' && grant.schoolUid === schoolUid).map(grant => grant.role)
+      if (!roles.some(role => held.includes(role))) { response.status(403).json({ error: 'role_not_allowed' }); return }
+      const school = readSchool.get(schoolUid)
+      const region = readRegion(db)
+      const code = region ? readCode.get(schoolUid, region.preferredSchoolScheme) : undefined
+      if (!school || !code) { response.status(404).json({ error: 'school_not_found' }); return }
+      if (module && options.licenseEnforcement && hasLicensing() && !activeModules(db, schoolUid, now(), options.graceMs ?? 0).includes(module)) {
+        response.status(403).json({ error: 'module_inactive' })
+        return
+      }
+      const access: SchoolAccess = { school: { schoolUid, code, name: school.name }, accountUid: session.accountUid, accountName: session.displayName, roles: held }
+      response.locals.access = access
+      next()
+    }
+  }
+  return { requireSchool }
+}
+
+export const accessOf = (request: Request & { res?: { locals: Record<string, unknown> } }): SchoolAccess =>
+  request.res?.locals.access as SchoolAccess

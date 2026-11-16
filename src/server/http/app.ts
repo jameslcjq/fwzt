@@ -11,6 +11,9 @@ import { createBureauCollectRouter } from './bureau-collect-routes.js'
 import { createDesktopReportRouter } from './bureau-desktop-report-routes.js'
 import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
 import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
+import { createHrRouter } from './hr-routes.js'
+import { createLicenseClaimRouter } from './license-routes.js'
+import type { TrustedKeys } from '../licensing/claims.js'
 import type { createBackupService } from '../backup.js'
 
 interface PlatformAppOptions {
@@ -22,6 +25,9 @@ interface PlatformAppOptions {
   bureauArchive?: boolean
   bureauCollect?: boolean
   bureauSchools?: boolean
+  hr?: boolean
+  licenseClaims?: TrustedKeys
+  licenseEnforcement?: boolean
   bureauRegistryAuth?: boolean
   bureauBackup?: ReturnType<typeof createBackupService>
   bureauDesktopReportBindings?: readonly DesktopReportBinding[]
@@ -53,6 +59,10 @@ export function createPlatformApp(options: PlatformAppOptions) {
     throw new Error('Bureau school management requires a writable database with migration 006')
   }
   if (options.bureauBackup !== undefined && db.readonly) throw new Error('Bureau backup requires a writable database')
+  if (options.hr === true && (db.readonly || !hasMigration.get(10))) throw new Error('HR API requires a writable database with migration 010')
+  if ((options.licenseClaims !== undefined || options.licenseEnforcement === true) && (db.readonly || !hasMigration.get(14))) {
+    throw new Error('Licensing requires a writable database with migration 014')
+  }
   const registryAuth = options.bureauRegistryAuth === true
   if (registryAuth && (db.readonly || !hasMigration.get(4) || !hasMigration.get(6) || (!db.memory && !hasMigration.get(5)))) {
     throw new Error('Registry key authentication requires a writable database with migrations 004, 005 and 006')
@@ -78,6 +88,10 @@ export function createPlatformApp(options: PlatformAppOptions) {
   const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
   const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes
   if (bureauCollect) app.use('/api/collect', createBureauCollectRouter(db, trustedOrigin, now, reportModes))
+  if (options.licenseClaims !== undefined) app.use('/api/platform/license', createLicenseClaimRouter(db, options.licenseClaims, now))
+  if (options.hr === true) {
+    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+  }
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {

@@ -164,7 +164,7 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
     const workspace = db.transaction(() => {
       const session = token ? readSession(db, token, now()) : null
       if (!session || session.state === 'password-change-required') return { session }
-      return { session, context: readWorkspace(db, session.grants) }
+      return { session, context: readWorkspace(db, session.grants, now()) }
     })()
     if (!workspace.session) {
       response.status(401).json({ error: 'invalid_session' })

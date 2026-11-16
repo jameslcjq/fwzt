@@ -1,14 +1,16 @@
 import type { AccountGrant } from '../auth/accounts.js'
 import type { PlatformDatabase } from '../database.js'
+import { activeModules } from '../licensing/claims.js'
 import { readRegion } from '../regions.js'
 
 interface WorkspaceSchool {
   uid: string
   name: string
   codes: string[]
+  modules?: string[]
 }
 
-export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGrant[]) {
+export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGrant[], now?: number) {
   const region = readRegion(db)
   if (!region) throw new Error('The platform region is not initialized')
 
@@ -28,6 +30,12 @@ export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGran
       schools.set(uid, school)
     }
     if (code !== null) school.codes.push(code)
+  }
+  // Licensed modules are shown only for schools the licence service has opened; schools without a claim show none.
+  const licensed = now !== undefined && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get()
+  if (licensed) {
+    const hasClaim = db.prepare<[string], { one: number }>('SELECT 1 AS one FROM school_modules WHERE school_uid = ? LIMIT 1')
+    for (const school of schools.values()) if (hasClaim.get(school.uid)) school.modules = activeModules(db, school.uid, now)
   }
   return { region: { uid: region.uid, name: region.name }, schools: [...schools.values()] }
 }
