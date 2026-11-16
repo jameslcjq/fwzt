@@ -11,6 +11,8 @@ import { importBureauReports } from './bureau/report-import.js'
 import { openPlatformDatabase, type PlatformDatabase } from './database.js'
 import { createPlatformApp } from './http/app.js'
 import { initializeRegion } from './regions.js'
+import { importPeople } from './people/person-import.js'
+import { deriveRegionKeys } from './people/region-keys.js'
 import { registerSchool } from './schools.js'
 
 function seed(db: PlatformDatabase, mustChangePassword: boolean) {
@@ -55,6 +57,7 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     grants: [
       { scope: 'school', schoolSource: primary, role: 'school_hr' },
       { scope: 'school', schoolSource: primary, role: 'approver' },
+      { scope: 'school', schoolSource: primary, role: 'school_finance' },
       { scope: 'school', schoolSource: secondary, role: 'school_finance' },
       { scope: 'region', role: 'bureau_operator' },
     ],
@@ -62,6 +65,25 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     source: { system: 'preview', table: 'users', id: 'collect-admin' }, loginName: 'portal-collect-admin', displayName: '示例报表管理员',
     passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'region', role: 'bureau_admin' }],
   }] })
+
+  // Fictional staff for the school pages: a person list, confirmed employment status and one published payroll code.
+  const staff = [
+    ['虚构甲老师', '11010119900101004X', '在职'], ['虚构乙老师', '110101199001010015', '在职'], ['虚构丙老师', '110101198505050012', '退休'],
+  ] as const
+  importPeople(db, { regionUid, rows: staff.map(([name, identity], index) => ({ source: { system: 'preview', table: 'people', id: String(index) },
+    schoolSource: primary, identity, name })) }, deriveRegionKeys(randomBytes(32), regionUid), Date.UTC(2026, 10, 1), 'preview')
+  let n = 0
+  for (const [name, identity, status] of staff) {
+    const personUid = db.prepare<[string], { person_uid: string }>('SELECT person_uid FROM people_persons WHERE name = ?').get(name)?.person_uid
+    if (!personUid) throw new Error('Preview person was not created')
+    for (const [kind, values] of [['basic', { 姓名: name, 身份证号码: identity }], ['employment', { 人员状态: status }]] as const) {
+      n += 1
+      db.prepare(`INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, valid_from, valid_to, values_json, attachments_json, basis)
+        VALUES (?, ?, 'preview-primary', ?, 1, 'confirmed', 'day', '2020-01-01', NULL, ?, '[]', '示例依据')`).run('preview-r' + n, personUid, kind, JSON.stringify(values))
+      db.prepare("INSERT INTO hr_record_versions (event_uid, record_uid, revision, before_json, after_json, actor_name, recorded_at, payload_hash) VALUES (?, ?, 1, NULL, ?, '示例', '2026-01-01', ?)")
+        .run('preview-v' + n, 'preview-r' + n, JSON.stringify({ kind, values, status: 'confirmed', datePrecision: 'day', validFrom: '2020-01-01', validTo: null }), '0'.repeat(64))
+    }
+  }
 }
 
 const { values } = parseArgs({
@@ -76,13 +98,13 @@ if (!values.cert || !values.key || !Number.isInteger(port) || port < 1024 || por
 const tls = { cert: readFileSync(values.cert), key: readFileSync(values.key) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 6)
+const db = openPlatformDatabase(':memory:', 14)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 seed(db, values['force-change'])
 const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
 const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
-  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true,
+  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true,
   bureauPublicFormPreview: formKey ? [
     { schoolUid: 'preview-secondary', schoolCode: '000002', keyDigest: desktopReportDigest(formKey) },
   ] : undefined,

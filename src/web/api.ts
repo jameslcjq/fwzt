@@ -14,6 +14,7 @@ export interface PortalSchool {
   uid: string
   name: string
   codes: string[]
+  modules?: string[]
 }
 
 export interface PortalWorkspace {
@@ -52,7 +53,8 @@ function isSession(value: unknown): value is PortalSession {
 
 function isSchool(value: unknown): value is PortalSchool {
   return isRecord(value) && typeof value.uid === 'string' && typeof value.name === 'string' &&
-    Array.isArray(value.codes) && value.codes.every(code => typeof code === 'string')
+    Array.isArray(value.codes) && value.codes.every(code => typeof code === 'string') &&
+    (value.modules === undefined || (Array.isArray(value.modules) && value.modules.every(module => typeof module === 'string')))
 }
 
 function isWorkspace(value: unknown): value is PortalWorkspace {

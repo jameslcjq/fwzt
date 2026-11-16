@@ -1,0 +1,30 @@
+<script setup lang="ts">
+import { ElButton } from 'element-plus'
+import { onMounted, ref } from 'vue'
+import HrPeople from './HrPeople.vue'
+import PayrollPublish from './PayrollPublish.vue'
+import { schoolPages, type SchoolPageKey } from './school-pages'
+
+const props = defineProps<{ schoolUid: string; schoolName: string; pageKey: SchoolPageKey }>()
+const emit = defineEmits<{ close: []; expired: [] }>()
+const heading = ref<HTMLElement>()
+const page = schoolPages.find(item => item.key === props.pageKey)
+onMounted(() => heading.value?.focus())
+</script>
+
+<template>
+  <section class="ui-panel" aria-labelledby="school-page-title">
+    <header class="ui-panel-head ui-archive-head">
+      <h1 id="school-page-title" ref="heading" tabindex="-1">{{ schoolName }} · {{ page?.label }}</h1>
+      <ElButton @click="emit('close')">返回工作台</ElButton>
+    </header>
+    <div class="school-page-body">
+      <HrPeople v-if="pageKey === 'people'" :school-uid="schoolUid" @expired="emit('expired')" />
+      <PayrollPublish v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" @expired="emit('expired')" />
+    </div>
+  </section>
+</template>
+
+<style scoped>
+.school-page-body { padding: 1rem; }
+</style>

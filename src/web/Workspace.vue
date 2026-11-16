@@ -5,18 +5,22 @@ import type { PortalGrant, PortalWorkspace } from './api'
 import BureauArchive from './BureauArchive.vue'
 import BureauCollect from './BureauCollect.vue'
 import BureauSchools from './BureauSchools.vue'
+import SchoolPageHost from './SchoolPageHost.vue'
+import { visibleSchoolPages, type SchoolPageKey } from './school-pages'
 
 const props = defineProps<{ data: PortalWorkspace; busy: boolean; error: string }>()
 const emit = defineEmits<{ change: []; logout: []; expired: [] }>()
 const archiveOpen = ref(false)
 const collectOpen = ref(false)
 const schoolsOpen = ref(false)
+const schoolPageKey = ref<SchoolPageKey | ''>('')
 const workspaceMain = ref<HTMLElement>()
 
 async function closePanel() {
   archiveOpen.value = false
   collectOpen.value = false
   schoolsOpen.value = false
+  schoolPageKey.value = ''
   await nextTick()
   workspaceMain.value?.focus()
 }
@@ -50,8 +54,15 @@ const role = computed(() => grants.value.find(grant => grant.role === selectedRo
 
 function selectContext(key: string) {
   selectedContext.value = key
+  schoolPageKey.value = ''
   selectedRole.value = ''
 }
+
+const schoolContext = computed(() => {
+  const key = context.value?.key
+  return key?.startsWith('school:') ? props.data.schools.find(school => 'school:' + school.uid === key) : undefined
+})
+const availablePages = computed(() => schoolContext.value ? visibleSchoolPages(grants.value.map(grant => grant.role), schoolContext.value.modules) : [])
 
 function changeContext(event: Event) {
   if (event.currentTarget instanceof HTMLSelectElement) selectContext(event.currentTarget.value)
@@ -112,6 +123,8 @@ function changeRole(event: Event) {
       <BureauCollect v-else-if="collectOpen && data.bureauCollect" @close="closePanel" @expired="emit('expired')" />
       <BureauSchools v-else-if="schoolsOpen && data.bureauSchools" :backup="data.bureauBackup === true"
         @close="closePanel" @expired="emit('expired')" />
+      <SchoolPageHost v-else-if="schoolPageKey && schoolContext" :school-uid="schoolContext.uid" :school-name="schoolContext.name"
+        :page-key="schoolPageKey" @close="closePanel" @expired="emit('expired')" />
       <template v-else>
       <div class="ui-archive-head">
         <div class="ui-page-head">
@@ -141,6 +154,15 @@ function changeRole(event: Event) {
             </table>
           </div>
         </section>
+        <section v-if="availablePages.length" class="ui-panel" aria-labelledby="pages-heading">
+          <div class="ui-panel-head"><h2 id="pages-heading">业务办理 · {{ schoolContext?.name }}</h2></div>
+          <ul class="school-page-list">
+            <li v-for="page in availablePages" :key="page.key">
+              <ElButton type="primary" :disabled="busy" @click="schoolPageKey = page.key">{{ page.label }}</ElButton>
+              <span>{{ page.description }}</span>
+            </li>
+          </ul>
+        </section>
         <section class="ui-panel" aria-labelledby="overview-heading">
           <div class="ui-panel-head"><h2 id="overview-heading">当前岗位</h2></div>
           <dl class="ui-overview" v-if="role">
@@ -162,4 +184,6 @@ function changeRole(event: Event) {
 <style scoped>
 .workspace-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .workspace-actions .el-button { margin-left: 0; }
+.school-page-list { list-style: none; margin: 0; padding: 1rem; display: grid; gap: 0.75rem; }
+.school-page-list li { display: grid; gap: 0.25rem; }
 </style>

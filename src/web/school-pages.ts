@@ -1,0 +1,23 @@
+// Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
+// (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
+// role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
+export type SchoolPageKey = 'people' | 'payroll'
+
+export interface SchoolPage {
+  key: SchoolPageKey
+  label: string
+  description: string
+  module: string
+  roles: readonly string[]
+}
+
+export const schoolPages: readonly SchoolPage[] = [
+  { key: 'people', label: '人员列表', description: '查看本校在册人员；证件号按岗位显示或遮蔽。', module: 'hr',
+    roles: ['school_hr', 'school_finance', 'school_admin', 'school_academic'] },
+  { key: 'payroll', label: '工资发布与人员快照', description: '上传工资软件导出的发布文件并发布；生成工资办理月份的人员快照。', module: 'hr',
+    roles: ['school_finance', 'school_admin'] },
+]
+
+export function visibleSchoolPages(roles: readonly string[], modules: readonly string[] | undefined): SchoolPage[] {
+  return schoolPages.filter(page => page.roles.some(role => roles.includes(role)) && (modules === undefined || modules.includes(page.module)))
+}
