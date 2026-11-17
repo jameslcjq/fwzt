@@ -57,5 +57,6 @@ async function submit(payload: TravelPayload) {
 </template>
 
 <style scoped>
-.public-travel .ui-auth-card { max-width: 44rem; width: 100%; }
+.public-travel .ui-auth-card { max-width: 50rem; width: 100%; }
+.public-travel h1 { margin-bottom: 1rem; }
 </style>

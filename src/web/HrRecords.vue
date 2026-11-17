@@ -1,9 +1,9 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, reactive, ref } from 'vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
-import { dateFields, definitions, enumerations, kindLabels, recordKinds, type RecordKind } from '../shared/profile-fields'
+import { dateFields, definitions, fieldOptions, kindLabels, recordKinds, type RecordKind } from '../shared/profile-fields'
 import { describeSchoolError, schoolRequest } from './school-api'
 
 const props = defineProps<{ schoolUid: string; roles: string[] }>()
@@ -30,6 +30,7 @@ const versionTitle = ref('')
 const editing = ref<{ recordUid?: string; baseRevision: number; kind: RecordKind } | null>(null)
 const busy = ref(false)
 const error = ref('')
+const formPanel = ref<HTMLElement>()
 const notice = ref('')
 const form = reactive({ values: {} as Record<string, string>, status: 'confirmed', datePrecision: 'day', validFrom: '', validTo: '', basis: '' })
 
@@ -81,10 +82,13 @@ function startEdit(kind: RecordKind, record?: Rec) {
   // A new record gets its id here, so a retried submit is recognised by the server instead of creating a second record.
   editing.value = { recordUid: record?.recordUid ?? crypto.randomUUID(), baseRevision: record?.revision ?? 0, kind }
   versions.value = null
+  error.value = ''
   const values: Record<string, string> = {}
   for (const field of definitions[kind].fields) values[field] = record?.values[field] == null ? '' : String(record.values[field])
   if (kind === 'basic' && !record && person.value) { values.姓名 = person.value.name; values.身份证号码 = person.value.identity ?? '' }
   Object.assign(form, { values, status: record?.status ?? 'confirmed', datePrecision: record?.datePrecision ?? 'day', validFrom: record?.validFrom ?? '', validTo: record?.validTo ?? '', basis: record?.basis ?? '' })
+  // The form opens below the list; bring it into view so the person does not have to hunt for it.
+  void nextTick(() => formPanel.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
 }
 
 function save() {
@@ -135,7 +139,7 @@ onMounted(() => {
   <section class="records-page" aria-labelledby="records-title">
     <h2 id="records-title" class="page-subtitle">人事档案</h2>
     <p v-if="busy" role="status">正在处理…</p>
-    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+    <p v-if="error && !editing" class="ui-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
 
     <div class="ui-field person-pick">
@@ -160,13 +164,14 @@ onMounted(() => {
       </ul>
     </template>
 
-    <form v-if="editing" class="ui-panel edit-form" @submit.prevent="save">
+    <form v-if="editing" ref="formPanel" class="ui-panel edit-form" @submit.prevent="save">
       <div class="ui-panel-head"><h3>{{ editing.baseRevision > 0 ? '编辑' : '新增' }}{{ kindLabels[editing.kind] }}</h3></div>
+      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
       <div v-for="field in definitions[editing.kind].fields" :key="field" class="ui-field">
         <label :for="'f-' + field">{{ field }}<small v-if="definitions[editing.kind].required.includes(field)">（必填）</small></label>
-        <select v-if="enumerations[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+        <select v-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
           <option value="">—</option>
-          <option v-for="option in enumerations[field]" :key="option" :value="option">{{ option }}</option>
+          <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
         </select>
         <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)"
           :placeholder="dateFields.includes(field) ? '例如 2024-09-01，可只填年月或年' : ''" />

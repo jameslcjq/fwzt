@@ -168,7 +168,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
 .row-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
 .row-actions li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
 .row-actions .el-button, .settings .el-button { margin-left: 0; }
-.settings, .edit-panel { padding: 1rem; display: grid; gap: 0.75rem; max-width: 40rem; }
+.settings, .edit-panel { padding: 1rem; display: grid; gap: 0.75rem; max-width: 50rem; }
 .settings h3, .edit-panel h3 { margin: 0; font-size: 0.95rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
 </style>

@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import { pbkdf2Sync, randomBytes } from 'node:crypto'
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+import { createServer as createHttpServer } from 'node:http'
 import { createServer } from 'node:https'
 import { join, resolve } from 'node:path'
 import { parseArgs } from 'node:util'
@@ -93,14 +94,14 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
 
 const { values } = parseArgs({
   options: { cert: { type: 'string' }, key: { type: 'string' }, port: { type: 'string', default: '8443' },
-    'force-change': { type: 'boolean', default: false } },
+    'force-change': { type: 'boolean', default: false }, http: { type: 'boolean', default: false } },
 })
 const port = Number(values.port)
-if (!values.cert || !values.key || !Number.isInteger(port) || port < 1024 || port > 65_535) {
+if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) || port < 1024 || port > 65_535) {
   throw new Error('Usage: npm run preview:web -- --cert <127.0.0.1-cert> --key <127.0.0.1-key> [--port <1024–65535>] [--force-change]')
 }
 
-const tls = { cert: readFileSync(values.cert), key: readFileSync(values.key) }
+const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
 const db = openPlatformDatabase(':memory:', 15)
@@ -120,11 +121,13 @@ const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_0
     deadline: { dayOfMonth: 15, timeZone: 'Asia/Shanghai' },
   },
 })
-const server = createServer(tls, app)
+// --http is for a browser that does not trust the self-signed certificate: plain HTTP on the loopback address only; the
+// Origin header is rewritten to the canonical HTTPS origin so the write checks behave exactly as they do behind TLS.
+const server = tls ? createServer(tls, app) : createHttpServer((request, response) => { if (request.headers.origin) request.headers.origin = origin; app(request, response) })
 server.on('error', error => {
   console.error('Unable to start the local preview:', error.message)
   process.exitCode = 1
 })
 server.on('close', () => { db.close(); rmSync(backupDirectory, { recursive: true, force: true }) })
 process.once('SIGINT', () => server.close())
-server.listen(port, '127.0.0.1', () => console.log('Local portal preview: ' + origin))
+server.listen(port, '127.0.0.1', () => console.log('Local portal preview: ' + (tls ? origin : `http://127.0.0.1:${port} (preview only)`)))

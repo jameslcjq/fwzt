@@ -3,6 +3,7 @@ import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
+import { formatTime } from './format-time'
 
 // Invoice registrations of this school. The invoice module has its own API (/api/fpgl/web/*) and takes the school from the
 // X-School-Uid header; the platform session decides who may read. Registering new invoices is done in the mini-program or the
@@ -12,14 +13,22 @@ const emit = defineEmits<{ expired: [] }>()
 
 const columns: Column[] = [
   { key: 'invoice_no', label: '发票号码' }, { key: 'seller_name', label: '销售方' }, { key: 'payee_name', label: '收款人' },
-  { key: 'total_amount', label: '价税合计（元）' }, { key: 'pay_amount', label: '付款金额（元）' }, { key: 'status', label: '状态' }, { key: 'created_at', label: '登记时间' },
+  { key: 'total_amount', label: '价税合计（元）' }, { key: 'pay_amount', label: '付款金额（元）' }, { key: 'state', label: '状态' }, { key: 'created_at', label: '登记时间', format: value => formatTime(typeof value === 'string' ? value : null) },
 ]
 const items = ref<Record<string, unknown>[]>([])
 const total = ref(0)
 const keyword = ref('')
 const busy = ref(false)
 const error = ref('')
-const rows = computed(() => items.value.map(item => ({ ...item })))
+// The module answers with { registration, stage, finance }: show the registration fields plus where it stands now.
+const stageNames: Record<string, string> = { submitted: '已登记', finance_processing: '财务处理中', finalized: '已终审' }
+const statusNames: Record<string, string> = { pending: '待核对', buyer_mismatch: '购方与本校不符', pulled: '已取回', imported: '已入账', duplicate: '重复', rejected: '已退回', error: '处理出错' }
+const rows = computed(() => items.value.map(item => {
+  const registration = isRecord(item.registration) ? item.registration : {}
+  const stage = typeof item.stage === 'string' ? item.stage : 'submitted'
+  const status = typeof registration.status === 'string' ? registration.status : ''
+  return { ...registration, state: (stageNames[stage] ?? stage) + (stage === 'submitted' && status && status !== 'pending' ? '（' + (statusNames[status] ?? status) + '）' : '') }
+}))
 
 async function load() {
   if (busy.value) return

@@ -25,6 +25,8 @@ export const enumerations: Record<string, string[]> = {
   是否兼任: ['是', '否'], 是否在编: ['是', '否', '待确认'], 是否在岗: ['是', '否', '待确认'], 是否班主任: ['是', '否'],
   课时归属: ['计入', '不计入'], 证书状态: ['有效', '撤销', '待确认'],
 }
+// What the pages offer as choices: the closed lists above plus the degree levels the server accepts for 学历.
+export const fieldOptions: Record<string, string[]> = { ...enumerations, 学历: Object.keys(degreeRanks) }
 export const dateFields = ['出生日期', '入党时间', '参加工作时间', '进入教师行业时间', '本县入编时间', '入学日期', '毕业日期', '取得日期', '获得日期', '办理日期']
 
 

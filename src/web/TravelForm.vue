@@ -66,9 +66,10 @@ function submit() {
 </template>
 
 <style scoped>
-.travel-form { display: grid; gap: 0.75rem; max-width: 36rem; }
-.travel-line { display: grid; gap: 0.5rem; padding: 0.75rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
+.travel-form { display: grid; gap: 0.75rem; max-width: 46rem; }
+.travel-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem 0.75rem; padding: 0.75rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .travel-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.travel-actions .el-button, .travel-line .el-button { margin-left: 0; }
+.travel-actions .el-button, .travel-line .el-button { margin-left: 0; justify-self: start; }
+.travel-line legend { padding: 0 0.4rem; }
 .travel-total { margin: 0; font-weight: 600; }
 </style>
