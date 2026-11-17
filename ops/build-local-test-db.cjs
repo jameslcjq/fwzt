@@ -24,7 +24,7 @@ const open = file => new Database(file, { readonly: true, fileMustExist: true })
 const travel = open(pick('travel-')), lic = open(pick('license-')), hr = open(pick('hr-collab'))
 for (const name of fs.readdirSync(out)) if (name.startsWith('platform.db')) fs.rmSync(path.join(out, name))
 const regionUid = 'localtest'
-const db = openPlatformDatabase(path.join(out, 'platform.db'), 22)
+const db = openPlatformDatabase(path.join(out, 'platform.db'), 23)
 initializeRegion(db, { uid: regionUid, name: '本地测试地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
 
 // D-49 (2026-11-17): schools that are not real schools are left out of the migration, together with every row that belongs to them.
