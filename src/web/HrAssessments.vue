@@ -4,29 +4,44 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-// Annual assessment (年度考核): one grade per person per year. The page lists everyone in the school for the chosen year;
-// only rows that were changed are sent, in one batch (nothing is saved if any row is refused).
+// Annual assessment (年度考核): one grade per person per year. Everyone in the school is assessed except retired staff.
+// Rows start on the school's default grade （新进等未保存者都按此显示）; the operator ticks a batch and sets a grade; only changed rows are sent.
+// The excellent count is capped and the year can be finalized; the register （附件 4) is exported from the settled grades.
 const props = defineProps<{ schoolUid: string; roles: string[] }>()
 const emit = defineEmits<{ expired: [] }>()
 
-interface Row { personUid: string; name: string; assessmentUid: string | null; grade: string | null; remark: string | null; revision: number; updatedAt: string | null; updatedBy: string | null }
+interface Row { personUid: string; name: string; assessmentUid: string | null; grade: string; remark: string | null; revision: number; updatedAt: string | null; updatedBy: string | null; gradeSaved: boolean; retired: boolean }
+interface Summary { total: number; graded: number; ungraded: number; excellent: number; byGrade: Record<string, number> }
+interface Settings { requiredGrade: string; excellentCap: number; finalized: boolean; finalizedBy: string | null; finalizedAt: string | null }
 const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
 const year = ref(new Date().getFullYear() - 1)
 const grades = ref<string[]>([])
 const rows = ref<Row[]>([])
+const summary = ref<Summary | null>(null)
+const settings = ref<Settings>({ requiredGrade: '合格', excellentCap: 100, finalized: false, finalizedBy: null, finalizedAt: null })
 const edits = reactive<Record<string, { grade: string; remark: string }>>({})
+const picked = reactive<Record<string, boolean>>({})
+const pickedGrade = ref('优秀')
+const newCap = ref(100)
+const newDefault = ref('合格')
 const history = ref<{ title: string; items: { revision: number; text: string; actorName: string; recordedAt: string }[] } | null>(null)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 
 const dirty = computed(() => rows.value.filter(row => changed(row)))
-const filled = computed(() => rows.value.filter(row => (edits[row.personUid]?.grade ?? '') !== '').length)
+const filled = computed(() => rows.value.filter(row => edits[row.personUid]?.grade !== '').length)
+const overCap = computed(() => summary.value !== null && summary.value.excellent >= settings.value.excellentCap)
+const changedCount = computed(() => dirty.value.length)
+const valid = computed(() => !settings.value.finalized && !overCap.value)
 
-function value(row: Row) { return edits[row.personUid] ?? { grade: row.grade ?? '', remark: row.remark ?? '' } }
+function value(row: Row) { return edits[row.personUid] ?? { grade: row.grade, remark: row.remark ?? '' } }
 function changed(row: Row) {
   const edit = edits[row.personUid]
-  return Boolean(edit) && edit.grade !== '' && (edit.grade !== (row.grade ?? '') || edit.remark.trim() !== (row.remark ?? ''))
+  if (!edit) return false
+  // An untouched row already shows the default grade, so a new person is not reported as changed until they are picked.
+  const saved = row.gradeSaved ? row.grade : settings.value.requiredGrade
+  return edit.grade !== saved || edit.remark.trim() !== (row.remark ?? '')
 }
 
 async function run(action: () => Promise<void>) {
@@ -42,21 +57,77 @@ async function run(action: () => Promise<void>) {
 
 async function load() {
   const data = await schoolRequest(props.schoolUid, 'assessments?year=' + encodeURIComponent(String(year.value)))
-  if (!isRecord(data) || !Array.isArray(data.rows) || !Array.isArray(data.grades)) throw new Error('Unexpected assessments response')
+  if (!isRecord(data) || !Array.isArray(data.rows) || !Array.isArray(data.grades) || !isRecord(data.summary) || !isRecord(data.settings)) throw new Error('Unexpected assessments response')
   grades.value = data.grades as string[]
   rows.value = data.rows as Row[]
+  summary.value = data.summary as unknown as Summary
+  settings.value = data.settings as unknown as Settings
+  newCap.value = settings.value.excellentCap
+  newDefault.value = settings.value.requiredGrade
+  pickedGrade.value = grades.value[0] ?? '优秀'
   for (const key of Object.keys(edits)) delete edits[key]
-  for (const row of rows.value) edits[row.personUid] = { grade: row.grade ?? '', remark: row.remark ?? '' }
+  for (const rows1 of rows.value) edits[rows1.personUid] = { grade: rows1.grade, remark: rows1.remark ?? '' }
+}
+
+function pick(personUid: string, on: boolean) {
+  if (on) picked[personUid] = true; else delete picked[personUid]
+}
+const shown = computed(() => rows.value.filter(row => picked[row.personUid]))
+
+function applyPicked() {
+  void run(async () => {
+    if (shown.value.length === 0) { error.value = '请先勾选人员'; return }
+    for (const row of shown.value) edits[row.personUid] = { ...value(row), grade: pickedGrade.value }
+    notice.value = `已把 ${shown.value.length} 人设为${pickedGrade.value}，点“保存修改”生效。`
+    for (const key of Object.keys(picked)) delete picked[key]
+  })
 }
 
 function save() {
   void run(async () => {
     const items = dirty.value.map(row => ({ personUid: row.personUid, grade: edits[row.personUid].grade, remark: edits[row.personUid].remark.trim() || null, baseRevision: row.revision }))
+    if (items.length === 0) { error.value = '没有改动'; return }
     const result = await schoolRequest(props.schoolUid, 'assessments', { method: 'POST', body: { year: year.value, items } })
     if (!isRecord(result)) throw new Error('Unexpected save response')
     notice.value = `已保存 ${result.changed} 人。`
     await load()
   })
+}
+
+function saveSettings() {
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'assessments/settings', { method: 'PUT', body: { year: year.value, requiredGrade: newDefault.value, excellentCap: Number(newCap.value) } })
+    notice.value = '设置已保存。'
+    await load()
+  })
+}
+
+function finalize() {
+  void run(async () => {
+    if (!window.confirm('定稿后不能修改本年度考核，只能取消定稿。确认定稿？')) return
+    await schoolRequest(props.schoolUid, 'assessments/finalize', { method: 'PUT', body: { year: year.value, finalized: true } })
+    notice.value = '已定稿。'
+    await load()
+  })
+}
+
+function unfinalize() {
+  void run(async () => {
+    const reason = window.prompt('取消定稿要说明原因：')
+    if (reason === null) return
+    await schoolRequest(props.schoolUid, 'assessments/finalize', { method: 'PUT', body: { year: year.value, finalized: false, reason } })
+    notice.value = '已取消定稿。'
+    await load()
+  })
+}
+
+function download() {
+  const link = document.createElement('a')
+  link.href = '/api/schools/' + encodeURIComponent(props.schoolUid) + '/assessments/register?year=' + encodeURIComponent(String(year.value))
+  link.download = ''
+  document.body.append(link)
+  link.click()
+  link.remove()
 }
 
 function showHistory(row: Row) {
@@ -77,39 +148,65 @@ onMounted(() => { void run(load) })
 
 <template>
   <section class="assessment-page" aria-labelledby="assessment-title">
-    <h2 id="assessment-title" class="page-subtitle">年度考核</h2>
+    <h2 id="assessment-title" class="page-subtitle">年度考核
+      <small v-if="settings.finalized">（已定稿{{ settings.finalizedAt ? ' · ' + settings.finalizedAt.slice(0, 16) : '' }}）</small>
+    </h2>
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <p v-if="settings.finalized" class="ui-error" role="alert">本年度已定稿，只读。取消定稿后可继续修改。</p>
 
     <form class="filter-bar" @submit.prevent="run(load)">
       <div class="ui-field"><label for="assessment-year">考核年度</label><ElInput id="assessment-year" v-model.number="year" type="number" min="2000" max="2200" :disabled="busy" /></div>
       <ElButton native-type="submit" :disabled="busy">查看</ElButton>
-      <ElButton v-if="canWrite" type="primary" :disabled="busy || dirty.length === 0" @click="save">保存修改（{{ dirty.length }} 人）</ElButton>
+      <ElButton v-if="canWrite && !settings.finalized" type="primary" :disabled="busy || dirty.length === 0 || !valid" @click="save">保存修改（{{ changedCount }} 人）</ElButton>
+      <ElButton :disabled="busy" @click="download">导出登记表</ElButton>
     </form>
-    <p class="hint">共 {{ rows.length }} 人，已填考核等次 {{ filled }} 人。选择等次后点“保存修改”；已保存的修改可在“历史”里查看。</p>
+    <p v-if="summary" class="hint">应考核 {{ summary.total }} 人（不含退休），已保存等次 {{ summary.graded }} 人，未保存 {{ summary.ungraded }} 人，优秀 {{ summary.excellent }} 人；各等次：{{ Object.entries(summary.byGrade).map(([g, n]) => g + ' ' + n).join('、') }}。未保存的人按默认等次“{{ settings.requiredGrade }}”显示。</p>
+    <p v-if="overCap" class="ui-error" role="alert">优秀人数已达上限（{{ settings.excellentCap }} 人），请把多余人员改成其他等次。</p>
+
+    <div v-if="canWrite" class="ui-panel batch" aria-labelledby="batch-title">
+      <div class="ui-panel-head"><h3 id="batch-title">批量改等次</h3></div>
+      <p class="hint">先在下面勾选人员（已勾 {{ shown.length }} 人），再选等次点“设为所选等次”，最后统一“保存修改”。</p>
+      <div class="batch-actions">
+        <select v-model="pickedGrade" aria-label="要设置的等次" :disabled="busy"><option v-for="grade in grades" :key="grade" :value="grade">{{ grade }}</option></select>
+        <ElButton :disabled="busy || shown.length === 0" @click="applyPicked">设为所选等次</ElButton>
+        <span>优秀上限：
+          <ElInput v-model.number="newCap" type="number" min="0" max="100" :disabled="busy || settings.finalized" aria-label="优秀上限（百分数）" />
+          %
+        </span>
+        <span>默认等次：
+          <select v-model="newDefault" aria-label="默认等次" :disabled="busy || settings.finalized"><option v-for="grade in grades" :key="grade" :value="grade">{{ grade }}</option></select>
+        </span>
+        <ElButton :disabled="busy || settings.finalized" @click="saveSettings">保存设置</ElButton>
+      </div>
+      <div class="finalize">
+        <ElButton v-if="!settings.finalized" type="primary" :disabled="busy" @click="finalize">定稿</ElButton>
+        <ElButton v-else :disabled="busy" @click="unfinalize">取消定稿</ElButton>
+      </div>
+    </div>
 
     <div class="ui-table-wrap">
       <table>
-        <thead><tr><th scope="col">姓名</th><th scope="col">考核等次</th><th scope="col">备注</th><th scope="col">最后修改</th><th scope="col">操作</th></tr></thead>
+        <thead><tr><th v-if="canWrite && !settings.finalized" scope="col">选</th><th scope="col">姓名</th><th scope="col">考核等次</th><th scope="col">备注</th><th scope="col">最后修改</th><th scope="col">操作</th></tr></thead>
         <tbody>
           <tr v-for="row in rows" :key="row.personUid" :class="{ 'is-selected': changed(row) }">
-            <th scope="row">{{ row.name }}</th>
+            <td v-if="canWrite && !settings.finalized"><input type="checkbox" :checked="Boolean(picked[row.personUid])" :aria-label="'勾选 ' + row.name" @change="pick(row.personUid, ($event.target as HTMLInputElement).checked)" /></td>
+            <th scope="row">{{ row.name }}<small v-if="!row.gradeSaved">（按默认）</small></th>
             <td>
-              <select v-if="canWrite" :aria-label="row.name + ' 考核等次'" :value="value(row).grade" :disabled="busy" @change="edits[row.personUid] = { ...value(row), grade: ($event.target as HTMLSelectElement).value }">
-                <option value="">未填</option>
+              <select v-if="canWrite && !settings.finalized" :aria-label="row.name + ' 考核等次'" :value="value(row).grade" :disabled="busy" @change="edits[row.personUid] = { ...value(row), grade: ($event.target as HTMLSelectElement).value }">
                 <option v-for="grade in grades" :key="grade" :value="grade">{{ grade }}</option>
               </select>
-              <span v-else>{{ row.grade ?? '未填' }}</span>
+              <span v-else>{{ row.grade }}</span>
             </td>
             <td>
-              <ElInput v-if="canWrite" :model-value="value(row).remark" :aria-label="row.name + ' 备注'" maxlength="200" :disabled="busy" @update:model-value="edits[row.personUid] = { ...value(row), remark: String($event) }" />
+              <ElInput v-if="canWrite && !settings.finalized" :model-value="value(row).remark" :aria-label="row.name + ' 备注'" maxlength="200" :disabled="busy" @update:model-value="edits[row.personUid] = { ...value(row), remark: String($event) }" />
               <span v-else>{{ row.remark ?? '—' }}</span>
             </td>
             <td>{{ row.updatedAt ? row.updatedAt.slice(0, 16) + ' · ' + row.updatedBy : '—' }}</td>
             <td><ElButton v-if="row.assessmentUid" size="small" :disabled="busy" @click="showHistory(row)">历史</ElButton></td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="5">本校还没有人员。</td></tr>
+          <tr v-if="!rows.length"><td colspan="6">本校还没有应考核的人员。</td></tr>
         </tbody>
       </table>
     </div>
@@ -129,6 +226,11 @@ onMounted(() => { void run(load) })
 .assessment-page { display: grid; gap: 0.75rem; max-width: 64rem; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .filter-bar .el-button { margin-left: 0; }
+.batch { padding: 1rem; display: grid; gap: 0.6rem; }
+.batch h3 { margin: 0; font-size: 0.95rem; }
+.batch-actions, .finalize { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.batch-actions .el-button, .finalize .el-button { margin-left: 0; }
+.batch-actions .el-input { width: 6rem; }
 .assessment-page select { min-height: 36px; padding: 0.3rem 0.5rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
 .history { padding: 1rem; display: grid; gap: 0.75rem; max-width: 40rem; }

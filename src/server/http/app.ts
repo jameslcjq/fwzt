@@ -12,6 +12,7 @@ import { createDesktopReportRouter } from './bureau-desktop-report-routes.js'
 import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
 import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
 import { createFundAdminRouter, createFundDesktopRouter, createFundPublicRouter } from './fund-routes.js'
+import { createFormFieldRouter } from './form-field-routes.js'
 import { createFundService } from '../fund/service.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
@@ -125,6 +126,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   }
   if (options.invoices !== undefined) mountInvoices(app, db, options.invoices, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true })
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
+  app.use('/api/platform/forms', createFormFieldRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {
     app.use('/api/school-report', createDesktopReportRouter(db, desktopBindings ?? [], now, registryAuth))

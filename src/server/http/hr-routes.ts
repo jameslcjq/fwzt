@@ -1,7 +1,9 @@
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { assessmentGrades } from '../../shared/assessment.js'
-import { AssessmentConflictError, createAssessments, type AssessmentInput } from '../people/assessments.js'
+import { AssessmentConflictError, AssessmentFinalizedError, createAssessments, type AssessmentInput } from '../people/assessments.js'
+import { buildAssessmentRegister } from '../people/assessment-register.js'
+import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
@@ -14,7 +16,8 @@ import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
   if (response.headersSent) { next(error); return }
   const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
-  if (error instanceof ProfileConflictError || error instanceof AssessmentConflictError) response.status(409).json({ error: 'conflict', message: error.message })
+  if (error instanceof AssessmentFinalizedError) response.status(409).json({ error: 'finalized', message: error.message })
+  else if (error instanceof ProfileConflictError || error instanceof AssessmentConflictError) response.status(409).json({ error: 'conflict', message: error.message })
   else if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
   else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
   else if (error instanceof Error && /[一-龥]/.test(error.message)) response.status(400).json({ error: 'rejected', message: error.message })
@@ -111,15 +114,56 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR and admin. Present once migration 016 is applied.
   if (hasPlatformMigration(db, 16)) {
     const assessments = createAssessments(db, options.now)
+    const assessWriters = ['school_hr', 'school_admin'] as const
     router.get('/assessments', gate.requireSchool(readers, 'hr'), (request, response) => {
       const year = Number(request.query.year)
-      response.json({ year, grades: assessmentGrades, rows: assessments.list(access(response).school.schoolUid, year) })
+      const result = assessments.list(access(response).school.schoolUid, year)
+      response.json({ year, grades: assessmentGrades, rows: result.rows, summary: result.summary, settings: result.settings })
     })
-    router.post('/assessments', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+    router.post('/assessments', gate.requireSchool(assessWriters, 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { year?: unknown; items?: unknown } | null
       if (!body || typeof body !== 'object' || !Array.isArray(body.items)) { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(assessments.save(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.items as AssessmentInput[]))
+    })
+    router.put('/assessments/settings', gate.requireSchool(assessWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { year?: unknown; requiredGrade?: unknown; excellentCap?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(assessments.updateSettings(school.schoolUid, { accountUid, name: accountName }, Number(body.year), {
+        ...(typeof body.requiredGrade === 'string' ? { requiredGrade: body.requiredGrade } : {}),
+        ...(typeof body.excellentCap === 'number' ? { excellentCap: body.excellentCap } : {}),
+      }))
+    })
+    router.put('/assessments/finalize', gate.requireSchool(assessWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { year?: unknown; finalized?: unknown; reason?: unknown } | null
+      if (!body || typeof body !== 'object' || typeof body.finalized !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(assessments.setFinalized(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.finalized, typeof body.reason === 'string' ? body.reason : undefined))
+    })
+    // The bureau's registration form (附件 4): pulled from the records the school already keeps, plus the settled grade.
+    router.get('/assessments/register', gate.requireSchool(readers, 'hr'), async (request, response) => {
+      const { school } = access(response)
+      const year = Number(request.query.year)
+      const register = buildAssessmentRegister(db, school.schoolUid, school.name, year, options.now)
+      const workbook = new ExcelJS.Workbook()
+      workbook.creator = '统一门户'
+      workbook.created = new Date()
+      const sheet = workbook.addWorksheet('结果表')
+      sheet.mergeCells(1, 1, 1, register.columns.length)
+      sheet.getCell(1, 1).value = school.name + ' ' + year + ' 年度考核结果登记表'
+      sheet.mergeCells(2, 2, 2, 12)
+      sheet.getCell(2, 2).value = '单位（盖公章）：' + school.name
+      sheet.getCell(2, 13).value = '填报日期：' + new Date().toISOString().slice(0, 10).replaceAll('-', ' 年 ') + ' 日'
+      register.columns.forEach((column, index) => { sheet.getCell(3, index + 1).value = column.title })
+      register.rows.forEach((row, rowIndex) => register.columns.forEach((column, index) => {
+        const value = row[column.id]
+        sheet.getCell(rowIndex + 4, index + 1).value = value === undefined ? '' : value
+      }))
+      const buffer = await workbook.xlsx.writeBuffer()
+      response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-' + year + '年度考核结果登记表.xlsx') + '"')
+      response.send(Buffer.from(buffer))
     })
     router.get('/assessments/:assessmentUid/events', gate.requireSchool(readers, 'hr'), (request, response) => {
       const found = assessments.events(access(response).school.schoolUid, String(request.params.assessmentUid))

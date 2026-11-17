@@ -129,10 +129,10 @@ test('public QR registration needs the school slug, forces the school name, is r
   const slug = (await request(app, 'GET', base + '/settings', admin)).body
   assert.equal(slug.error, 'module_inactive')
   const claim = (modules: ClaimPayload['modules'], sequence = 1) => {
-    const p: ClaimPayload = { v: 1, claimUid: 'c' + sequence, sequence, regionUid, globalSchoolId: 'GS-1', school: { name: 'x', financeCode: '100001' }, modules, issuedAt: Date.now() }
+    const p: ClaimPayload = { v: 1, claimUid: 'c' + sequence, sequence, regionUid, globalSchoolId: 'GS-1', school: { name: 'x', financeCode: '100001' }, modules, issuedAt: Date.parse('2026-11-17T04:00:00Z') }
     return body({ keyId: 'k1', payload: p, signature: sign(null, Buffer.from(claimSigningText(p)), pair.privateKey).toString('base64url') })
   }
-  assert.equal((await request(app, 'POST', '/api/platform/license/claims', json, claim([{ module: 'travel', validFrom: 0, validUntil: Date.parse('2027-01-01') }]))).status, 200)
+  assert.equal((await request(app, 'POST', '/api/platform/license/claims', json, claim([{ module: 'travel', validFrom: 0, validUntil: Date.parse('2027-11-17') }]))).status, 200)
   const qr = (await request(app, 'GET', base + '/settings', admin)).body.qrSlug
   const info = await request(app, 'GET', '/api/public/travel/school?s=' + qr)
   assert.deepEqual([info.status, info.body], [200, { school_name: '虚构学校1' }])
