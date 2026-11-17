@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type { PlatformDatabase } from '../database.js'
 import { columnTypes, formFieldDefinitions, type FormColumn, type FormColumnType } from '../../shared/form-fields.js'
+import { definitions } from '../../shared/profile-fields.js'
 import { readRegion } from '../regions.js'
 import { localText } from '../travel/applications.js'
 
@@ -25,7 +26,7 @@ export interface FormFieldInput {
 }
 export class FormFieldError extends Error {}
 
-const recordFields = new Set(['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '进入教师行业时间', '本县入编时间', '核定工龄调整依据', '普通话等级', '单位名称', '备注', '学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态', '学段', '学科', '证书号码', '取得日期', '证书状态', '资格记录号', '注册结论', '办理日期', '依据', '人员性质', '是否在编', '编制单位', '实际工作单位', '人员状态', '是否在岗', '不在岗原因', '现在何处', '职称', '获得日期', '评审单位', '职务类别', '岗位职务', '岗位等级', '任命单位', '批复文号', '是否兼任', '依据编号', '年级', '班级', '周课时', '安排类型', '是否班主任', '授课组', '课时归属', '工作单位', '职务岗位', '经历类型', '说明'])
+const recordFields = new Set(Object.values(definitions).flatMap(definition => definition.fields))
 const specialSources = new Set(['—', '姓名', '基本资料名称', 'basic.姓名', '考核等次', '考核备注', '照片'])
 
 export function createFormFields(db: PlatformDatabase, now: () => number) {

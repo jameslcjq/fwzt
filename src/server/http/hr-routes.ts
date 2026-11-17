@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler, type Request, type Response } from '
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { assessmentGrades } from '../../shared/assessment.js'
 import { AssessmentConflictError, AssessmentFinalizedError, createAssessments, type AssessmentInput } from '../people/assessments.js'
+import { correctIdentity, IdentityCorrectionConflictError, isIdentityCorrectionInput } from '../people/identity-correction.js'
 import { buildAssessmentRegister } from '../people/assessment-register.js'
 import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
@@ -17,6 +18,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   if (response.headersSent) { next(error); return }
   const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
   if (error instanceof AssessmentFinalizedError) response.status(409).json({ error: 'finalized', message: error.message })
+  else if (error instanceof IdentityCorrectionConflictError) response.status(409).json({ error: 'conflict', message: error.message })
   else if (error instanceof ProfileConflictError || error instanceof AssessmentConflictError) response.status(409).json({ error: 'conflict', message: error.message })
   else if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
   else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
@@ -93,6 +95,18 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     const show = seesIdentity(roles)
     response.json(found.map(version => ({ ...version, before: maskSnapshot(version.before, show), after: maskSnapshot(version.after, show) })))
   })
+  router.post('/people/:personUid/identity-correction', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    const { school, roles, accountUid, accountName } = access(response)
+    if (!options.identityKeys) { response.status(403).json({ error: 'rejected', message: '未配置证件号校验密钥，暂不能更正' }); return }
+    const body = request.body as Record<string, unknown> | null
+    const input = body && isIdentityCorrectionInput(body) ? { ...body, personUid: String(request.params.personUid) } : null
+    if (!input) { response.status(400).json({ error: 'invalid_body' }); return }
+    const requestUid = request.get('X-Request-Id') ?? null
+    if (requestUid !== null && (requestUid.length < 8 || requestUid.length > 100)) { response.status(400).json({ error: 'invalid_body' }); return }
+    const result = correctIdentity(db, options.identityKeys, school.schoolUid, { accountUid, name: accountName }, { ...input, requestUid }, options.now())
+    response.json({ ...result, seesIdentity: roles.includes('school_hr') || roles.includes('school_admin') })
+  })
+
   router.post('/records', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '64kb', inflate: false }), (request, response) => {
     const { school, roles, accountUid, accountName } = access(response)
     const body = request.body as Record<string, unknown> | null
