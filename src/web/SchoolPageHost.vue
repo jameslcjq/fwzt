@@ -26,8 +26,7 @@ onMounted(() => heading.value?.focus())
       <ElButton @click="emit('close')">返回工作台</ElButton>
     </header>
     <div class="school-page-body">
-      <HrPeople v-if="pageKey === 'people'" :school-uid="schoolUid" @expired="emit('expired')" />
-      <HrRecords v-else-if="pageKey === 'records'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
+      <HrRecords v-if="pageKey === 'records'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <HrTerms v-else-if="pageKey === 'terms'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <HrVerification v-else-if="pageKey === 'verification'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <HrImport v-else-if="pageKey === 'import'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />

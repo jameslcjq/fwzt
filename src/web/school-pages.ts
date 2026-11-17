@@ -12,8 +12,6 @@ export interface SchoolPage {
 }
 
 export const schoolPages: readonly SchoolPage[] = [
-  { key: 'people', label: '人员列表', description: '查看本校在册人员；证件号按岗位显示或遮蔽。', module: 'hr',
-    roles: ['school_hr', 'school_finance', 'school_admin', 'school_academic'] },
   { key: 'records', label: '人事档案', description: '按人员查看和维护基本资料、学历、资格、编制、职称、聘任等档案，保留每次修改的历史。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
   { key: 'assessment', label: '年度考核', description: '按年度登记本校人员的考核等次，保留每次修改的历史。', module: 'hr',
