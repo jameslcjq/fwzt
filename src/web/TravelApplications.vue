@@ -127,14 +127,13 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <ElButton native-type="submit" :disabled="busy">查询</ElButton>
         <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="edit()">新增登记</ElButton>
       </form>
-      <GenericTable :columns="columns" :rows="rows" empty="没有找到差旅登记。" />
-      <ul v-if="canWrite && applications.length" class="row-actions">
-        <li v-for="item in applications" :key="String(item.uid)">
-          <span>{{ item.applicationNo }} · {{ item.applicantName }}</span>
-          <ElButton size="small" :disabled="busy" @click="edit(item)">编辑</ElButton>
-          <ElButton size="small" :disabled="busy" @click="remove(item)">删除</ElButton>
-        </li>
-      </ul>
+      <GenericTable v-if="canWrite" :columns="columns" :rows="rows" empty="没有找到差旅登记。">
+        <template #actions="{ index }">
+          <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + applications[index].applicationNo" @click="edit(applications[index])">编辑</ElButton>
+          <ElButton size="small" :disabled="busy" :aria-label="'删除 ' + applications[index].applicationNo" @click="remove(applications[index])">删除</ElButton>
+        </template>
+      </GenericTable>
+      <GenericTable v-else :columns="columns" :rows="rows" empty="没有找到差旅登记。" />
       <p class="hint">打印由工资报账软件完成；网页只做登记和查看。</p>
 
       <section v-if="isAdmin" class="ui-panel settings" aria-labelledby="travel-settings-title">
@@ -165,9 +164,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .filter-bar .el-button { margin-left: 0; }
 .filter-bar input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
-.row-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-.row-actions li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
-.row-actions .el-button, .settings .el-button { margin-left: 0; }
+.settings .el-button { margin-left: 0; }
 .settings, .edit-panel { padding: 1rem; display: grid; gap: 0.75rem; max-width: 50rem; }
 .settings h3, .edit-panel h3 { margin: 0; font-size: 0.95rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }

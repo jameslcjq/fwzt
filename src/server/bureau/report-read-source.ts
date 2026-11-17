@@ -3,9 +3,15 @@ import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 
 export type BureauReportView = 'archive' | 'current'
 
-export const activeBureauSchool = `s.status = 'active' AND EXISTS (
+// Plan 3.3: a school opened by a licence claim without matching the region's list stays out of bureau statistics
+// until the vendor confirms it. The provisioning table exists only from migration 014.
+export const notUnverifiedProvisioning = (db: PlatformDatabase) => hasPlatformMigration(db, 14) ? `NOT EXISTS (
+  SELECT 1 FROM school_provisioning AS p WHERE p.school_uid = s.school_uid AND p.verification = 'unverified'
+)` : '1'
+
+export const activeBureauSchool = (db: PlatformDatabase) => `s.status = 'active' AND EXISTS (
   SELECT 1 FROM org_school_identifiers AS i WHERE i.school_uid = s.school_uid AND i.scheme = 'bureau_code'
-)`
+) AND ${notUnverifiedProvisioning(db)}`
 
 export function withBureauReadConnection<T>(db: PlatformDatabase, read: (reader: PlatformDatabase) => T): T {
   if (db.memory || db.readonly) return read(db)

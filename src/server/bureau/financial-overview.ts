@@ -121,7 +121,7 @@ export function readBureauFinancialOverview(db: PlatformDatabase, month: string,
     const rows = reader.prepare<[string], { payload: string }>(`
       SELECT r.original_payload AS payload FROM (${bureauReportRows(reader, view)}) AS r
       JOIN org_schools AS s ON s.school_uid = r.school_uid
-      WHERE r.month = ? AND ${activeBureauSchool}
+      WHERE r.month = ? AND ${activeBureauSchool(reader)}
       ORDER BY r.school_uid
     `).iterate(month)
     function* reports() {

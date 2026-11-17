@@ -59,7 +59,7 @@ function readMatrix(db: PlatformDatabase, months: readonly string[], view: Burea
         )
       ) AS codesJson
       FROM org_schools AS s
-      WHERE ${activeBureauSchool}
+      WHERE ${activeBureauSchool(db)}
     )
     SELECT s.*, m.key AS monthIndex, r.report_uid AS reportUid,
            json_extract(r.original_payload, '$.period_status') AS periodStatus

@@ -182,6 +182,7 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       ...(bureauSchools && canManageBureauSchools(workspace.session.grants) ? { bureauSchools: true } : {}),
       ...(fundAdmin && canManageBureauSchools(workspace.session.grants) ? { fundAdmin: true } : {}),
       ...(bureauBackup && canManageBureauSchools(workspace.session.grants) ? { bureauBackup: true } : {}),
+      ...(canManageBureauSchools(workspace.session.grants) ? { accountAdmin: true } : {}),
     })
   })
   router.post('/logout', requireOrigin, (request, response) => {

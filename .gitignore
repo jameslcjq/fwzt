@@ -38,3 +38,9 @@ Thumbs.db
 .claude/settings.local.json
 .codex-dev/
 .codex-tmp/
+
+# 真实业务表格（可能含人员信息）：任何情况下都不进仓库
+*.xls
+*.xlsx
+*.xlsm
+*.csv

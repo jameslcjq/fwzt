@@ -1,0 +1,140 @@
+import assert from 'node:assert/strict'
+import { generateKeyPairSync, pbkdf2Sync, randomBytes, sign } from 'node:crypto'
+import { test, type TestContext } from 'node:test'
+import { importAccounts } from '../src/server/auth/account-preview.js'
+import { readSession, startSession } from '../src/server/auth/sessions.js'
+import { readBureauMonthlyStatus } from '../src/server/bureau/monthly-status.js'
+import { openPlatformDatabase } from '../src/server/database.js'
+import { createPlatformApp } from '../src/server/http/app.js'
+import { applyLicenseClaim, claimSigningText, productModules, trustedKeysFrom, type ClaimPayload } from '../src/server/licensing/claims.js'
+import { initializeRegion } from '../src/server/regions.js'
+import { registerSchool } from '../src/server/schools.js'
+import { request } from './support/http-fixture.js'
+
+const origin = 'https://accounts-fixture.invalid'
+const regionUid = 'accounts-fixture'
+const now = Date.parse('2026-11-17T00:00:00Z')
+const day = 86_400_000
+const password = randomBytes(12).toString('hex')
+const salt = randomBytes(16).toString('hex')
+const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+const keyPair = generateKeyPairSync('ed25519')
+const trusted = trustedKeysFrom({ k1: keyPair.publicKey.export({ type: 'spki', format: 'pem' }).toString() })
+const write = { Origin: origin, 'Content-Type': 'application/json' }
+
+function setup(t: TestContext, version: 24 | 25 = 25) {
+  const db = openPlatformDatabase(':memory:', version)
+  t.after(() => db.close())
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db, { uid: 'listed', name: '虚构名单学校', sources: [{ system: 'fixture', table: 'schools', id: 'listed' }],
+    identifiers: [{ scheme: 'finance_code', value: '100001' }, { scheme: 'bureau_code', value: '000001' }] })
+  registerSchool(db, { uid: 'closed', name: '虚构停用学校', sources: [], identifiers: [] })
+  db.prepare("UPDATE org_schools SET status = 'inactive' WHERE school_uid = 'closed'").run()
+  const claim: ClaimPayload = { v: 1, claimUid: 'claim-new', sequence: 1, regionUid, globalSchoolId: 'GS-0002',
+    school: { name: '虚构新开学校', financeCode: '100002' },
+    modules: productModules.payroll.map(module => ({ module, validFrom: now, validUntil: now + 365 * day })),
+    admin: { loginName: 'new-admin', displayName: '虚构管理员', passwordHash }, issuedAt: now }
+  const opened = applyLicenseClaim(db, { keyId: 'k1', payload: claim, signature: sign(null, Buffer.from(claimSigningText(claim)), keyPair.privateKey).toString('base64url') }, trusted, now)
+  db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, 'bureau_code', '000002')").run(opened.schoolUid)
+  importAccounts(db, { regionUid, rows: ([
+    ['vendor', { scope: 'platform', role: 'platform_admin' }],
+    ['bureau', { scope: 'region', role: 'bureau_admin' }],
+    ['teacher', { scope: 'school', schoolSource: { system: 'fixture', table: 'schools', id: 'listed' }, role: 'teacher' }],
+  ] as const).map(([name, grant]) => ({ source: { system: 'fixture', table: 'users', id: name }, loginName: name, displayName: '虚构' + name,
+    passwordHash, disabled: false, mustChangePassword: false, grants: [grant] })) })
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 60 * 60_000, now: () => now })
+  const login = async (name: string, secret = password) => {
+    const session = await startSession(db, name, secret, now, 60 * 60_000)
+    assert.ok(session)
+    return { Cookie: '__Host-platform_session=' + session.token }
+  }
+  return { db, app, login, openedUid: opened.schoolUid }
+}
+
+test('the school list shows verification and only the vendor can confirm an unverified school, with a reason and a kept record', async t => {
+  const { db, app, login, openedUid } = setup(t)
+  const [vendor, bureau, teacher] = await Promise.all([login('vendor'), login('bureau'), login('teacher')])
+  assert.equal((await request(app, 'GET', '/api/platform/accounts/schools', teacher)).status, 403)
+  const listed = await request(app, 'GET', '/api/platform/accounts/schools', bureau)
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.canVerify, false)
+  const byUid = new Map(listed.body.schools.map((school: { schoolUid: string; verification: unknown }) => [school.schoolUid, school.verification]))
+  assert.deepEqual([byUid.get('listed'), byUid.get(openedUid), byUid.get('closed')], [null, 'unverified', null])
+  assert.equal((await request(app, 'GET', '/api/platform/accounts/schools', vendor)).body.canVerify, true)
+
+  const path = '/api/platform/accounts/schools/' + openedUid + '/verification'
+  const put = (headers: Record<string, string>, body: object) => request(app, 'PUT', path, headers, JSON.stringify(body))
+  assert.equal((await put({ ...bureau, ...write }, { verification: 'verified', reason: '核对过' })).status, 403)
+  assert.equal((await put({ ...vendor, 'Content-Type': 'application/json' }, { verification: 'verified', reason: '核对过' })).status, 403)
+  assert.equal((await put({ ...vendor, ...write }, { verification: 'verified', reason: '  ' })).status, 400)
+  assert.equal((await put({ ...vendor, ...write }, { verification: 'maybe', reason: '核对过' })).status, 400)
+  assert.equal(readBureauMonthlyStatus(db, '2026-10').summary.totalSchools, 1)
+
+  const confirmed = await put({ ...vendor, ...write }, { verification: 'verified', reason: '电话核对教育局名单' })
+  assert.equal(confirmed.status, 200)
+  assert.equal(readBureauMonthlyStatus(db, '2026-10').summary.totalSchools, 2)
+  assert.equal((await put({ ...vendor, ...write }, { verification: 'verified', reason: '再次确认' })).status, 409)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/listed/verification', { ...vendor, ...write },
+    JSON.stringify({ verification: 'verified', reason: '名单内' }))).status, 409)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/missing/verification', { ...vendor, ...write },
+    JSON.stringify({ verification: 'verified', reason: '不存在' }))).status, 404)
+  assert.equal((await put({ ...vendor, ...write }, { verification: 'unverified', reason: '名称有误，改回' })).status, 200)
+  assert.equal(readBureauMonthlyStatus(db, '2026-10').summary.totalSchools, 1)
+
+  const events = await request(app, 'GET', '/api/platform/accounts/schools/' + openedUid + '/verification-events', bureau)
+  assert.deepEqual(events.body.events.map((event: { fromState: string; toState: string; actorName: string; reason: string }) =>
+    [event.fromState, event.toState, event.actorName, event.reason]),
+  [['unverified', 'verified', '虚构vendor', '电话核对教育局名单'], ['verified', 'unverified', '虚构vendor', '名称有误，改回']])
+  assert.throws(() => db.prepare('DELETE FROM audit_school_verification').run(), /immutable/)
+  assert.throws(() => db.prepare("UPDATE audit_school_verification SET reason = 'x'").run(), /immutable/)
+})
+
+test('before migration 025 the list still works and confirmation is unavailable', async t => {
+  const { app, login, openedUid } = setup(t, 24)
+  const vendor = await login('vendor')
+  const listed = await request(app, 'GET', '/api/platform/accounts/schools', vendor)
+  assert.deepEqual([listed.status, listed.body.canVerify], [200, false])
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/' + openedUid + '/verification', { ...vendor, ...write },
+    JSON.stringify({ verification: 'verified', reason: '核对过' }))).status, 404)
+})
+
+test('a school account gets a server-generated initial password that works once and must be changed', async t => {
+  const { db, app, login } = setup(t)
+  const bureau = await login('bureau')
+  const post = (headers: Record<string, string>, body: object) => request(app, 'POST', '/api/platform/accounts/school-accounts', headers, JSON.stringify(body))
+  const valid = { loginName: 'listed-hr', displayName: '虚构人事', schoolUid: 'listed', roles: ['school_hr', 'school_finance', 'school_hr'] }
+  assert.equal((await post({ ...(await login('teacher')), ...write }, valid)).status, 403)
+  assert.equal((await post({ ...bureau, 'Content-Type': 'application/json' }, valid)).status, 403)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, loginName: 'x' })).status, 400)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, roles: ['platform_admin'] })).status, 400)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, roles: [] })).status, 400)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, schoolUid: 'closed' })).status, 400)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, schoolUid: 'missing' })).status, 400)
+  assert.equal((await post({ ...bureau, ...write }, { ...valid, loginName: 'teacher' })).status, 409)
+
+  const created = await post({ ...bureau, ...write }, valid)
+  assert.equal(created.status, 201)
+  assert.equal(created.body.loginName, 'listed-hr')
+  assert.match(created.body.initialPassword, /^[A-HJ-NP-Za-kmnp-z2-9]{20}$/)
+  assert.equal((await post({ ...bureau, ...write }, valid)).status, 409)
+  const stored = db.prepare<[], { must_change_password: number; password_algorithm: string; password_hash: string }>(
+    "SELECT must_change_password, password_algorithm, password_hash FROM auth_accounts WHERE login_name = 'listed-hr'").get()
+  assert.deepEqual([stored?.must_change_password, stored?.password_algorithm], [1, 'bcrypt'])
+  assert.equal(stored?.password_hash.includes(created.body.initialPassword), false)
+  assert.deepEqual(db.prepare<[], { role: string; school_uid: string }>(`SELECT m.role, m.school_uid FROM auth_memberships m
+    JOIN auth_accounts a USING (account_uid) WHERE a.login_name = 'listed-hr' ORDER BY m.role`).all().map(row => [row.school_uid, row.role]),
+  [['listed', 'school_finance'], ['listed', 'school_hr']])
+  const session = await startSession(db, 'listed-hr', created.body.initialPassword, now, 60_000)
+  assert.ok(session)
+  assert.equal(readSession(db, session.token, now)?.state, 'password-change-required')
+  const accounts = await request(app, 'GET', '/api/platform/accounts', bureau)
+  assert.equal(JSON.stringify(accounts.body).includes(created.body.initialPassword), false)
+})
+
+test('the workspace offers the school and account page only to administrators', async t => {
+  const { app, login } = setup(t)
+  const workspace = async (name: string) => (await request(app, 'GET', '/api/platform/auth/workspace', await login(name))).body
+  assert.equal((await workspace('vendor')).accountAdmin, true)
+  assert.equal((await workspace('bureau')).accountAdmin, true)
+  assert.equal((await workspace('teacher')).accountAdmin, undefined)
+})

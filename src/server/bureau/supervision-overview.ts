@@ -135,7 +135,7 @@ export function readBureauSupervision(db: PlatformDatabase, months: readonly str
     const rows = reader.prepare<[string, string], { reportUid: string; month: string; payload: string }>(`
       SELECT r.report_uid AS reportUid, r.month, r.original_payload AS payload
       FROM (${bureauReportRows(reader, view)}) AS r JOIN org_schools AS s ON s.school_uid = r.school_uid
-      WHERE r.month BETWEEN ? AND ? AND ${activeBureauSchool}
+      WHERE r.month BETWEEN ? AND ? AND ${activeBureauSchool(reader)}
     `).iterate(months[0], selectedMonth)
     const byReport = new Map<string, ReportAmounts>()
     for (const row of rows) byReport.set(row.reportUid, reportAmounts(row.payload, row.month === selectedMonth))

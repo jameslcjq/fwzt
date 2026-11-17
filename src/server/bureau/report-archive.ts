@@ -1,6 +1,6 @@
 import type { AccountGrant } from '../auth/accounts.js'
 import type { PlatformDatabase } from '../database.js'
-import { bureauReportRows, type BureauReportView } from './report-read-source.js'
+import { bureauReportRows, notUnverifiedProvisioning, type BureauReportView } from './report-read-source.js'
 
 export const archivePageSize = 50
 
@@ -42,7 +42,7 @@ export function createBureauArchiveReader(db: PlatformDatabase, view: BureauRepo
     WITH report_rows AS NOT MATERIALIZED (${source}), page AS MATERIALIZED (
       SELECT r.report_uid
       FROM report_rows AS r JOIN org_schools AS s ON s.school_uid = r.school_uid
-      WHERE s.status <> 'unverified'
+      WHERE s.status <> 'unverified' AND ${notUnverifiedProvisioning(db)}
         AND (@month IS NULL OR r.month = @month)
         AND (@afterMonth IS NULL OR (r.month, r.report_uid) < (@afterMonth, @afterUid))
       ORDER BY r.month DESC, r.report_uid DESC
@@ -57,7 +57,7 @@ export function createBureauArchiveReader(db: PlatformDatabase, view: BureauRepo
            CASE WHEN r.desktop_received_at IS NULL THEN r.original_payload
                 ELSE json_set(r.original_payload, '$.received_at', r.desktop_received_at) END AS payload
     FROM (${source}) AS r JOIN org_schools AS s ON s.school_uid = r.school_uid
-    WHERE r.report_uid = ? AND s.status <> 'unverified'
+    WHERE r.report_uid = ? AND s.status <> 'unverified' AND ${notUnverifiedProvisioning(db)}
   `)
   return {
     list(month: string | null, after: { month: string; uid: string } | null) {

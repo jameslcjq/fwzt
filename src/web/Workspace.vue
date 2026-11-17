@@ -2,6 +2,7 @@
 import { ElButton } from 'element-plus'
 import { computed, nextTick, ref } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
+import AccountAdmin from './AccountAdmin.vue'
 import BureauArchive from './BureauArchive.vue'
 import BureauCollect from './BureauCollect.vue'
 import BureauSchools from './BureauSchools.vue'
@@ -17,6 +18,7 @@ const collectOpen = ref(false)
 const schoolsOpen = ref(false)
 const fundOpen = ref(false)
 const formsOpen = ref(false)
+const accountsOpen = ref(false)
 const schoolPageKey = ref<SchoolPageKey | ''>('')
 const workspaceMain = ref<HTMLElement>()
 
@@ -26,6 +28,7 @@ async function closePanel() {
   schoolsOpen.value = false
   fundOpen.value = false
   formsOpen.value = false
+  accountsOpen.value = false
   schoolPageKey.value = ''
   await nextTick()
   workspaceMain.value?.focus()
@@ -131,6 +134,7 @@ function changeRole(event: Event) {
         @close="closePanel" @expired="emit('expired')" />
       <FundAdmin v-else-if="fundOpen && data.fundAdmin" @close="closePanel" @expired="emit('expired')" />
       <FormFields v-else-if="formsOpen && data.bureauSchools" @close="closePanel" @expired="emit('expired')" />
+      <AccountAdmin v-else-if="accountsOpen && data.accountAdmin" @close="closePanel" @expired="emit('expired')" />
       <SchoolPageHost v-else-if="schoolPageKey && schoolContext" :school-uid="schoolContext.uid" :school-name="schoolContext.name"
         
         :page-key="schoolPageKey" :roles="grants.map(grant => grant.role)" @close="closePanel" @expired="emit('expired')" />
@@ -140,12 +144,13 @@ function changeRole(event: Event) {
           <h1>工作台</h1>
           <p>查看当前账号获分配的学校与岗位。</p>
         </div>
-        <div v-if="data.bureauArchive || data.bureauCollect || data.bureauSchools || data.fundAdmin" class="workspace-actions">
+        <div v-if="data.bureauArchive || data.bureauCollect || data.bureauSchools || data.fundAdmin || data.accountAdmin" class="workspace-actions">
           <ElButton v-if="data.bureauArchive" type="primary" :disabled="busy" @click="archiveOpen = true">教育局报表归档</ElButton>
           <ElButton v-if="data.bureauCollect" :disabled="busy" @click="collectOpen = true">监管代填</ElButton>
           <ElButton v-if="data.bureauSchools" :disabled="busy" @click="schoolsOpen = true">学校与备份管理</ElButton>
           <ElButton v-if="data.bureauSchools" :disabled="busy" @click="formsOpen = true">表格与字段</ElButton>
           <ElButton v-if="data.fundAdmin" :disabled="busy" @click="fundOpen = true">经费年报采集</ElButton>
+          <ElButton v-if="data.accountAdmin" :disabled="busy" @click="accountsOpen = true">学校与账号</ElButton>
         </div>
       </div>
       <div v-if="context" class="ui-workspace-grid">

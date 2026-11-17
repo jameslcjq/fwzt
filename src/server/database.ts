@@ -24,15 +24,16 @@ import { verifyEventsMigration } from './migrations/021-verify-events.js'
 import { registrationBatchesMigration } from './migrations/022-registration-batches.js'
 import { hrAttachmentsMigration } from './migrations/023-hr-attachments.js'
 import { registrationImportMigration } from './migrations/024-registration-import.js'
+import { schoolVerificationAuditMigration } from './migrations/025-school-verification-audit.js'
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25
 const migrations = [
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
   peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
-  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration,
+  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration,
 ].map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),

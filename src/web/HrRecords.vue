@@ -42,10 +42,12 @@ const columns: Column[] = [
   { key: 'status', label: '状态', format: value => statusNames[String(value)] ?? String(value) },
   { key: 'period', label: '有效期间' },
   { key: 'revision', label: '版本' },
+  { key: 'verifyState', label: '核实' },
 ]
 const rows = computed(() => records.value.map(record => ({
   ...record,
   summary: Object.entries(record.values).filter(([key]) => key !== '身份证号码').slice(0, 4).map(([key, value]) => key + '：' + value).join('；'),
+  verifyState: String(record.values.核实状态 ?? '—'),
   period: record.validFrom ? record.validFrom + ' 至 ' + (record.validTo ?? '至今') : '—',
 })))
 
@@ -174,15 +176,13 @@ onMounted(() => {
       <div v-if="canWrite" class="add-bar" role="group" aria-label="新增档案">
         <ElButton v-for="kind in writableKinds" :key="kind" size="small" :disabled="busy" @click="startEdit(kind)">新增{{ kindLabels[kind] }}</ElButton>
       </div>
-      <GenericTable :columns="columns" :rows="rows" empty="这个人还没有档案记录。" />
-      <ul class="row-actions" v-if="records.length">
-        <li v-for="record in records" :key="record.recordUid">
-          <span>{{ kindLabels[record.kind] }} · 第 {{ record.revision }} 版 · 核实：{{ String(record.values.核实状态 ?? '—') }}</span>
-          <ElButton v-if="canWrite" size="small" :disabled="busy" @click="startEdit(record.kind, record)">编辑</ElButton>
-          <ElButton size="small" :disabled="busy" @click="showHistory(record)">修改历史</ElButton>
-          <ElButton v-if="canWrite && records.length > 0" size="small" :disabled="busy" @click="verifyRecord(record)">核实</ElButton>
-        </li>
-      </ul>
+      <GenericTable :columns="columns" :rows="rows" empty="这个人还没有档案记录。">
+        <template #actions="{ index }">
+          <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'编辑' + kindLabels[records[index].kind]" @click="startEdit(records[index].kind, records[index])">编辑</ElButton>
+          <ElButton size="small" :disabled="busy" :aria-label="kindLabels[records[index].kind] + '修改历史'" @click="showHistory(records[index])">历史</ElButton>
+          <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'核实' + kindLabels[records[index].kind]" @click="verifyRecord(records[index])">核实</ElButton>
+        </template>
+      </GenericTable>
     </template>
 
     <form v-if="editing" ref="formPanel" class="ui-panel edit-form" @submit.prevent="save">
@@ -233,9 +233,8 @@ onMounted(() => {
 .person-pick { max-width: 20rem; }
 .records-page select { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .add-bar, .form-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.add-bar .el-button, .form-actions .el-button, .row-actions .el-button { margin-left: 0; }
-.row-actions, .history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-.row-actions li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.add-bar .el-button, .form-actions .el-button { margin-left: 0; }
+.history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
 .edit-form { padding: 1rem; display: grid; gap: 0.75rem; max-width: 36rem; }
 .edit-form h3 { margin: 0; font-size: 0.95rem; }
 </style>

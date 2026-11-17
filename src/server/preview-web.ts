@@ -70,7 +70,15 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
   }, {
     source: { system: 'preview', table: 'users', id: 'collect-admin' }, loginName: 'portal-collect-admin', displayName: '示例报表管理员',
     passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'region', role: 'bureau_admin' }],
+  }, {
+    source: { system: 'preview', table: 'users', id: 'vendor' }, loginName: 'portal-vendor', displayName: '示例厂商',
+    passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'platform', role: 'platform_admin' }],
   }] })
+
+  // A fictional school opened by a licence claim that did not match the region's list, waiting for the vendor's confirmation.
+  registerSchool(db, { uid: 'preview-applied', name: '示例申请学校',
+    identifiers: [{ scheme: 'finance_code', value: '000003' }, { scheme: 'license_school_uid', value: 'GS-PREVIEW-3' }], sources: [] })
+  db.prepare("INSERT INTO school_provisioning (school_uid, verification, created_at) VALUES ('preview-applied', 'unverified', ?)").run(Date.UTC(2026, 10, 1))
 
   // Fictional staff for the school pages: a person list, confirmed employment status and one published payroll code.
   const staff = [
@@ -104,7 +112,7 @@ if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) |
 const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 24)
+const db = openPlatformDatabase(':memory:', 25)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 seed(db, values['force-change'])
