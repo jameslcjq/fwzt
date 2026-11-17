@@ -29,7 +29,9 @@ export const hrWorksheetSpecs: TableSpec[] = [
   hr('hr_events', ['id'], [
     travelSchool(), text('submission_ref', false, 'submission_id'), account('actor_account_uid', 'actor_id', { unmapped: 'null' }),
     text('actor_name', true), text('action', true), json('detail_json', true), text('created_at', true),
-  ], { extraColumn: 'extra_json' }),
+  // D-45 (2026-11-17, user: import as is): worksheet-save events carry the full row, including the identity number the
+  // worksheet rows already hold by design, so the event history is imported unchanged.
+  ], { extraColumn: 'extra_json', allowIdentity: true }),
   hr('hr_roles', ['user_id', 'school_id'], [
     account('account_uid', 'user_id', { required: true }), travelSchool(), text('role', true), text('created_by', true), text('created_at', true),
   ]),

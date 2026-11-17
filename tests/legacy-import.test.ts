@@ -115,7 +115,7 @@ test('the report never contains row contents and package problems are refused ou
   assert.throws(() => previewTableImport(db, pkg({ spec: spec(travelSpecs, 'travel_settings'), rows: [{ value: '1' }] })), /no source key/)
 })
 
-test('hr worksheet rows may carry identity numbers, events may not, and unknown actors become empty', t => {
+test('hr worksheet rows and their events may carry identity numbers, other tables may not, and unknown actors become empty', t => {
   const { db, count } = setup(t)
   const rows = pkg(
     { spec: spec(hrWorksheetSpecs, 'hr_worksheet_rows'), rows: [{ school_id: 1, table_name: '人事信息', uid: 'row-1', base_json: null,
@@ -131,7 +131,10 @@ test('hr worksheet rows may carry identity numbers, events may not, and unknown 
   assert.equal(db.prepare<[], { uid: string }>('SELECT uid FROM payroll_web_publications').get()?.uid, 'pub-1')
   assert.throws(() => db.prepare("UPDATE payroll_web_publications SET period = 'x'").run(), /immutable/)
   assert.throws(() => db.prepare('DELETE FROM hr_events').run(), /immutable/)
-  const leaking = pkg({ spec: spec(hrWorksheetSpecs, 'hr_events'), rows: [{ id: 2, school_id: 1, submission_id: null, actor_id: 7, actor_name: '虚构', action: 'x', detail_json: JSON.stringify({ identity: alice }), created_at: '2026-10-01' }] })
+  // Worksheet events carry the full row on purpose (D-45); every other table still refuses an identity number in its text.
+  const eventWithRow = pkg({ spec: spec(hrWorksheetSpecs, 'hr_events'), rows: [{ id: 2, school_id: 1, submission_id: null, actor_id: 7, actor_name: '虚构', action: 'x', detail_json: JSON.stringify({ identity: alice }), created_at: '2026-10-01' }] })
+  assert.deepEqual(issues(previewTableImport(db, eventWithRow)), [])
+  const leaking = pkg({ spec: spec(hrWorksheetSpecs, 'hr_roles'), rows: [{ user_id: 8, school_id: 1, role: 'hr', created_by: alice, created_at: '2026-10-01' }] })
   assert.deepEqual(issues(previewTableImport(db, leaking)), ['identity-in-text'])
   assert.deepEqual(issues(previewTableImport(db, pkg({ spec: spec(hrWorksheetSpecs, 'hr_roles'), rows: [{ user_id: 404, school_id: 1, role: 'hr', created_by: 'x', created_at: 'x' }] }))), ['unknown-account'])
   assert.equal(count('hr_worksheet_rows'), 1)
