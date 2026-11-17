@@ -1,0 +1,6 @@
+[Unit]
+Description=Daily consistent backup of the travel, HR and licence SQLite databases
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/bin/node /opt/gzbz-ops/backup-dbs.js

@@ -1,0 +1,9 @@
+[Unit]
+Description=Daily backup of the travel, HR and licence databases
+
+[Timer]
+OnCalendar=*-*-* 02:30:00
+Persistent=true
+
+[Install]
+WantedBy=timers.target
