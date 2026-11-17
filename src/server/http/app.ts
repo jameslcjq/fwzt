@@ -13,6 +13,7 @@ import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
 import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
+import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
 import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRouter } from './travel-routes.js'
 import type { TrustedKeys } from '../licensing/claims.js'
 import type { PersonKeys } from '../people/person-import.js'
@@ -29,6 +30,7 @@ interface PlatformAppOptions {
   bureauSchools?: boolean
   hr?: boolean
   travel?: boolean
+  invoices?: InvoiceOptions
   travelIntegrationToken?: string
   identityKeys?: PersonKeys
   licenseClaims?: TrustedKeys
@@ -106,6 +108,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
     app.use('/api/public/travel', createTravelPublicRouter(db, { now, licenseEnforcement: options.licenseEnforcement === true }))
   }
   if (options.travelIntegrationToken !== undefined) app.use('/api/integration', createTravelIntegrationRouter(db, options.travelIntegrationToken, now))
+  if (options.invoices !== undefined) mountInvoices(app, db, options.invoices, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true })
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {

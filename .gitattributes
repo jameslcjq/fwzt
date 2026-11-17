@@ -1,0 +1,2 @@
+vendor/** -text
+tests/fixtures/invoice-registration.json -text
