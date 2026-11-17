@@ -1,7 +1,7 @@
 // Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
 // (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
-export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment'
+export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment' | 'terms'
 
 export interface SchoolPage {
   key: SchoolPageKey
@@ -18,6 +18,8 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
   { key: 'assessment', label: '年度考核', description: '按年度登记本校人员的考核等次，保留每次修改的历史。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
+  { key: 'terms', label: '教务学期', description: '维护本校教务学期，供任教安排选择已启用学期。', module: 'hr',
+    roles: ['school_academic', 'school_admin', 'school_hr'] },
   { key: 'travel', label: '差旅登记', description: '登记和查看本校差旅，设置扫码登记二维码；打印在工资报账软件里完成。', module: 'travel',
     roles: ['school_admin', 'school_hr', 'school_finance'] },
   { key: 'invoice', label: '发票登记', description: '查看本校发票登记；登记和流转暂在小程序和工资报账软件中办理。', module: 'invoice',
