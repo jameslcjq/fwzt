@@ -4,6 +4,7 @@ import { assessmentGrades } from '../../shared/assessment.js'
 import { AssessmentConflictError, AssessmentFinalizedError, createAssessments, type AssessmentInput } from '../people/assessments.js'
 import { correctIdentity, IdentityCorrectionConflictError, isIdentityCorrectionInput } from '../people/identity-correction.js'
 import { buildAssessmentRegister } from '../people/assessment-register.js'
+import { buildBasicInfoRegister } from '../people/basic-info-register.js'
 import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
@@ -234,6 +235,25 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const buffer = await workbook.xlsx.writeBuffer()
       response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-' + year + '年度考核结果登记表.xlsx') + '"')
+      response.send(Buffer.from(buffer))
+    })
+    router.get('/people/basic-info-register', gate.requireSchool(readers, 'hr'), async (_request, response) => {
+      const { school } = access(response)
+      const register = buildBasicInfoRegister(db, school.schoolUid, school.name, options.now)
+      const workbook = new ExcelJS.Workbook()
+      workbook.creator = '统一门户'
+      workbook.created = new Date()
+      const sheet = workbook.addWorksheet('在编教职工基本信息')
+      sheet.mergeCells(1, 1, 1, register.columns.length)
+      sheet.getCell(1, 1).value = school.name + ' 在编教职工基本信息登记表'
+      register.columns.forEach((column, index) => { sheet.getCell(3, index + 1).value = column.title })
+      register.rows.forEach((row, rowIndex) => register.columns.forEach((column, index) => {
+        const value = row[column.id]
+        sheet.getCell(rowIndex + 4, index + 1).value = value === undefined ? '' : value
+      }))
+      const buffer = await workbook.xlsx.writeBuffer()
+      response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-在编教职工基本信息登记表.xlsx') + '"')
       response.send(Buffer.from(buffer))
     })
     router.get('/assessments/:assessmentUid/events', gate.requireSchool(readers, 'hr'), (request, response) => {
