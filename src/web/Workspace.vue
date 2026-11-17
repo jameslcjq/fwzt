@@ -149,22 +149,6 @@ function changeRole(event: Event) {
         </div>
       </div>
       <div v-if="context" class="ui-workspace-grid">
-        <section class="ui-panel" aria-labelledby="scopes-heading">
-          <div class="ui-panel-head"><h2 id="scopes-heading">我的访问范围</h2></div>
-          <div class="ui-table-wrap">
-            <table>
-              <thead><tr><th scope="col">名称</th><th scope="col">范围</th><th scope="col">学校编码</th></tr></thead>
-              <tbody>
-                <tr v-for="item in contexts" :key="item.key" :class="{ 'is-selected': item.key === context.key }">
-                  <td><button type="button" class="ui-table-link" :aria-pressed="item.key === context.key"
-                    @click="selectContext(item.key)">{{ item.name }}</button></td>
-                  <td>{{ item.scope }}</td>
-                  <td>{{ item.codes.length ? item.codes.join('、') : '—' }}</td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
-        </section>
         <section v-if="availablePages.length" class="ui-panel" aria-labelledby="pages-heading">
           <div class="ui-panel-head"><h2 id="pages-heading">业务办理 · {{ schoolContext?.name }}</h2></div>
           <ul class="school-page-list">
