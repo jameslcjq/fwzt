@@ -83,7 +83,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
       </div>
       <div class="ui-table-wrap">
         <table>
-          <thead><tr><th scope="col">单位</th><th scope="col">学段</th><th scope="col">合并关系</th><th scope="col">采集</th><th scope="col">填报</th><th scope="col">学校令牌</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">单位</th><th scope="col">学段</th><th scope="col">合并关系</th><th scope="col">采集</th><th scope="col">填报</th><th scope="col">桌面软件密钥</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr v-for="row in shown" :key="row.uid">
               <th scope="row">{{ row.unitName }}</th><td>{{ row.stage || '—' }}</td><td>{{ row.group }}</td><td>{{ row.collect }}</td><td>{{ row.state }}</td>

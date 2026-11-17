@@ -33,11 +33,11 @@ function previewRows() {
 
 async function applyPreview() {
   if (!preview.value || typeof preview.value.batchUid !== 'string') { error.value = '请先生成导入预览'; return }
-  if (!await confirmAction({ title: '应用这个导入批次？', message: '应用后，预览里列出的资料会按批次写入，批次标记为已应用。', confirm: '应用批次' })) return
+  if (!await confirmAction({ title: '应用这次导入？', message: '应用后，预览里列出的资料会写入人事档案。', confirm: '应用导入' })) return
   void run(async () => {
     if (!preview.value || typeof preview.value.batchUid !== 'string') throw new Error('请先生成导入预览')
     await schoolRequest(props.schoolUid, 'registration-batches/' + encodeURIComponent(preview.value.batchUid) + '/apply', { method: 'POST', body: {} })
-    notice.value = '批次已应用。'
+    notice.value = '已应用导入。'
   })
 }
 </script>
@@ -52,7 +52,7 @@ async function applyPreview() {
     <div class="ui-field"><label for="import-rows">登记行（每行：姓名，档案类别，可不填类别默认基本资料）</label><ElInput id="import-rows" v-model="form.rows" type="textarea" :rows="6" :disabled="busy" /></div>
     <ElButton type="primary" :disabled="!canWrite || busy || !form.rows.trim()" @click="previewRows">生成导入预览</ElButton>
     <ElButton v-if="preview" :disabled="!canWrite || busy" @click="applyPreview">应用导入</ElButton>
-    <p v-if="preview" class="hint">总行数 {{ preview.total }}，已匹配 {{ preview.matched }}，批次 {{ preview.batchUid }}。预览不会写入；应用导入只更新批次状态。</p>
+    <p v-if="preview" class="hint">共 {{ preview.total }} 行，其中 {{ preview.matched }} 行对上了本校人员。预览不会改动任何资料，核对无误后再点“应用导入”。</p>
   </section>
 </template>
 

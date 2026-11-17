@@ -132,7 +132,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <ElButton native-type="submit" :disabled="busy">查询</ElButton>
         <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="edit()">新增登记</ElButton>
       </form>
-      <GenericTable :columns="columns" :rows="rows" empty="没有找到差旅登记。">
+      <GenericTable :columns="columns" :rows="rows" :empty="filter.month || filter.keyword.trim() ? '没有符合条件的差旅登记，可以换个月份或清空关键字。' : '还没有差旅登记。点“新增登记”开始；教师也可以扫学校的二维码自己登记。'">
         <template #actions="{ index }">
           <template v-if="canWrite">
             <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + applications[index].applicationNo" @click="edit(applications[index])">编辑</ElButton>

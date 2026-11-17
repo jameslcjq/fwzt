@@ -165,7 +165,7 @@ onMounted(() => { void run(load) })
               </td>
             </tr>
           </template>
-          <tr v-if="!schools.length"><td colspan="5">暂无学校</td></tr>
+          <tr v-if="!schools.length"><td colspan="5">还没有学校。学校经授权开通或在“学校与备份管理”登记后会出现在这里。</td></tr>
         </tbody></table></div>
       </section>
 
@@ -176,7 +176,7 @@ onMounted(() => { void run(load) })
           <tr v-for="account in filtered" :key="account.accountUid"><th scope="row">{{ account.loginName }}</th><td>{{ account.displayName }}</td><td>{{ grantText(account) }}</td>
             <td>{{ account.disabled ? '已禁用' : account.mustChangePassword ? '启用（待首次改密）' : '启用' }}</td>
             <td class="row-actions"><ElButton size="small" :disabled="busy" @click="setDisabled(account)">{{ account.disabled ? '启用' : '禁用' }}</ElButton></td></tr>
-          <tr v-if="!filtered.length"><td colspan="5">暂无账号</td></tr>
+          <tr v-if="!filtered.length"><td colspan="5">{{ filter.trim() ? '没有符合条件的账号。' : '还没有账号。在下面“新增学校账号”里添加。' }}</td></tr>
         </tbody></table></div>
       </section>
 

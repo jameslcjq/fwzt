@@ -283,7 +283,7 @@ onMounted(() => { void run(load) })
             <td>{{ row.updatedAt ? row.updatedAt.slice(0, 16) + ' · ' + row.updatedBy : '—' }}</td>
             <td><ElButton v-if="row.assessmentUid" size="small" :disabled="busy" @click="showHistory(row)">历史</ElButton></td>
           </tr>
-          <tr v-if="!rows.length"><td colspan="6">本校还没有应考核的人员。</td></tr>
+          <tr v-if="!rows.length"><td colspan="6">本校还没有应考核的人员。人员来自人事档案，退休人员不参加考核。</td></tr>
         </tbody>
       </table>
     </div>

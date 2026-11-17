@@ -247,7 +247,7 @@ onMounted(() => { void run(load) })
     </SidePanel>
 
     <datalist id="invoice-subjects"><option v-for="subject in subjects" :key="subject.name" :value="subject.name" /></datalist>
-    <GenericTable :columns="columns" :rows="rows" empty="没有找到发票登记。">
+    <GenericTable :columns="columns" :rows="rows" :empty="keyword.trim() ? '没有符合条件的发票，可以换个关键字。' : '还没有发票登记。点“新增登记”开始；小程序和工资报账软件里登记的也会显示在这里。'">
       <template #actions="{ index }">
         <ElButton size="small" :disabled="busy" @click="showDetail(items[index])">详情</ElButton>
         <ElButton v-if="isRegistrar && items[index].stage === 'submitted'" size="small" :disabled="busy" @click="startRegistrationEdit(items[index])">更正</ElButton>
@@ -256,7 +256,7 @@ onMounted(() => { void run(load) })
     <p class="hint">共 {{ total }} 条，最多显示最近 100 条。工资报账软件和小程序里办理的发票也会显示在这里。</p>
 
     <section v-if="detail" class="ui-panel invoice-detail" aria-labelledby="invoice-detail-title">
-      <div class="ui-panel-head"><h3 id="invoice-detail-title">发票详情 · {{ stageNames[detail.item.stage] ?? detail.item.stage }} · 第 {{ detail.item.version }} 版</h3><ElButton size="small" @click="detail = null">收起</ElButton></div>
+      <div class="ui-panel-head"><h3 id="invoice-detail-title">发票详情 · {{ stageNames[detail.item.stage] ?? detail.item.stage }}</h3><ElButton size="small" @click="detail = null">收起</ElButton></div>
       <dl class="values"><div v-for="[label, value] in detailValues" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div></dl>
 
       <form v-if="isFinance && detail.item.stage !== 'finalized'" class="finance" @submit.prevent="saveFinance(false)">
@@ -283,7 +283,7 @@ onMounted(() => { void run(load) })
 
       <h4>修改记录</h4>
       <ol class="list">
-        <li v-for="entry in detail.history" :key="String(entry.id)">第 {{ entry.version }} 版 · {{ operationNames[String(entry.operation)] ?? entry.operation }} · {{ formatTime(String(entry.created_at ?? '')) }}</li>
+        <li v-for="entry in detail.history" :key="String(entry.id)">{{ formatTime(String(entry.created_at ?? '')) }} · {{ operationNames[String(entry.operation)] ?? entry.operation }}</li>
       </ol>
     </section>
   </section>

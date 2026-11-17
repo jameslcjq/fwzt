@@ -102,14 +102,14 @@ onMounted(() => { void run(loadPublished) })
     <div class="ui-panel payroll-block">
       <div class="ui-panel-head"><h3>上传工资发布文件</h3></div>
       <div class="ui-field">
-        <label for="payroll-file">工资软件导出的发布文件（JSON）</label>
+        <label for="payroll-file">工资报账软件导出的发布文件（.json）</label>
         <input id="payroll-file" type="file" accept=".json,application/json" :disabled="busy" @change="choose">
       </div>
       <dl v-if="pending" class="ui-overview">
         <div><dt>工资期间</dt><dd>{{ pending.preview.period }}</dd></div>
         <div><dt>来源</dt><dd>{{ sourceNames[pending.preview.source] ?? pending.preview.source }}</dd></div>
         <div><dt>人数</dt><dd>{{ pending.preview.count }}</dd></div>
-        <div><dt>与线上</dt><dd>{{ pending.preview.repeated ? '内容相同，无需发布' : pending.preview.baseHash ? '将发布为新版本' : '该期间首次发布' }}</dd></div>
+        <div><dt>发布情况</dt><dd>{{ pending.preview.repeated ? '和已发布的内容一样，不用再发布' : pending.preview.baseHash ? '本月已发布过，这次会用新内容替换' : '本月第一次发布' }}</dd></div>
       </dl>
       <ElButton v-if="pending" type="primary" :disabled="busy || pending.preview.repeated" @click="publish">确认发布</ElButton>
     </div>
@@ -123,7 +123,7 @@ onMounted(() => { void run(loadPublished) })
 
     <div class="ui-panel payroll-block">
       <div class="ui-panel-head"><h3>已发布</h3></div>
-      <GenericTable :columns="columns" :rows="published" empty="还没有发布过工资。" />
+      <GenericTable :columns="columns" :rows="published" empty="还没有发布过工资。在工资报账软件里导出发布文件，再从上面上传。" />
     </div>
   </section>
 </template>

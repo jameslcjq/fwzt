@@ -82,6 +82,29 @@ const roleText = computed(() => {
   return [...new Set(heldRoles.value.map(roleName))].join('、')
 })
 
+// ---- 最近办理: the last few pages this account opened at this school, newest first ----
+const recentKey = computed(() => 'portal.recent.' + props.data.session.user.accountUid)
+const recentKeys = ref<string[]>((() => { try { const value: unknown = JSON.parse(window.localStorage.getItem(recentKey.value) ?? '[]'); return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [] } catch { return [] } })())
+watch(openPage, page => {
+  if (!page || !school.value) return
+  const key = school.value.uid + ':' + page.key
+  recentKeys.value = [key, ...recentKeys.value.filter(item => item !== key)].slice(0, 6)
+  window.localStorage.setItem(recentKey.value, JSON.stringify(recentKeys.value))
+})
+const recentPages = computed(() => recentKeys.value.filter(key => key.startsWith((school.value?.uid ?? '') + ':'))
+  .map(key => pages.value.find(page => page.key === key.slice(key.indexOf(':') + 1))).filter((page): page is SchoolPage => Boolean(page)).slice(0, 4))
+
+// An account with exactly one thing to do (a teacher with only 我的工资, say) lands on it instead of a home page with one card.
+if (route.value.name === 'home' && pages.value.length === 1 && !tools.value.length && school.value) {
+  navigate({ name: 'school', schoolUid: school.value.uid, page: pages.value[0].key, sub: null }, { replace: true })
+}
+
+// Logging out leaves the page address behind; the next person to sign in on this browser starts at the home page.
+function logout() {
+  navigate({ name: 'home' }, { replace: true })
+  emit('logout')
+}
+
 function go(target: Parameters<typeof navigate>[0]) {
   menuOpen.value = false
   navigate(target)
@@ -117,14 +140,14 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
           <summary>{{ data.session.user.displayName }}</summary>
           <div class="ui-account-menu">
             <button type="button" :disabled="busy" @click="emit('change')">修改密码</button>
-            <button type="button" :disabled="busy" @click="emit('logout')">退出登录</button>
+            <button type="button" :disabled="busy" @click="logout">退出登录</button>
           </div>
         </details>
       </div>
     </header>
     <div class="ui-context">
       <div class="ui-context-inner">
-        <span class="ui-context-cell"><span class="ui-context-label">地区</span>{{ data.region.name }}</span>
+        <span class="ui-context-cell region-cell"><span class="ui-context-label">地区</span>{{ data.region.name }}</span>
         <label v-if="!openTool && schools.length > 1" class="ui-context-cell">
           <span class="ui-context-label">学校</span>
           <select aria-label="当前学校" :value="school?.uid" :disabled="busy" @change="chooseSchool">
@@ -164,8 +187,14 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <template v-else>
           <div class="ui-page-head">
             <h1>{{ school ? school.name : '首页' }}</h1>
-            <p>点击下面的事项开始办理，左侧菜单随时可以切换。</p>
+            <p>点击下面的事项开始办理，随时可以从菜单切换到别的事项。</p>
           </div>
+          <section v-if="recentPages.length" class="home-group" aria-labelledby="group-recent">
+            <h2 id="group-recent">最近办理</h2>
+            <div class="recent-list">
+              <button v-for="page in recentPages" :key="page.key" type="button" class="recent-chip" :disabled="busy" @click="openSchoolPage(page)">{{ page.label }}</button>
+            </div>
+          </section>
           <section v-for="entry in grouped" :key="entry.group" class="home-group" :aria-labelledby="'group-' + entry.group">
             <h2 :id="'group-' + entry.group">{{ entry.group }}</h2>
             <ul class="school-page-list">
@@ -212,6 +241,9 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
 .nav-item.current { background: var(--ui-brand-soft); color: var(--ui-brand); font-weight: 600; border-left-color: var(--ui-brand); }
 .portal-main { width: auto; margin: 0; min-width: 0; }
 .home-group { margin-top: 18px; }
+.recent-list { display: flex; flex-wrap: wrap; gap: 8px; }
+.recent-chip { border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; color: var(--ui-text); }
+.recent-chip:hover { border-color: var(--ui-brand); color: var(--ui-brand); }
 .home-group h2 { margin: 0 0 8px; font-size: 14px; color: var(--ui-text-2, #374151); }
 .school-page-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.75rem; }
 .school-page-list li { display: grid; }
@@ -226,5 +258,14 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
   .portal-nav { display: none; position: static; max-height: none; padding: 8px 16px 12px; border-bottom: 1px solid var(--ui-border); background: var(--ui-surface); }
   .portal-nav.open { display: grid; }
   .nav-item { min-height: 44px; display: flex; align-items: center; }
+}
+/* Phones (UX round 3): the context bar keeps to one line by dropping the region name, and text is 15px as the design spec
+   asks for staff and teachers reading on a phone. */
+@media (max-width: 680px) {
+  .region-cell { display: none; }
+  .portal-main { font-size: 15px; }
+  .service-card { min-height: 0; }
+  .service-card-description { display: none; }
+  .school-page-list { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem; }
 }
 </style>

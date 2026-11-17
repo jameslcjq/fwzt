@@ -38,7 +38,7 @@ onMounted(() => { void run(load) })
     </form>
     <div class="ui-table-wrap"><table><thead><tr><th scope="col">学年</th><th scope="col">学期</th><th scope="col">日期</th><th scope="col">状态</th><th v-if="canWrite" scope="col">操作</th></tr></thead><tbody>
       <tr v-for="term in terms" :key="term.termUid"><td>{{ term.schoolYear }}</td><td>{{ term.termName }}</td><td>{{ term.startDate || '—' }} 至 {{ term.endDate || '—' }}</td><td>{{ term.active ? '启用' : '停用' }}</td><td v-if="canWrite"><ElButton size="small" :disabled="busy" @click="toggle(term)">{{ term.active ? '停用' : '启用' }}</ElButton></td></tr>
-      <tr v-if="!terms.length"><td colspan="5">暂无学期</td></tr>
+      <tr v-if="!terms.length"><td colspan="5">还没有学期。先新增本学年的学期，人事档案里的任教安排才能选择学期。</td></tr>
     </tbody></table></div>
   </section>
 </template>

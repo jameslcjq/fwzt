@@ -53,7 +53,7 @@ const errors: Record<string, string> = {
   report_mode_locked: '该学校已有历史报表，不能切换上报方式。', confirmation_required: '请输入完整的学校编码确认。',
   backup_running: '备份正在执行，请稍后再试。', backup_failed: '备份失败。', origin_not_allowed: '请求来源无效，请刷新页面。',
 }
-const keyNotice = computed(() => shownKey.value ? '学校 ' + shownKey.value.code + ' 的新校级 Key 只显示这一次，请立即转交学校并妥善保存。' : '')
+const keyNotice = computed(() => shownKey.value ? '学校 ' + shownKey.value.code + ' 的新上报密钥只显示这一次，请立即转交学校并妥善保存。' : '')
 
 async function request(path: string, method = 'GET', body?: object): Promise<unknown> {
   const response = await fetch('/api/platform/bureau/' + path, {
@@ -156,12 +156,12 @@ function setStatus(school: School, status: 'active' | 'disabled') {
 }
 
 async function resetKey(school: School) {
-  if (!await confirmAction({ title: '重置 ' + school.school_code + ' 的校级 Key？', message: '重置后旧 Key 立即失效，学校的软件要换用新 Key 才能继续上报。', confirm: '重置 Key', danger: true })) return
+  if (!await confirmAction({ title: '重置 ' + school.school_code + ' 的上报密钥？', message: '重置后旧密钥立即失效，学校的食常财务软件要换用新密钥才能继续上报。', confirm: '重置密钥', danger: true })) return
   void run(async () => {
     const result = await request(path(school.school_code, '/reset-key'), 'POST')
     if (!isRecord(result) || typeof result.api_key !== 'string') throw new Error('Invalid reset response')
     shownKey.value = { code: school.school_code, key: result.api_key }
-    notice.value = '校级 Key 已重置。'
+    notice.value = '上报密钥已重置。'
   })
 }
 
@@ -226,7 +226,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
           <thead><tr><th scope="col">学校编码</th><th scope="col">学校名称</th><th scope="col">上报方式</th><th scope="col">状态</th>
             <th scope="col">联系人</th><th scope="col">最近上报</th><th scope="col">操作</th></tr></thead>
           <tbody>
-            <tr v-if="!schools.length"><td colspan="7">{{ view === 'trash' ? '回收站是空的。' : '暂无学校。' }}</td></tr>
+            <tr v-if="!schools.length"><td colspan="7">{{ view === 'trash' ? '回收站是空的。' : '还没有登记学校。在下面“新增学校”里添加。' }}</td></tr>
             <template v-for="school in schools" :key="school.school_code">
               <tr>
                 <td>{{ school.school_code }}</td><td>{{ school.school_name }}</td>
@@ -238,7 +238,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
                     <ElButton size="small" :disabled="busy" @click="startEdit(school)">编辑</ElButton>
                     <ElButton v-if="school.status === 'active'" size="small" :disabled="busy" @click="setStatus(school, 'disabled')">停用</ElButton>
                     <ElButton v-else size="small" :disabled="busy" @click="setStatus(school, 'active')">启用</ElButton>
-                    <ElButton size="small" :disabled="busy" @click="resetKey(school)">重置 Key</ElButton>
+                    <ElButton size="small" :disabled="busy" @click="resetKey(school)">重置密钥</ElButton>
                     <ElButton size="small" :disabled="busy" @click="act('学校已移入回收站。', () => request(path(school.school_code, '/trash'), 'POST'))">移入回收站</ElButton>
                   </template>
                   <template v-else>
@@ -265,7 +265,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
               <tr v-if="purging === school.school_code && view === 'trash'">
                 <td colspan="7">
                   <form class="schools-create" @submit.prevent="purge(school)">
-                    <p>彻底删除会移除学校登记和校级 Key，<strong>不可恢复</strong>。已归档的报表会保留。请输入学校编码 {{ school.school_code }} 确认。</p>
+                    <p>彻底删除会移除学校登记和上报密钥，<strong>不可恢复</strong>。已归档的报表会保留。请输入学校编码 {{ school.school_code }} 确认。</p>
                     <ElInput v-model="purgeConfirm" aria-label="输入学校编码确认" :disabled="busy" />
                     <ElButton type="danger" native-type="submit" :disabled="busy || purgeConfirm !== school.school_code">确认彻底删除</ElButton>
                     <ElButton :disabled="busy" @click="purging = null">取消</ElButton>

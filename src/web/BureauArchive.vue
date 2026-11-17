@@ -267,14 +267,14 @@ function exportUnreported() {
         <table>
           <thead><tr>
             <th scope="col">学校编码</th><th scope="col">报表学校</th><th scope="col">月份</th>
-            <th scope="col">来源</th><th v-if="view === 'current'" scope="col">版本</th>
+            <th scope="col">来源</th><th v-if="view === 'current'" scope="col">上报次数</th>
             <th scope="col">期间状态</th><th scope="col">操作</th>
           </tr></thead>
           <tbody>
             <tr v-for="item in reports" :key="item.uid" :class="{ 'is-selected': selected?.uid === item.uid }">
               <td>{{ item.schoolCode }}</td><td>{{ item.schoolName }}</td><td>{{ item.month }}</td>
               <td>{{ sourceLabel(item.source) }}</td>
-              <td v-if="view === 'current'">{{ item.revision ? '第 ' + item.revision + ' 版' : '迁入归档' }}</td>
+              <td v-if="view === 'current'">{{ item.revision ? '第 ' + item.revision + ' 次' : '旧系统迁入' }}</td>
               <td>{{ periodLabel(item.periodStatus) }}</td>
               <td><button type="button" class="ui-table-link" :disabled="busy"
                 :aria-label="'查看' + item.schoolName + item.month + '报表'" @click="openReport(item.uid)">查看明细</button></td>
@@ -297,7 +297,7 @@ function exportUnreported() {
       <dl class="ui-overview">
         <div><dt>学校编码</dt><dd>{{ selected.schoolCode }}</dd></div>
         <div><dt>报表来源</dt><dd>{{ sourceLabel(selected.source) }}</dd></div>
-        <div v-if="view === 'current'"><dt>版本</dt><dd>{{ selected.revision ? '第 ' + selected.revision + ' 版' : '迁入归档' }}</dd></div>
+        <div v-if="view === 'current'"><dt>上报次数</dt><dd>{{ selected.revision ? '第 ' + selected.revision + ' 次' : '旧系统迁入' }}</dd></div>
         <div><dt>上报时间</dt><dd>{{ formatTime(selected.submittedAt) }}</dd></div>
         <div><dt>接收时间</dt><dd>{{ formatTime(selected.receivedAt) }}</dd></div>
       </dl>

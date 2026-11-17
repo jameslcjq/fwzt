@@ -120,7 +120,7 @@ function save() {
           <input id="collect-month" v-model="month" type="month" required :disabled="busy"></div>
         <ElButton native-type="submit" :disabled="busy || !schoolCode || !month">读取当月填报</ElButton>
       </form>
-      <p v-else-if="!busy && !error">暂无可代填的学校。</p>
+      <p v-else-if="!busy && !error">没有可代填的学校。只有在“学校与备份管理”里设为“单独填报”的学校才能代填。</p>
       <form v-if="editable" class="ui-auth-form" @submit.prevent="save">
         <div v-for="[field, label] in fields" :key="field" class="ui-field">
           <label :for="'collect-' + field">{{ label }}（元）</label>

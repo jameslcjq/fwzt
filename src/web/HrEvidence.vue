@@ -36,7 +36,7 @@ onMounted(() => { void run(load) })
     </form>
     <div class="ui-table-wrap"><table><thead><tr><th scope="col">编号</th><th scope="col">名称</th><th scope="col">签发单位</th><th scope="col">审批状态</th><th v-if="canWrite" scope="col">操作</th></tr></thead><tbody>
       <tr v-for="row in rows" :key="row.docNumber"><td>{{ row.docNumber }}</td><td>{{ row.title || '—' }}</td><td>{{ row.issuedBy || '—' }}</td><td>{{ row.status }}</td><td v-if="canWrite"><ElButton size="small" :disabled="busy" @click="setStatus(row, 'approved')">审批通过</ElButton><ElButton size="small" :disabled="busy" @click="setStatus(row, 'rejected')">驳回</ElButton><ElButton size="small" :disabled="busy" @click="setStatus(row, 'voided')">作废</ElButton></td></tr>
-      <tr v-if="!rows.length"><td colspan="5">暂无登记</td></tr>
+      <tr v-if="!rows.length"><td colspan="5">还没有岗位依据。<template v-if="canWrite">在上面填写依据编号后保存。</template></td></tr>
     </tbody></table></div>
   </section>
 </template>
