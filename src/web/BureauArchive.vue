@@ -2,6 +2,7 @@
 import { ElButton } from 'element-plus'
 import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
 import { ApiError } from './api'
+import { formatTime } from './format-time'
 import {
   archiveSections, bureauApi, type ArchiveReport, type BureauFinancialOverview, type BureauMonthlyStatus,
   type BureauReportView, type BureauStatusMatrix, type BureauSupervision, type ReportSummary,
@@ -269,8 +270,8 @@ function exportUnreported() {
         <div><dt>学校编码</dt><dd>{{ selected.schoolCode }}</dd></div>
         <div><dt>报表来源</dt><dd>{{ sourceLabel(selected.source) }}</dd></div>
         <div v-if="view === 'current'"><dt>版本</dt><dd>{{ selected.revision ? '第 ' + selected.revision + ' 版' : '迁入归档' }}</dd></div>
-        <div><dt>上报时间</dt><dd>{{ selected.submittedAt || '—' }}</dd></div>
-        <div><dt>接收时间</dt><dd>{{ selected.receivedAt || '—' }}</dd></div>
+        <div><dt>上报时间</dt><dd>{{ formatTime(selected.submittedAt) }}</dd></div>
+        <div><dt>接收时间</dt><dd>{{ formatTime(selected.receivedAt) }}</dd></div>
       </dl>
       <div class="ui-archive-filter">
         <label for="archive-section">报表明细</label>

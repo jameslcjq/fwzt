@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
-import GenericTable, { type Column } from './GenericTable.vue'
+import { formatTime } from './format-time'
 import { isRecord } from './api'
 
 // Region administrator's view of the fund annual report collection: progress, which schools are switched on (and whether
@@ -20,13 +20,9 @@ const keyword = ref('')
 const rosterText = ref('')
 const heading = ref<HTMLElement>()
 
-const columns: Column[] = [
-  { key: 'unitName', label: '单位' }, { key: 'stage', label: '学段' }, { key: 'group', label: '合并关系' }, { key: 'collect', label: '采集' },
-  { key: 'state', label: '填报' }, { key: 'token', label: '学校令牌', format: value => value ? String(value) : '—' },
-]
 const shown = computed(() => rows.value.filter(row => row.unitName.includes(keyword.value.trim())).map(row => ({ ...row,
   group: row.mergeCenter ? (row.isCenter ? '中心园' : '成员 → ' + row.mergeCenter) : '独立', collect: row.collectEnabled ? (row.collectScope === 'people' ? '仅人员' : '全部') : '未采集',
-  state: row.version ? '已报 ' + row.version + ' 次（' + row.submittedAt + '）' : '未填报' })))
+  state: row.version ? '已报 ' + row.version + ' 次（' + formatTime(row.submittedAt) + '）' : '未填报' })))
 
 async function call(path: string, method = 'GET', body?: unknown) {
   const response = await fetch('/api/platform/fund/' + path, { method, credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers: body === undefined ? undefined : { 'Content-Type': 'application/json' }, body: body === undefined ? undefined : JSON.stringify(body) })
@@ -79,15 +75,23 @@ onMounted(() => { heading.value?.focus(); void run(load) })
       <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
       <p>应填 {{ total }} 家，已填 {{ filled }} 家。填表地址：<code>/fund/fill</code>（所有学校同一个地址，自行选校）。</p>
       <div class="ui-field"><label for="fund-filter">按名称查找</label><ElInput id="fund-filter" v-model="keyword" clearable /></div>
-      <GenericTable :columns="columns" :rows="shown" empty="名单为空，请先导入名单。" />
-      <ul class="row-actions">
-        <li v-for="row in shown" :key="row.uid">
-          <span>{{ row.unitName }}</span>
-          <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'full')">采集·全部</ElButton>
-          <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'people')">采集·仅人员</ElButton>
-          <ElButton size="small" :disabled="busy || !row.collectEnabled" @click="setCollect(row, false)">取消采集</ElButton>
-        </li>
-      </ul>
+      <div class="ui-table-wrap">
+        <table>
+          <thead><tr><th scope="col">单位</th><th scope="col">学段</th><th scope="col">合并关系</th><th scope="col">采集</th><th scope="col">填报</th><th scope="col">学校令牌</th><th scope="col">操作</th></tr></thead>
+          <tbody>
+            <tr v-for="row in shown" :key="row.uid">
+              <th scope="row">{{ row.unitName }}</th><td>{{ row.stage || '—' }}</td><td>{{ row.group }}</td><td>{{ row.collect }}</td><td>{{ row.state }}</td>
+              <td class="token">{{ row.token || '—' }}</td>
+              <td class="actions">
+                <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'full')">采集·全部</ElButton>
+                <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'people')">采集·仅人员</ElButton>
+                <ElButton size="small" :disabled="busy || !row.collectEnabled" @click="setCollect(row, false)">取消采集</ElButton>
+              </td>
+            </tr>
+            <tr v-if="!shown.length"><td colspan="7">名单为空，请先导入名单。</td></tr>
+          </tbody>
+        </table>
+      </div>
       <section class="ui-panel roster" aria-labelledby="fund-roster-title">
         <div class="ui-panel-head"><h2 id="fund-roster-title">维护名单</h2></div>
         <p class="hint">每行一所：单位名称，学段，合并中心园名称，是否中心园（是/否）。后三项可省略；重复导入只更新、不会删除学校。合并关系也可以随时重新导入修改。</p>
@@ -100,9 +104,10 @@ onMounted(() => { heading.value?.focus(); void run(load) })
 
 <style scoped>
 .fund-admin-body { padding: 1rem; display: grid; gap: 0.75rem; }
-.row-actions { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-.row-actions li { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
-.row-actions .el-button, .roster .el-button { margin-left: 0; }
+.actions { white-space: nowrap; }
+.token { font-family: monospace; font-size: 0.75rem; overflow-wrap: anywhere; min-width: 12rem; }
+.actions .el-button { margin-left: 0; }
+.roster .el-button { margin-left: 0; }
 .roster { padding: 1rem; display: grid; gap: 0.75rem; max-width: 44rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
 </style>

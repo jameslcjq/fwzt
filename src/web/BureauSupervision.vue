@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import { onMounted, ref } from 'vue'
+import { formatTime } from './format-time'
 import type { BureauReportView, BureauSupervision, BureauSupervisionAlert } from './bureau-api'
 
 const props = defineProps<{ data: BureauSupervision; busy: boolean; view: BureauReportView }>()
@@ -57,7 +58,7 @@ function alertValue(alert: BureauSupervisionAlert) {
     <div class="ui-table-wrap">
       <table aria-label="月度统计趋势">
         <thead><tr><th scope="col">月份</th><th scope="col">{{ view === 'current' ? '已上报' : '已归档' }} / 在册学校</th>
-          <th scope="col">结账</th><th scope="col">伙食费实收（元）</th><th scope="col">退费（元）</th><th scope="col">期末余额（元）</th></tr></thead>
+          <th scope="col">结账</th><th scope="col" class="amount">伙食费实收（元）</th><th scope="col" class="amount">退费（元）</th><th scope="col" class="amount">期末余额（元）</th></tr></thead>
         <tbody>
           <tr v-for="row in data.trend" :key="row.month">
             <th scope="row">{{ row.month }}</th><td>{{ row.archivedSchools }} / {{ row.totalSchools }}</td><td>{{ row.closedSchools }}</td>
@@ -71,7 +72,7 @@ function alertValue(alert: BureauSupervisionAlert) {
     <div v-if="data.alerts.length" class="ui-table-wrap">
       <table aria-label="学校预警">
         <thead><tr><th scope="col">学校编码</th><th scope="col">学校</th><th scope="col">月份</th><th scope="col">级别</th><th scope="col">预警事项</th>
-          <th scope="col">指标值</th><th scope="col">报表明细</th></tr></thead>
+          <th scope="col" class="amount">指标值</th><th scope="col">报表明细</th></tr></thead>
         <tbody>
           <tr v-for="alert in data.alerts" :key="alert.schoolUid + ':' + alert.type">
             <td>{{ alert.schoolCodes.join('、') }}</td><th scope="row">{{ alert.schoolName }}</th><td>{{ alert.month }}</td><td>{{ levelLabels[alert.level] }}</td>
@@ -94,7 +95,7 @@ function alertValue(alert: BureauSupervisionAlert) {
       <div v-if="data.risk.schools.length" class="ui-table-wrap">
         <table aria-label="学校综合风险">
           <thead><tr><th scope="col">学校编码</th><th scope="col">学校</th><th scope="col">评级</th>
-            <th scope="col">评分</th><th scope="col">所选期间缺报月数</th></tr></thead>
+            <th scope="col" class="amount">评分</th><th scope="col" class="amount">所选期间缺报月数</th></tr></thead>
           <tbody>
             <tr v-for="school in data.risk.schools" :key="school.schoolUid">
               <td>{{ school.schoolCodes.join('、') }}</td><th scope="row">{{ school.schoolName }}</th><td>{{ riskLabels[school.level] }}</td>
@@ -111,7 +112,7 @@ function alertValue(alert: BureauSupervisionAlert) {
         <h3 id="bureau-expense-heading">支出构成</h3>
         <div v-if="data.expenseComposition.length" class="ui-table-wrap">
           <table aria-labelledby="bureau-expense-heading">
-            <thead><tr><th scope="col">项目</th><th scope="col">当期金额（元）</th><th scope="col">占比</th></tr></thead>
+            <thead><tr><th scope="col">项目</th><th scope="col" class="amount">当期金额（元）</th><th scope="col" class="amount">占比</th></tr></thead>
             <tbody>
               <tr v-for="(row, index) in data.expenseComposition" :key="row.key + ':' + index">
                 <th scope="row">{{ row.label || '未命名项目' }}</th><td class="amount">{{ money.format(row.amount) }}</td>
@@ -126,7 +127,7 @@ function alertValue(alert: BureauSupervisionAlert) {
         <h3 id="bureau-balance-heading">科目余额排行</h3>
         <div v-if="data.balanceRanking.length" class="ui-table-wrap">
           <table aria-labelledby="bureau-balance-heading">
-            <thead><tr><th scope="col">科目编码</th><th scope="col">科目</th><th scope="col">期末余额（元）</th></tr></thead>
+            <thead><tr><th scope="col">科目编码</th><th scope="col">科目</th><th scope="col" class="amount">期末余额（元）</th></tr></thead>
             <tbody>
               <tr v-for="row in data.balanceRanking" :key="JSON.stringify([row.accountCode, row.accountName])">
                 <td>{{ row.accountCode }}</td><th scope="row">{{ row.accountName || '—' }}</th><td class="amount">{{ money.format(row.amount) }}</td>
@@ -144,7 +145,7 @@ function alertValue(alert: BureauSupervisionAlert) {
         <thead><tr><th scope="col">学校编码</th><th scope="col">学校</th><th scope="col">上报时间</th><th scope="col">报表明细</th></tr></thead>
         <tbody>
           <tr v-for="row in data.recentSubmissions" :key="row.reportUid">
-            <td>{{ row.schoolCodes.join('、') }}</td><th scope="row">{{ row.schoolName }}</th><td>{{ row.submittedAt }}</td>
+            <td>{{ row.schoolCodes.join('、') }}</td><th scope="row">{{ row.schoolName }}</th><td>{{ formatTime(row.submittedAt) }}</td>
             <td><button type="button" class="ui-table-link" :disabled="busy" :aria-label="'查看' + row.schoolName + '报表明细'"
               @click="emit('open', row.reportUid)">查看明细</button></td>
           </tr>
@@ -158,7 +159,7 @@ function alertValue(alert: BureauSupervisionAlert) {
 <style scoped>
 .amount { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 h3 { margin: 1.5rem 0 0.6rem; font-size: 1rem; }
-.supervision-summary { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0 0 1rem; }
+.supervision-summary { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0 0 1rem; padding: 0 16px; }
 .supervision-summary dt { font-size: 0.85rem; }
 .supervision-summary dd { margin: 0.25rem 0 0; font-weight: 600; }
 .supervision-details { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr)); gap: 0 1rem; }

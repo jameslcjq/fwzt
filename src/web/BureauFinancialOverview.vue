@@ -33,21 +33,21 @@ const totals = computed(() => [
     <template v-if="data.reportCount">
       <div v-for="[title, rows] in totals" :key="title" class="ui-table-wrap">
         <table>
-          <thead><tr><th scope="col">{{ title }}</th><th scope="col">金额（元）</th></tr></thead>
+          <thead><tr><th scope="col">{{ title }}</th><th scope="col" class="amount">金额（元）</th></tr></thead>
           <tbody>
-            <tr v-for="[label, value] in rows" :key="label"><th scope="row">{{ label }}</th><td>{{ money.format(value) }}</td></tr>
-            <tr v-if="title === '伙食费'"><th scope="row">退费占比</th><td>{{ data.mealFees.refundRate.toFixed(1) }}%</td></tr>
+            <tr v-for="[label, value] in rows" :key="label"><th scope="row">{{ label }}</th><td class="amount">{{ money.format(value) }}</td></tr>
+            <tr v-if="title === '伙食费'"><th scope="row">退费占比</th><td class="amount">{{ data.mealFees.refundRate.toFixed(1) }}%</td></tr>
           </tbody>
         </table>
       </div>
       <div class="ui-table-wrap">
         <table>
-          <thead><tr><th scope="col">收支分组</th><th scope="col">收入（元）</th><th scope="col">支出（元）</th><th scope="col">期末结余（元）</th></tr></thead>
+          <thead><tr><th scope="col">收支分组</th><th scope="col" class="amount">收入（元）</th><th scope="col" class="amount">支出（元）</th><th scope="col" class="amount">期末结余（元）</th></tr></thead>
           <tbody>
             <tr v-for="[category, label] in categories" :key="category">
               <th scope="row">{{ label }}</th>
-              <td>{{ money.format(data.surplus[category].income) }}</td><td>{{ money.format(data.surplus[category].expense) }}</td>
-              <td>{{ money.format(data.surplus[category].closing) }}</td>
+              <td class="amount">{{ money.format(data.surplus[category].income) }}</td><td class="amount">{{ money.format(data.surplus[category].expense) }}</td>
+              <td class="amount">{{ money.format(data.surplus[category].closing) }}</td>
             </tr>
           </tbody>
         </table>
@@ -56,3 +56,9 @@ const totals = computed(() => [
     <p v-else class="ui-archive-status">所选月份暂无符合统计范围的报表。</p>
   </section>
 </template>
+
+<style scoped>
+/* Every table in this view shares one grid so amounts line up from table to table. */
+table { table-layout: fixed; }
+.amount { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
+</style>
