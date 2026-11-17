@@ -332,7 +332,7 @@ test('the optional portal serves the entry and hashed assets without treating AP
   assert.equal(page.status, 200)
   assert.equal(page.headers.get('cache-control'), 'no-store')
   assert.match(page.body, /<html lang="zh-CN">/)
-  assert.match(page.body, /<title>教育局统一门户<\/title>/)
+  assert.match(page.body, /<title>老九办公云平台<\/title>/)
   const assetPath = page.body.match(/src="(\/assets\/[^"]+\.js)"/)?.[1]
   assert.ok(assetPath)
   const asset = await request(app, 'GET', assetPath)

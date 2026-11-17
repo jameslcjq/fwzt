@@ -70,7 +70,7 @@ async function submit(action: 'login' | 'change' | 'logout', run: () => Promise<
       @logout="submit('logout', portal.logout)"
     />
     <section v-else class="ui-auth-card" aria-labelledby="portal-heading">
-      <h1 id="portal-heading">教育局统一门户</h1>
+      <h1 id="portal-heading">老九办公云平台</h1>
       <p v-if="view === 'loading'" role="status">正在检查登录状态…</p>
       <template v-else>
         <p role="alert">暂时无法打开门户。请检查连接后重试。</p>

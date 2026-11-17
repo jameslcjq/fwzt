@@ -29,11 +29,9 @@ const records = ref<Rec[]>([])
 const versions = ref<Version[] | null>(null)
 const versionTitle = ref('')
 const editing = ref<{ recordUid?: string; baseRevision: number; kind: RecordKind } | null>(null)
-const correcting = ref(false)
 const busy = ref(false)
 const error = ref('')
 const formPanel = ref<HTMLElement>()
-const correction = reactive({ name: '', identity: '', reason: '', warning: '' })
 const notice = ref('')
 const form = reactive({ values: {} as Record<string, string>, status: 'confirmed', datePrecision: 'day', validFrom: '', validTo: '', basis: '' })
 
@@ -111,25 +109,6 @@ function save() {
   })
 }
 
-function startCorrection() {
-  if (!person.value) return
-  Object.assign(correction, { name: person.value.name, identity: person.value.identity ?? '', reason: '', warning: '' })
-  correcting.value = true
-  editing.value = null
-}
-
-function saveCorrection() {
-  void run(async () => {
-    const saved = await schoolRequest(props.schoolUid, 'people/' + encodeURIComponent(personUid.value) + '/identity-correction', {
-      method: 'POST', requestId: crypto.randomUUID(), body: { personUid: personUid.value, name: correction.name.trim(), identity: correction.identity.trim(), reason: correction.reason.trim() },
-    })
-    if (!isRecord(saved)) throw new Error('Unexpected correction response')
-    notice.value = '姓名/证件更正已保存。'
-    correcting.value = false
-    await loadRecords()
-  })
-}
-
 function verifyRecord(record: Rec) {
   void run(async () => {
     const basis = window.prompt('核对依据（必填）：')
@@ -194,7 +173,6 @@ onMounted(() => {
     <template v-if="personUid">
       <div v-if="canWrite" class="add-bar" role="group" aria-label="新增档案">
         <ElButton v-for="kind in writableKinds" :key="kind" size="small" :disabled="busy" @click="startEdit(kind)">新增{{ kindLabels[kind] }}</ElButton>
-        <ElButton size="small" :disabled="busy" @click="startCorrection">更正姓名/身份证</ElButton>
       </div>
       <GenericTable :columns="columns" :rows="rows" empty="这个人还没有档案记录。" />
       <ul class="row-actions" v-if="records.length">
@@ -235,19 +213,6 @@ onMounted(() => {
         <ElButton :disabled="busy" @click="editing = null">取消</ElButton>
       </div>
     </form>
-
-    <section v-if="correcting" class="ui-panel edit-form" aria-labelledby="correction-title">
-      <div class="ui-panel-head"><h3 id="correction-title">更正姓名/身份证</h3></div>
-      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="correction.warning" class="ui-error" role="alert">{{ correction.warning }}</p>
-      <div class="ui-field"><label for="corr-name">新姓名<small>（必填）</small></label><ElInput id="corr-name" v-model="correction.name" maxlength="100" :disabled="busy" /></div>
-      <div class="ui-field"><label for="corr-identity">新身份证号码<small>（必填，18 位，末位大写）</small></label><ElInput id="corr-identity" v-model="correction.identity" maxlength="18" :disabled="busy" /></div>
-      <div class="ui-field"><label for="corr-reason">更正原因<small>（必填）</small></label><ElInput id="corr-reason" v-model="correction.reason" type="textarea" :rows="3" :disabled="busy" /></div>
-      <div class="form-actions">
-        <ElButton type="primary" :disabled="busy || !correction.name.trim() || !correction.identity.trim() || !correction.reason.trim()" @click="saveCorrection">提交更正</ElButton>
-        <ElButton :disabled="busy" @click="correcting = false">取消</ElButton>
-      </div>
-    </section>
 
     <section v-if="versions" class="ui-panel edit-form" aria-labelledby="history-title">
       <div class="ui-panel-head"><h3 id="history-title">{{ versionTitle }} · 修改历史</h3></div>
