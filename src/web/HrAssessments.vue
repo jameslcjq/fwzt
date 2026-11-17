@@ -121,13 +121,27 @@ function unfinalize() {
   })
 }
 
-function download() {
-  const link = document.createElement('a')
-  link.href = '/api/schools/' + encodeURIComponent(props.schoolUid) + '/assessments/register?year=' + encodeURIComponent(String(year.value))
-  link.download = ''
-  document.body.append(link)
-  link.click()
-  link.remove()
+async function download() {
+  await run(async () => {
+    const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/assessments/register?year=' + encodeURIComponent(String(year.value)), {
+      credentials: 'same-origin', cache: 'no-store', redirect: 'error',
+    })
+    if (!response.ok) {
+      const data: unknown = response.headers.get('Content-Type')?.startsWith('application/json') ? await response.json().catch(() => undefined) : undefined
+      if (response.status === 401) { emit('expired'); return }
+      throw new Error(isRecord(data) && typeof data.message === 'string' ? data.message : '登记表导出未完成，请稍后再试。')
+    }
+    const blob = await response.blob()
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = '考核登记表-' + year.value + '.xlsx'
+    document.body.append(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    notice.value = '登记表已开始下载。'
+  })
 }
 
 function showHistory(row: Row) {

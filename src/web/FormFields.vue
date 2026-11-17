@@ -37,14 +37,13 @@ async function load() {
   if (!isRecord(data) || !Array.isArray(data.columns)) throw new Error('unexpected response')
   columns.value = data.columns.map((column: Record<string, unknown>) => ({
     id: String(column.id), title: String(column.title), from: String(column.from), type: String(column.type), required: Boolean(column.required),
-    itemsText: Array.isArray(column.items) ? column.items.join('、') : '', sortOrder: '', active: true, custom: Boolean(column.custom), overridden: Boolean(column.overridden),
+    itemsText: Array.isArray(column.items) ? column.items.join('、') : '', sortOrder: '', active: column.active !== false, custom: Boolean(column.custom), overridden: Boolean(column.overridden),
   }))
 }
 
 function remove(index: number) {
   const column = columns.value[index]
-  if (column.custom) { columns.value.splice(index, 1); return }
-  if (window.confirm(`确定删除/隐藏已有字段“${column.title}”？删除后不再出现在导出中，但已保存数据不删除。`)) columns.value.splice(index, 1)
+  if (window.confirm(`确定隐藏字段“${column.title}”？隐藏后不再出现在页面和导出中，但已保存数据不删除。`)) column.active = false
 }
 
 function save() {
@@ -99,7 +98,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
               <td><ElInput v-model="column.itemsText" placeholder="选项，用逗号分隔" :disabled="busy" aria-label="选项" /></td>
               <td><ElInput v-model="column.sortOrder" type="number" :disabled="busy" aria-label="排序" /></td>
               <td><input v-model="column.active" type="checkbox" :disabled="busy" :aria-label="column.title + ' 启用'" /></td>
-              <td><ElButton size="small" :disabled="busy" @click="remove(index)">删除/隐藏</ElButton></td>
+              <td><ElButton size="small" :disabled="busy" @click="remove(index)">隐藏</ElButton></td>
             </tr>
           </tbody>
         </table>
