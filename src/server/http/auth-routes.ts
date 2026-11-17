@@ -15,6 +15,7 @@ interface AuthRouterOptions {
   bureauCollect?: boolean
   bureauSchools?: boolean
   bureauBackup?: boolean
+  fundAdmin?: boolean
 }
 
 const sessionCookieName = '__Host-platform_session'
@@ -78,7 +79,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   }
 }
 
-export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup }: AuthRouterOptions) {
+export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin }: AuthRouterOptions) {
   const router = express.Router()
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'no-store')
@@ -179,6 +180,7 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       ...(bureauArchive && canReadBureauArchive(workspace.session.grants) ? { bureauArchive: true } : {}),
       ...(bureauCollect && canCollectBureauForms(workspace.session.grants) ? { bureauCollect: true } : {}),
       ...(bureauSchools && canManageBureauSchools(workspace.session.grants) ? { bureauSchools: true } : {}),
+      ...(fundAdmin && canManageBureauSchools(workspace.session.grants) ? { fundAdmin: true } : {}),
       ...(bureauBackup && canManageBureauSchools(workspace.session.grants) ? { bureauBackup: true } : {}),
     })
   })

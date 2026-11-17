@@ -11,6 +11,8 @@ import { createBureauCollectRouter } from './bureau-collect-routes.js'
 import { createDesktopReportRouter } from './bureau-desktop-report-routes.js'
 import { createPublicFormPreviewRouter } from './bureau-public-form-routes.js'
 import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-school-routes.js'
+import { createFundAdminRouter, createFundDesktopRouter, createFundPublicRouter } from './fund-routes.js'
+import { createFundService } from '../fund/service.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
@@ -31,6 +33,7 @@ interface PlatformAppOptions {
   hr?: boolean
   travel?: boolean
   invoices?: InvoiceOptions
+  fund?: { apiToken: string; schoolTokenSecret?: string; publicBaseUrl?: string }
   travelIntegrationToken?: string
   identityKeys?: PersonKeys
   licenseClaims?: TrustedKeys
@@ -74,6 +77,11 @@ export function createPlatformApp(options: PlatformAppOptions) {
     throw new Error('Travel requires a writable database with migration 015')
   }
   if (options.travelIntegrationToken !== undefined && options.travelIntegrationToken.length < 24) throw new Error('The travel integration token must be at least 24 characters')
+  if (options.fund !== undefined) {
+    if (db.readonly || !hasMigration.get(13)) throw new Error('Fund collection requires a writable database with migration 013')
+    if (options.fund.apiToken.length < 24) throw new Error('The fund API token must be at least 24 characters')
+    if (options.fund.schoolTokenSecret !== undefined && options.fund.schoolTokenSecret.length < 32) throw new Error('The fund school token secret must be at least 32 characters')
+  }
   const registryAuth = options.bureauRegistryAuth === true
   if (registryAuth && (db.readonly || !hasMigration.get(4) || !hasMigration.get(6) || (!db.memory && !hasMigration.get(5)))) {
     throw new Error('Registry key authentication requires a writable database with migrations 004, 005 and 006')
@@ -94,7 +102,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   const app = express()
   app.disable('x-powered-by')
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
-    bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined }))
+    bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined }))
   if (bureauArchive) app.use('/api/platform/bureau/archive', createBureauArchiveRouter(db, now, hasDesktopReports, options.bureauSupervision, options.bureauSchools === true || registryAuth))
   const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
   const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes
@@ -108,6 +116,13 @@ export function createPlatformApp(options: PlatformAppOptions) {
     app.use('/api/public/travel', createTravelPublicRouter(db, { now, licenseEnforcement: options.licenseEnforcement === true }))
   }
   if (options.travelIntegrationToken !== undefined) app.use('/api/integration', createTravelIntegrationRouter(db, options.travelIntegrationToken, now))
+  if (options.fund !== undefined) {
+    const fundOptions = { ...options.fund, licenseEnforcement: options.licenseEnforcement === true, trustedOrigin }
+    const fund = createFundService(db, now, options.fund)
+    app.use('/api/v1', createFundDesktopRouter(db, now, fund, fundOptions))
+    app.use('/api/public/fund', createFundPublicRouter(db, now, fund, fundOptions))
+    app.use('/api/platform/fund', createFundAdminRouter(db, now, fund, fundOptions))
+  }
   if (options.invoices !== undefined) mountInvoices(app, db, options.invoices, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true })
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
@@ -120,7 +135,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.webDirectory !== undefined) {
     const webDirectory = resolve(options.webDirectory)
     app.use('/assets', express.static(join(webDirectory, 'assets'), { immutable: true, maxAge: '1y', index: false }))
-    const pages = ['/', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : [])]
+    const pages = ['/', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : []), ...(options.fund !== undefined ? ['/fund/fill'] : [])]
     app.get(pages, (_request, response) => {
       response.set('Cache-Control', 'no-store').sendFile(join(webDirectory, 'index.html'))
     })

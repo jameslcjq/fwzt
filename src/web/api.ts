@@ -25,6 +25,7 @@ export interface PortalWorkspace {
   bureauCollect?: true
   bureauSchools?: true
   bureauBackup?: true
+  fundAdmin?: true
 }
 
 export class ApiError extends Error {
@@ -64,7 +65,8 @@ function isWorkspace(value: unknown): value is PortalWorkspace {
     (value.bureauArchive === undefined || value.bureauArchive === true) &&
     (value.bureauCollect === undefined || value.bureauCollect === true) &&
     (value.bureauSchools === undefined || value.bureauSchools === true) &&
-    (value.bureauBackup === undefined || value.bureauBackup === true)
+    (value.bureauBackup === undefined || value.bureauBackup === true) &&
+    (value.fundAdmin === undefined || value.fundAdmin === true)
 }
 
 function fetchPlatform(path: string, method: 'GET' | 'POST', body?: object) {

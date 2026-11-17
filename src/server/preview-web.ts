@@ -110,6 +110,7 @@ seed(db, values['force-change'])
 const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
 const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
   bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, identityKeys: previewKeys, travel: true, travelIntegrationToken: 'preview-integration-token-0123456789',
+  fund: { apiToken: 'preview-fund-operator-token-0123456789' },
   invoices: { db: new Database(':memory:') as never, sessionSecret: 'preview-invoice-session-secret-0123456789', desktopToken: 'preview-invoice-desktop-token-0123', webBridgeSecret: 'preview-invoice-bridge-secret-0123456789', attachmentDir: tmpdir() },
   bureauPublicFormPreview: formKey ? [
     { schoolUid: 'preview-secondary', schoolCode: '000002', keyDigest: desktopReportDigest(formKey) },
