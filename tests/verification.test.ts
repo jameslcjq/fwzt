@@ -19,7 +19,7 @@ const body = (value: unknown) => JSON.stringify(value)
 const school = (id: string) => ({ system: 'travel', table: 'schools', id })
 
 async function setup(t: TestContext) {
-  const db = openPlatformDatabase(':memory:', 23)
+  const db = openPlatformDatabase(':memory:', 24)
   t.after(() => db.close())
   initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
   registerSchool(db, { uid: 's1', name: '虚构学校一', sources: [school('1')], identifiers: [{ scheme: 'finance_code', value: '100001' }] })

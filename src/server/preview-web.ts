@@ -104,7 +104,7 @@ if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) |
 const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 23)
+const db = openPlatformDatabase(':memory:', 24)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 seed(db, values['force-change'])

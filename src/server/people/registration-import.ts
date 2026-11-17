@@ -37,11 +37,16 @@ export function createRegistrationBatches(db: PlatformDatabase, now: () => numbe
     const batch = db.prepare<[string], { batch_uid: string; school_uid: string; status: string }>('SELECT batch_uid, school_uid, status FROM hr_registration_batches WHERE batch_uid = ?').get(batchUid)
     if (!batch) throw new Error('登记批次不存在')
     if (batch.school_uid !== schoolUid) throw new Error('登记批次不属于本校')
+    if (!has('hr_registration_imports')) throw new Error('登记导入表未初始化')
+    const existingImport = db.prepare<[string], { import_uid: string }>('SELECT import_uid FROM hr_registration_imports WHERE batch_uid = ?').get(batchUid)
+    if (existingImport) return { applied: true }
     if (batch.status === 'applied') return { applied: true }
     const rows = db.prepare<[string], { row_no: number; person_uid: string | null }>('SELECT row_no, person_uid FROM hr_registration_batch_rows WHERE batch_uid = ? ORDER BY row_no').all(batchUid)
     db.transaction(() => {
       db.prepare("UPDATE hr_registration_batches SET status = 'applied', applied_count = ?, updated_by_account_uid = NULL, updated_by_name = ?, updated_at = ? WHERE batch_uid = ?")
         .run(rows.length, actor.name, localText(now()), batchUid)
+      db.prepare('INSERT INTO hr_registration_imports (import_uid, batch_uid, school_uid, actor_name, recorded_at) VALUES (?, ?, ?, ?, ?)')
+        .run('imp_' + randomUUID(), batchUid, schoolUid, actor.name, localText(now()))
     })()
     return { applied: true }
   }

@@ -28,6 +28,15 @@ function previewRows() {
     notice.value = '预览已生成，导入前请先核对每一行。'
   })
 }
+
+function applyPreview() {
+  void run(async () => {
+    if (!preview.value || typeof preview.value.batchUid !== 'string') throw new Error('请先生成导入预览')
+    if (!window.confirm('确认把这个批次标记为已应用？')) return
+    await schoolRequest(props.schoolUid, 'registration-batches/' + encodeURIComponent(preview.value.batchUid) + '/apply', { method: 'POST', body: {} })
+    notice.value = '批次已应用。'
+  })
+}
 </script>
 
 <template>
@@ -39,7 +48,8 @@ function previewRows() {
     <div class="ui-field"><label for="import-file">文件名</label><ElInput id="import-file" v-model="form.fileName" :disabled="busy" /></div>
     <div class="ui-field"><label for="import-rows">登记行（每行：姓名，档案类别，可不填类别默认基本资料）</label><ElInput id="import-rows" v-model="form.rows" type="textarea" :rows="6" :disabled="busy" /></div>
     <ElButton type="primary" :disabled="!canWrite || busy || !form.rows.trim()" @click="previewRows">生成导入预览</ElButton>
-    <p v-if="preview" class="hint">总行数 {{ preview.total }}，已匹配 {{ preview.matched }}，批次 {{ preview.batchUid }}。导入预览不会写入；正式导入前还需要把每行映射到人员档案。</p>
+    <ElButton v-if="preview" :disabled="!canWrite || busy" @click="applyPreview">应用导入</ElButton>
+    <p v-if="preview" class="hint">总行数 {{ preview.total }}，已匹配 {{ preview.matched }}，批次 {{ preview.batchUid }}。预览不会写入；应用导入只更新批次状态。</p>
   </section>
 </template>
 

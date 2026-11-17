@@ -192,6 +192,10 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       if (!body || typeof body !== 'object' || typeof body.form !== 'string' || typeof body.fileName !== 'string' || !Array.isArray(body.rows)) { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(registrationBatches.preview(school.schoolUid, body as unknown as Parameters<typeof registrationBatches.preview>[1]))
     })
+    router.post('/registration-batches/:batchUid/apply', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountName } = access(response)
+      response.json(registrationBatches.apply(String(request.params.batchUid), school.schoolUid, { name: accountName }))
+    })
   }
 
   // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR and admin. Present once migration 016 is applied.

@@ -9,7 +9,7 @@ import { registerSchool } from '../src/server/schools.js'
 import { createAttachments } from '../src/server/people/attachments.js'
 
 test('attachment storage validates type and magic, deduplicates by hash and verifies integrity', async t => {
-  const db = openPlatformDatabase(':memory:', 23)
+  const db = openPlatformDatabase(':memory:', 24)
   const dir = mkdtempSync(join(tmpdir(), 'hr-attachments-'))
   t.after(() => { db.close(); rmSync(dir, { recursive: true, force: true }) })
   initializeRegion(db, { uid: 'attachments', name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
