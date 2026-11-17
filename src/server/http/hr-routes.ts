@@ -12,6 +12,7 @@ import { createProfileRecords, ProfileConflictError, type ProfileRecord, type Re
 import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
 import { createAcademicTerms } from '../people/academic-terms.js'
 import { createVerification } from '../people/verification.js'
+import { createRegistrationBatches } from '../people/registration-import.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -78,6 +79,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   const evidence = hasPlatformMigration(db, 19) ? createEvidence(db, options.now) : null
   const academicTerms = hasPlatformMigration(db, 20) ? createAcademicTerms(db, options.now) : null
   const verification = hasPlatformMigration(db, 21) ? createVerification(db, options.now) : null
+  const registrationBatches = hasPlatformMigration(db, 22) ? createRegistrationBatches(db, options.now) : null
   const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
   const writers = ['school_hr', 'school_admin', 'school_academic']
   const seesIdentity = (roles: string[]) => roles.includes('school_hr') || roles.includes('school_admin')
@@ -180,6 +182,15 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const body = request.body as { status?: unknown; basis?: unknown } | null
       if (!body || body.status === undefined || (body.status !== '已核实' && body.status !== '待核实') || typeof body.basis !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(verification.flip(school.schoolUid, { name: accountName }, String(request.params.recordUid), body.status, body.basis))
+    })
+  }
+
+  if (registrationBatches) {
+    router.post('/registration-batches/preview', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+      const { school } = access(response)
+      const body = request.body as { form?: unknown; fileName?: unknown; rows?: unknown } | null
+      if (!body || typeof body !== 'object' || typeof body.form !== 'string' || typeof body.fileName !== 'string' || !Array.isArray(body.rows)) { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(registrationBatches.preview(school.schoolUid, body as unknown as Parameters<typeof registrationBatches.preview>[1]))
     })
   }
 

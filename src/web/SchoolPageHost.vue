@@ -5,6 +5,8 @@ import HrAssessments from './HrAssessments.vue'
 import HrPeople from './HrPeople.vue'
 import HrRecords from './HrRecords.vue'
 import HrTerms from './HrTerms.vue'
+import HrVerification from './HrVerification.vue'
+import HrImport from './HrImport.vue'
 import InvoiceList from './InvoiceList.vue'
 import PayrollPublish from './PayrollPublish.vue'
 import TravelApplications from './TravelApplications.vue'
@@ -27,6 +29,8 @@ onMounted(() => heading.value?.focus())
       <HrPeople v-if="pageKey === 'people'" :school-uid="schoolUid" @expired="emit('expired')" />
       <HrRecords v-else-if="pageKey === 'records'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <HrTerms v-else-if="pageKey === 'terms'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
+      <HrVerification v-else-if="pageKey === 'verification'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
+      <HrImport v-else-if="pageKey === 'import'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <HrAssessments v-else-if="pageKey === 'assessment'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <TravelApplications v-else-if="pageKey === 'travel'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <InvoiceList v-else-if="pageKey === 'invoice'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
