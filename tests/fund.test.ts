@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { createHmac, pbkdf2Sync, randomBytes } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
+import ExcelJS from 'exceljs'
 import { importAccounts } from '../src/server/auth/account-preview.js'
 import { startSession } from '../src/server/auth/sessions.js'
 import { openPlatformDatabase } from '../src/server/database.js'
@@ -203,4 +204,26 @@ test('a school linked to a platform school needs its fund licence when enforceme
   const old = openPlatformDatabase(':memory:', 12)
   t.after(() => old.close())
   assert.throws(() => createPlatformApp({ db: old, trustedOrigin: origin, sessionTtlMs: 1000, fund: { apiToken } }), /migration 013/)
+})
+
+test('the administrator can export the switched-on schools that have not filled yet (D-43)', async t => {
+  const { app, uid, bureau, login } = await seeded(t)
+  const post = (schoolId: string) => request(app, 'POST', '/api/public/fund/submissions', { 'Content-Type': 'application/json' }, body({ school_id: schoolId, ...kindergarten(), ...meta }))
+  assert.equal((await post(uid('虚构独立园'))).status, 201)
+  const path = '/api/platform/fund/schools/unfilled-export'
+  assert.equal((await request(app, 'GET', path)).status, 401)
+  assert.equal((await request(app, 'GET', path, await login('operator'))).status, 403)
+  const exported = await request(app, 'GET', path, bureau)
+  assert.equal(exported.status, 200)
+  assert.equal(exported.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+  assert.ok(Buffer.isBuffer(exported.body))
+  const workbook = new ExcelJS.Workbook()
+  await workbook.xlsx.load(Uint8Array.from(exported.body as Buffer).buffer)
+  const sheet = workbook.getWorksheet('未填报')
+  assert.ok(sheet)
+  const rows = sheet.getSheetValues().slice(1).map(row => (row as ExcelJS.CellValue[]).slice(1))
+  assert.deepEqual(rows[0], ['2025 年度经费年报未填报学校（2 家）'])
+  assert.deepEqual(rows[1], ['单位', '学段', '合并关系', '采集范围'])
+  assert.deepEqual(rows.slice(2).map(row => row[0]).sort(), ['虚构中心园', '虚构成员园'])
+  assert.deepEqual(rows.slice(2).find(row => row[0] === '虚构成员园')?.[2], '成员 → 虚构中心园')
 })

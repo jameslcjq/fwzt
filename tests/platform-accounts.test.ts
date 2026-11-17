@@ -138,3 +138,23 @@ test('the workspace offers the school and account page only to administrators', 
   assert.equal((await workspace('bureau')).accountAdmin, true)
   assert.equal((await workspace('teacher')).accountAdmin, undefined)
 })
+
+test('an administrator cannot disable their own account, and only the vendor may disable a platform administrator', async t => {
+  const { db, app, login } = setup(t)
+  const [vendor, bureau] = await Promise.all([login('vendor'), login('bureau')])
+  const uid = (name: string) => db.prepare<[string], string>('SELECT account_uid FROM auth_accounts WHERE login_name = ?').pluck().get(name) as string
+  const disable = (headers: Record<string, string>, name: string, disabled = true) =>
+    request(app, 'PUT', '/api/platform/accounts/' + uid(name) + '/disabled', { ...headers, ...write }, JSON.stringify({ disabled }))
+  assert.equal((await disable(bureau, 'bureau')).status, 409)
+  assert.equal((await disable(vendor, 'vendor')).status, 409)
+  assert.equal((await disable(bureau, 'vendor')).status, 403)
+  importAccounts(db, { regionUid, rows: [{ source: { system: 'fixture', table: 'users', id: 'vendor2' }, loginName: 'vendor2', displayName: '虚构vendor2',
+    passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'platform', role: 'platform_admin' }] }] })
+  assert.equal((await disable(vendor, 'vendor2')).status, 200)
+  const vendor2 = db.prepare<[], number>("SELECT disabled FROM auth_accounts WHERE login_name = 'vendor2'").pluck().get()
+  assert.equal(vendor2, 1)
+  assert.equal((await disable(vendor, 'vendor2', false)).status, 200)
+  assert.equal((await disable(bureau, 'teacher')).status, 200)
+  assert.equal((await disable(bureau, 'teacher', false)).status, 200)
+})
+

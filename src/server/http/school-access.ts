@@ -1,7 +1,7 @@
 import type { Request, RequestHandler } from 'express'
 import { readSession } from '../auth/sessions.js'
 import type { PlatformDatabase } from '../database.js'
-import { activeModules, type ModuleName } from '../licensing/claims.js'
+import { activeModules, expiredModules, licenseGraceMs, type ModuleName } from '../licensing/claims.js'
 import type { SchoolIdentity } from '../people/payroll-publication.js'
 import { readRegion } from '../regions.js'
 import { readSessionCookie } from './auth-routes.js'
@@ -13,6 +13,8 @@ export interface SchoolAccess {
   accountUid: string
   accountName: string
   roles: string[]
+  // The module's licence has ended (past the grace period): only reading and exporting are allowed.
+  readOnly: boolean
 }
 
 export interface GateOptions {
@@ -44,11 +46,19 @@ export function createSchoolGate(options: GateOptions) {
       const region = readRegion(db)
       const code = region ? readCode.get(schoolUid, region.preferredSchoolScheme) : undefined
       if (!school || !code) { response.status(404).json({ error: 'school_not_found' }); return }
-      if (module && options.licenseEnforcement && hasLicensing() && !activeModules(db, schoolUid, now(), options.graceMs ?? 0).includes(module)) {
-        response.status(403).json({ error: 'module_inactive' })
-        return
+      let readOnly = false
+      if (module && options.licenseEnforcement && hasLicensing()) {
+        const grace = options.graceMs ?? licenseGraceMs
+        if (!activeModules(db, schoolUid, now(), grace).includes(module)) {
+          const expired = expiredModules(db, schoolUid, now(), grace).includes(module)
+          if (!expired) { response.status(403).json({ error: 'module_inactive' }); return }
+          if (request.method !== 'GET' && request.method !== 'HEAD') {
+            response.status(403).json({ error: 'module_expired', message: '授权已到期，只能查看和导出，续期后可继续办理' }); return
+          }
+          readOnly = true
+        }
       }
-      const access: SchoolAccess = { school: { schoolUid, code, name: school.name }, accountUid: session.accountUid, accountName: session.displayName, roles: held }
+      const access: SchoolAccess = { school: { schoolUid, code, name: school.name }, accountUid: session.accountUid, accountName: session.displayName, roles: held, readOnly }
       response.locals.access = access
       next()
     }

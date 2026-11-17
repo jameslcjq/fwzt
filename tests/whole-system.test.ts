@@ -124,7 +124,7 @@ test('every module runs in one process; imported legacy rows are served through 
   assert.deepEqual([...(workspace.body.schools[0].modules ?? [])].sort(), ['fund', 'hr', 'invoice', 'travel'])
 })
 
-test('when a licence expires the modules stop but the data stays, and renewing brings everything back', async t => {
+test('when a licence expires (after the grace) the modules turn read-only, the data stays, and renewing brings everything back', async t => {
   const { db, app, login, claim, advance } = await build(t)
   importTables(db, { regionUid, tables: [...travelRows(), ...fundRows()] })
   const admin1 = await login('admin1')
@@ -134,8 +134,11 @@ test('when a licence expires the modules stop but the data stays, and renewing b
   const counts = () => ['travel_applications', 'travel_trip_lines', 'fund_schools', 'fund_submissions'].map(table => db.prepare<[], { n: number }>(`SELECT count(*) AS n FROM ${table}`).get()?.n)
   const before = counts()
 
-  advance(60 * day)
-  assert.equal((await request(app, 'GET', '/api/schools/s1/travel/applications', admin1)).body.error, 'module_inactive')
+  // D-13: 2027-01-01 plus the 30-day grace has passed; the school still reads its registrations but cannot add one.
+  advance(90 * day)
+  assert.equal((await request(app, 'GET', '/api/schools/s1/travel/applications', admin1)).body.length, 1)
+  const write = await request(app, 'POST', '/api/schools/s1/travel/applications', { ...admin1, ...json }, '{}')
+  assert.deepEqual([write.status, write.body.error], [403, 'module_expired'])
   const form = await request(app, 'GET', '/api/public/fund/form')
   assert.equal(form.body.schools.length, 0)
   assert.deepEqual(counts(), before)

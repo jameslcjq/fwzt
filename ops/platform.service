@@ -1,0 +1,44 @@
+# D-60: production unit template for one region's platform instance. Copy to /etc/systemd/system/platform.service,
+# adjust paths, then: systemctl daemon-reload && systemctl enable --now platform
+# Secrets are files under /etc/platform/credentials/ (owner root, mode 0400) handed over by LoadCredential; the service
+# reads them from $CREDENTIALS_DIRECTORY and never from environment variables. Comment out the ones a disabled feature
+# does not need (the service only reads the secrets of enabled features, and fails to start if one of those is missing).
+# Runs as a dedicated low-privilege user (see D-26), not root.
+[Unit]
+Description=School service platform (one region)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=platform
+Group=platform
+WorkingDirectory=/opt/platform
+ExecStart=/usr/bin/node /opt/platform/dist/src/server/main.js --config /etc/platform/platform.json
+LoadCredential=region-key:/etc/platform/region.key
+LoadCredential=travel-integration-token:/etc/platform/credentials/travel-integration-token
+LoadCredential=fund-api-token:/etc/platform/credentials/fund-api-token
+LoadCredential=fund-school-token-secret:/etc/platform/credentials/fund-school-token-secret
+LoadCredential=invoice-session-secret:/etc/platform/credentials/invoice-session-secret
+LoadCredential=invoice-desktop-token:/etc/platform/credentials/invoice-desktop-token
+LoadCredential=invoice-web-bridge-secret:/etc/platform/credentials/invoice-web-bridge-secret
+#LoadCredential=wechat-app-secret:/etc/platform/credentials/wechat-app-secret
+#LoadCredential=shulianyun-app-code:/etc/platform/credentials/shulianyun-app-code
+Restart=on-failure
+RestartSec=5
+# Database, backups and invoice attachments are the only places the service writes.
+ReadWritePaths=/var/lib/platform /var/backups/platform
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+UMask=0077
+
+[Install]
+WantedBy=multi-user.target

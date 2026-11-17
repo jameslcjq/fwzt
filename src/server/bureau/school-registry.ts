@@ -43,6 +43,9 @@ export interface CreateSchoolInput {
   contactName?: string | null
   contactPhone?: string | null
   reportMode: RegistryReportMode
+  // D-54: a school already opened by a licence claim (or listed by the region) is claimed by its finance code instead of
+  // creating a second school; a new school keeps the finance code so a later licence claim links to it.
+  financeCode?: string | null
 }
 
 export interface UpdateSchoolInput {
@@ -53,7 +56,7 @@ export interface UpdateSchoolInput {
   status?: 'active' | 'disabled'
 }
 
-export type RegistryFailure = 'not_found' | 'code_exists' | 'in_trash' | 'name_mismatch' | 'report_mode_locked'
+export type RegistryFailure = 'not_found' | 'code_exists' | 'in_trash' | 'name_mismatch' | 'report_mode_locked' | 'finance_code_taken'
 export type RegistryResult<T> = { ok: true; value: T } | { ok: false; failure: RegistryFailure }
 
 const selectRow = `
@@ -87,6 +90,10 @@ export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => numb
   const rowsByStatus = db.prepare<[string, string], RegistryRow>(
     selectRow + ' WHERE r.status IN (?, ?) ORDER BY r.registered_at DESC, r.school_uid')
   const orgNameByUid = db.prepare<[string], { name: string }>('SELECT name FROM org_schools WHERE school_uid = ?')
+  const byFinanceCode = db.prepare<[string], { schoolUid: string }>(
+    "SELECT school_uid AS schoolUid FROM org_school_identifiers WHERE scheme = 'finance_code' AND value = ?")
+  const hasBureauCode = db.prepare<[string], { one: number }>(
+    "SELECT 1 AS one FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'bureau_code'")
   const hasRegistry = db.prepare<[string], { one: number }>('SELECT 1 AS one FROM bureau_school_registry WHERE school_uid = ?')
   const latestReport = db.prepare<{ uid: string }, { month: string; receivedAt: string }>(latestReportSql)
   const reportCount = db.prepare<{ uid: string }, { total: number }>(reportCountSql)
@@ -138,8 +145,18 @@ export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => numb
           if (orgNameByUid.get(existing.schoolUid)?.name !== input.schoolName) return { ok: false, failure: 'name_mismatch' }
           schoolUid = existing.schoolUid
         } else {
-          schoolUid = randomUUID()
-          db.prepare("INSERT INTO org_schools (school_uid, name, status) VALUES (?, ?, 'active')").run(schoolUid, input.schoolName)
+          const claimed = input.financeCode ? byFinanceCode.get(input.financeCode) : undefined
+          if (claimed) {
+            if (hasBureauCode.get(claimed.schoolUid) || rowByUid.get(claimed.schoolUid)) return { ok: false, failure: 'finance_code_taken' }
+            if (orgNameByUid.get(claimed.schoolUid)?.name !== input.schoolName) return { ok: false, failure: 'name_mismatch' }
+            schoolUid = claimed.schoolUid
+          } else {
+            schoolUid = randomUUID()
+            db.prepare("INSERT INTO org_schools (school_uid, name, status) VALUES (?, ?, 'active')").run(schoolUid, input.schoolName)
+            if (input.financeCode) {
+              db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, 'finance_code', ?)").run(schoolUid, input.financeCode)
+            }
+          }
           db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, 'bureau_code', ?)")
             .run(schoolUid, input.schoolCode)
         }

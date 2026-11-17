@@ -1,6 +1,6 @@
 import type { AccountGrant } from '../auth/accounts.js'
 import type { PlatformDatabase } from '../database.js'
-import { activeModules } from '../licensing/claims.js'
+import { activeModules, expiredModules, licenseGraceMs } from '../licensing/claims.js'
 import { readRegion } from '../regions.js'
 
 interface WorkspaceSchool {
@@ -8,6 +8,7 @@ interface WorkspaceSchool {
   name: string
   codes: string[]
   modules?: string[]
+  expiredModules?: string[]
 }
 
 export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGrant[], now?: number) {
@@ -35,7 +36,12 @@ export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGran
   const licensed = now !== undefined && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get()
   if (licensed) {
     const hasClaim = db.prepare<[string], { one: number }>('SELECT 1 AS one FROM school_modules WHERE school_uid = ? LIMIT 1')
-    for (const school of schools.values()) if (hasClaim.get(school.uid)) school.modules = activeModules(db, school.uid, now)
+    for (const school of schools.values()) {
+      if (!hasClaim.get(school.uid)) continue
+      school.modules = activeModules(db, school.uid, now, licenseGraceMs)
+      const expired = expiredModules(db, school.uid, now, licenseGraceMs)
+      if (expired.length) school.expiredModules = expired
+    }
   }
   return { region: { uid: region.uid, name: region.name }, schools: [...schools.values()] }
 }

@@ -39,7 +39,7 @@ const shownKey = ref<{ code: string; key: string } | null>(null)
 const editing = ref<string | null>(null)
 const purging = ref<string | null>(null)
 const purgeConfirm = ref('')
-const create = reactive({ school_code: '', school_name: '', contact_name: '', contact_phone: '', report_mode: 'api' })
+const create = reactive({ school_code: '', school_name: '', finance_code: '', contact_name: '', contact_phone: '', report_mode: 'api' })
 const edit = reactive({ school_name: '', contact_name: '', contact_phone: '', report_mode: 'api' as 'api' | 'form' })
 
 const modeNames = { api: '软件上报', form: '单独填报' }
@@ -47,7 +47,7 @@ const statusNames = { active: '启用', disabled: '停用', deleted: '回收站'
 const errors: Record<string, string> = {
   school_admin_denied: '当前岗位无权管理学校。', password_change_required: '请先修改密码。',
   invalid_body: '请核对填写的内容。', not_found: '学校不存在或状态已变化。', code_exists: '学校编码已存在。',
-  in_trash: '该学校已在回收站，请先恢复。', name_mismatch: '该编码已对应另一所名称不同的学校。',
+  in_trash: '该学校已在回收站，请先恢复。', name_mismatch: '该编码已对应另一所名称不同的学校。', finance_code_taken: '这个财政编码的学校已经登记过报表编码。',
   report_mode_locked: '该学校已有历史报表，不能切换上报方式。', confirmation_required: '请输入完整的学校编码确认。',
   backup_running: '备份正在执行，请稍后再试。', backup_failed: '备份失败。', origin_not_allowed: '请求来源无效，请刷新页面。',
 }
@@ -123,12 +123,13 @@ function createSchool() {
   void run(async () => {
     const result = await request('schools', 'POST', {
       school_code: create.school_code, school_name: create.school_name, report_mode: create.report_mode,
+      ...(create.finance_code.trim() ? { finance_code: create.finance_code } : {}),
       ...(create.contact_name.trim() ? { contact_name: create.contact_name } : {}),
       ...(create.contact_phone.trim() ? { contact_phone: create.contact_phone } : {}),
     })
     if (!isRecord(result) || typeof result.api_key !== 'string' || typeof result.school_code !== 'string') throw new Error('Invalid create response')
     shownKey.value = { code: result.school_code, key: result.api_key }
-    Object.assign(create, { school_code: '', school_name: '', contact_name: '', contact_phone: '', report_mode: 'api' })
+    Object.assign(create, { school_code: '', school_name: '', finance_code: '', contact_name: '', contact_phone: '', report_mode: 'api' })
     await load()
     notice.value = '学校已新增。'
   })
@@ -208,6 +209,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
         <h2>新增学校</h2>
         <div class="ui-field"><label for="new-code">学校编码</label><ElInput id="new-code" v-model="create.school_code" maxlength="32" required :disabled="busy" /></div>
         <div class="ui-field"><label for="new-name">学校名称</label><ElInput id="new-name" v-model="create.school_name" maxlength="100" required :disabled="busy" /></div>
+        <div class="ui-field"><label for="new-finance">财政编码（可选；已由授权开通的学校按它认领，不会新建第二所）</label><ElInput id="new-finance" v-model="create.finance_code" maxlength="32" :disabled="busy" /></div>
         <div class="ui-field"><label for="new-contact">联系人（可选）</label><ElInput id="new-contact" v-model="create.contact_name" maxlength="50" :disabled="busy" /></div>
         <div class="ui-field"><label for="new-phone">联系电话（可选）</label><ElInput id="new-phone" v-model="create.contact_phone" maxlength="30" :disabled="busy" /></div>
         <div class="ui-field"><label for="new-mode">上报方式</label>

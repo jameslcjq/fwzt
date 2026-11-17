@@ -1,7 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import type { PlatformDatabase } from '../database.js'
-import { activeModules } from '../licensing/claims.js'
+import { activeModules, licenseGraceMs } from '../licensing/claims.js'
 import { createTravelApplications } from '../travel/applications.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -90,7 +90,7 @@ export function createTravelPublicRouter(db: PlatformDatabase, options: { now: (
   const travel = createTravelApplications(db, options.now)
   const allow = limiter(options.now)
   const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
-  const eligible = (schoolUid: string) => !options.licenseEnforcement || !hasLicensing() || activeModules(db, schoolUid, options.now()).includes('travel')
+  const eligible = (schoolUid: string) => !options.licenseEnforcement || !hasLicensing() || activeModules(db, schoolUid, options.now(), licenseGraceMs).includes('travel')
 
   router.get('/school', (request, response) => {
     response.set('Cache-Control', 'no-store')

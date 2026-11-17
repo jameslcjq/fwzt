@@ -20,7 +20,7 @@ export function normalizeIdentityNumber(input: unknown): IdentityNumberResult {
 }
 
 // The check digit is reported, not enforced: a mistyped number is still a stable identity until it is corrected
-// through the identity-correction workflow. Callers decide whether to warn.
+// (the web correction flow was removed on 2026-11-17; corrections are now an HR data fix). Callers decide whether to warn.
 export function hasValidIdentityChecksum(normalized: string): boolean {
   if (!format.test(normalized)) return false
   const sum = weights.reduce((total, weight, index) => total + weight * Number(normalized[index]), 0)

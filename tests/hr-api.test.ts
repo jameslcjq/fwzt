@@ -128,7 +128,7 @@ test('the personnel snapshot is built from confirmed profile data and people are
   assert.equal((await read(teacher)).status, 403)
 })
 
-test('with licence enforcement a module must be active, and expiry stops it without losing data', async t => {
+test('with licence enforcement a module must be active; after the 30-day grace it is read-only and keeps its data', async t => {
   const { app, db, login, claim, advance } = await setup(t, { enforcement: true })
   const fin1 = { ...(await login('fin1')), ...json }
   const denied = await request(app, 'POST', path('payroll/preview'), fin1, body({ package: publication() }))
@@ -138,9 +138,19 @@ test('with licence enforcement a module must be active, and expiry stops it with
   assert.equal((await request(app, 'POST', path('payroll/publish'), fin1, body({ package: publication(), baseHash: null }))).status, 200)
   const workspace = await request(app, 'GET', '/api/platform/auth/workspace', await login('hr1'))
   assert.deepEqual(workspace.body.schools[0].modules, ['academic', 'hr', 'invoice', 'travel', 'verify'])
+  // D-13 (2026-11-17): the window ended a day ago, but the 30-day grace keeps the module fully usable.
   advance(31 * day)
+  assert.equal((await request(app, 'GET', path('payroll/publications'), await login('fin1'))).status, 200)
+  assert.equal((await request(app, 'POST', path('payroll/preview'), { ...(await login('fin1')), ...json }, body({ package: publication() }))).status, 200)
+  // Past the grace: reading and exporting still work, every write is refused with its own reason.
+  advance(30 * day)
   const expired = await request(app, 'GET', path('payroll/publications'), await login('fin1'))
-  assert.deepEqual([expired.status, expired.body.error], [403, 'module_inactive'])
+  assert.equal(expired.status, 200)
+  assert.equal(expired.body.length, 1)
+  const blocked = await request(app, 'POST', path('payroll/preview'), { ...(await login('fin1')), ...json }, body({ package: publication() }))
+  assert.deepEqual([blocked.status, blocked.body.error], [403, 'module_expired'])
+  const workspace2 = await request(app, 'GET', '/api/platform/auth/workspace', await login('hr1'))
+  assert.deepEqual([workspace2.body.schools[0].modules, workspace2.body.schools[0].expiredModules], [[], ['academic', 'hr', 'invoice', 'travel', 'verify']])
   assert.equal(db.prepare<[], { n: number }>('SELECT count(*) AS n FROM payroll_web_publications').get()?.n, 1)
   const renewed = claim({ claimUid: 'c2', sequence: 2, modules: [{ module: 'hr', validFrom: 0, validUntil: Date.parse('2027-12-31') }] })
   assert.equal((await request(app, 'POST', '/api/platform/license/claims', json, renewed)).status, 200)

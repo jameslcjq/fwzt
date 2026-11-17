@@ -150,3 +150,13 @@ export function activeModules(db: PlatformDatabase, schoolUid: string, now: numb
 
 export const isModuleActive = (db: PlatformDatabase, schoolUid: string, module: ModuleName, now: number, graceMs = 0) =>
   activeModules(db, schoolUid, now, graceMs).includes(module)
+
+// D-13 (user decision 2026-11-17): a module keeps working for 30 days after its window ends; after that the school can
+// still read and export its own data in that module but cannot add or change anything until a renewal arrives.
+export const licenseGraceMs = 30 * 86_400_000
+
+export function expiredModules(db: PlatformDatabase, schoolUid: string, now: number, graceMs = licenseGraceMs): ModuleName[] {
+  return db.prepare<[string, number, number, number], { module: ModuleName }>(
+    'SELECT module FROM school_modules WHERE school_uid = ? AND valid_from <= ? AND valid_until + ? <= ? ORDER BY module')
+    .all(schoolUid, now, graceMs, now).map(row => row.module)
+}

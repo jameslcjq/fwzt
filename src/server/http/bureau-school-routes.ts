@@ -8,7 +8,7 @@ import type { PlatformDatabase } from '../database.js'
 import { readSessionCookie } from './auth-routes.js'
 
 const failureStatus: Record<RegistryFailure, number> = {
-  not_found: 404, code_exists: 409, in_trash: 409, name_mismatch: 409, report_mode_locked: 409,
+  not_found: 404, code_exists: 409, in_trash: 409, name_mismatch: 409, report_mode_locked: 409, finance_code_taken: 409,
 }
 
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
@@ -63,8 +63,9 @@ function readCreate(body: unknown): CreateSchoolInput | null {
   const contactName = text(body.contact_name, 50)
   const contactPhone = text(body.contact_phone, 30)
   const mode = body.report_mode === undefined ? 'api' : body.report_mode
-  if (!schoolCode || !schoolName || contactName === null || contactPhone === null || (mode !== 'api' && mode !== 'form')) return null
-  return { schoolCode, schoolName, contactName, contactPhone, reportMode: mode }
+  const financeCode = body.finance_code === undefined || body.finance_code === '' ? undefined : text(body.finance_code, 32)
+  if (!schoolCode || !schoolName || contactName === null || contactPhone === null || (mode !== 'api' && mode !== 'form') || financeCode === null) return null
+  return { schoolCode, schoolName, contactName, contactPhone, reportMode: mode, ...(financeCode ? { financeCode } : {}) }
 }
 
 function readUpdate(body: unknown): UpdateSchoolInput | null {

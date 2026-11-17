@@ -1,0 +1,159 @@
+import { readFileSync, statSync } from 'node:fs'
+import { isAbsolute, join, resolve } from 'node:path'
+
+// D-60: the production entry reads two things.
+// 1. A JSON configuration file with NO secrets (paths, switches, public keys). Unknown keys are rejected so a typo
+//    never silently turns a feature off.
+// 2. Secrets as separate files in the systemd credentials directory ($CREDENTIALS_DIRECTORY, filled by LoadCredential),
+//    one file per secret, never environment variables. Whether a token keeps its legacy value or is replaced is decided at
+//    cut-over (D-32, D-36, D-42); the file just holds whichever value was chosen.
+export const credentialNames = {
+  regionKey: 'region-key',
+  travelIntegrationToken: 'travel-integration-token',
+  fundApiToken: 'fund-api-token',
+  fundSchoolTokenSecret: 'fund-school-token-secret',
+  invoiceSessionSecret: 'invoice-session-secret',
+  invoiceDesktopToken: 'invoice-desktop-token',
+  invoiceWebBridgeSecret: 'invoice-web-bridge-secret',
+  wechatAppSecret: 'wechat-app-secret',
+  shulianyunAppCode: 'shulianyun-app-code',
+} as const
+
+export interface ProductionConfig {
+  regionUid: string
+  trustedOrigin: string
+  listen: { host: string; port: number }
+  database: string
+  webDirectory: string
+  sessionTtlHours: number
+  backup: { directory: string; intervalHours: number; retention: number } | null
+  bureau: { archive: boolean; collect: boolean; schools: boolean; registryAuth: boolean; deadline: { dayOfMonth: number; timeZone: string } | null }
+  hr: boolean
+  travel: { enabled: boolean; integration: boolean }
+  fund: { enabled: boolean; publicBaseUrl: string | null; schoolTokenSecret: boolean }
+  invoices: { enabled: boolean; database: string; attachmentDir: string; wechatAppId: string | null; verifyOnCapture: boolean } | null
+  licensing: { enforcement: boolean; claimKeys: Record<string, string> }
+}
+
+type Json = Record<string, unknown>
+const isObject = (value: unknown): value is Json => typeof value === 'object' && value !== null && !Array.isArray(value)
+
+class ConfigError extends Error {}
+
+function only(value: unknown, where: string, keys: readonly string[]): Json {
+  if (!isObject(value)) throw new ConfigError(where + ' must be an object')
+  const unknown = Object.keys(value).filter(key => !keys.includes(key))
+  if (unknown.length) throw new ConfigError(where + ' has unknown keys: ' + unknown.join(', '))
+  return value
+}
+function text(value: unknown, where: string): string {
+  if (typeof value !== 'string' || !value.trim()) throw new ConfigError(where + ' must be a non-empty string')
+  return value
+}
+function path(value: unknown, where: string): string {
+  const result = text(value, where)
+  if (!isAbsolute(result)) throw new ConfigError(where + ' must be an absolute path')
+  return result
+}
+function flag(value: unknown, where: string, fallback = false): boolean {
+  if (value === undefined) return fallback
+  if (typeof value !== 'boolean') throw new ConfigError(where + ' must be true or false')
+  return value
+}
+function integer(value: unknown, where: string, min: number, max: number): number {
+  if (!Number.isSafeInteger(value) || (value as number) < min || (value as number) > max) throw new ConfigError(`${where} must be an integer from ${min} to ${max}`)
+  return value as number
+}
+
+export function parseProductionConfig(textValue: string): ProductionConfig {
+  let raw: unknown
+  try { raw = JSON.parse(textValue) } catch { throw new ConfigError('The configuration file is not valid JSON') }
+  const root = only(raw, 'config', ['regionUid', 'trustedOrigin', 'listen', 'database', 'webDirectory', 'sessionTtlHours', 'backup', 'bureau', 'hr', 'travel', 'fund', 'invoices', 'licensing'])
+  const listen = only(root.listen, 'listen', ['host', 'port'])
+  const host = text(listen.host, 'listen.host')
+  // The platform sits behind the reverse proxy that terminates TLS; it must not listen on a public address itself.
+  if (host !== '127.0.0.1' && host !== '::1') throw new ConfigError('listen.host must be a loopback address (127.0.0.1 or ::1)')
+  const backup = root.backup === undefined || root.backup === null ? null : only(root.backup, 'backup', ['directory', 'intervalHours', 'retention'])
+  const bureau = only(root.bureau ?? {}, 'bureau', ['archive', 'collect', 'schools', 'registryAuth', 'deadline'])
+  const deadline = bureau.deadline === undefined || bureau.deadline === null ? null : only(bureau.deadline, 'bureau.deadline', ['dayOfMonth', 'timeZone'])
+  const travel = only(root.travel ?? {}, 'travel', ['enabled', 'integration'])
+  const fund = only(root.fund ?? {}, 'fund', ['enabled', 'publicBaseUrl', 'schoolTokenSecret'])
+  const invoices = root.invoices === undefined || root.invoices === null ? null : only(root.invoices, 'invoices', ['enabled', 'database', 'attachmentDir', 'wechatAppId', 'verifyOnCapture'])
+  const licensing = only(root.licensing ?? {}, 'licensing', ['enforcement', 'claimKeys'])
+  const claimKeys = licensing.claimKeys ?? {}
+  if (!isObject(claimKeys)) throw new ConfigError('licensing.claimKeys must be an object of key id to PEM public key')
+  for (const [keyId, pem] of Object.entries(claimKeys)) {
+    if (typeof pem !== 'string' || !pem.includes('BEGIN PUBLIC KEY')) throw new ConfigError('licensing.claimKeys.' + keyId + ' must be a PEM public key')
+  }
+  const config: ProductionConfig = {
+    regionUid: text(root.regionUid, 'regionUid'),
+    trustedOrigin: text(root.trustedOrigin, 'trustedOrigin'),
+    listen: { host, port: integer(listen.port, 'listen.port', 1024, 65_535) },
+    database: path(root.database, 'database'),
+    webDirectory: path(root.webDirectory, 'webDirectory'),
+    sessionTtlHours: integer(root.sessionTtlHours ?? 8, 'sessionTtlHours', 1, 24 * 30),
+    backup: backup && { directory: path(backup.directory, 'backup.directory'), intervalHours: integer(backup.intervalHours, 'backup.intervalHours', 1, 168), retention: integer(backup.retention, 'backup.retention', 1, 365) },
+    bureau: { archive: flag(bureau.archive, 'bureau.archive'), collect: flag(bureau.collect, 'bureau.collect'), schools: flag(bureau.schools, 'bureau.schools'),
+      registryAuth: flag(bureau.registryAuth, 'bureau.registryAuth'),
+      deadline: deadline && { dayOfMonth: integer(deadline.dayOfMonth, 'bureau.deadline.dayOfMonth', 1, 31), timeZone: text(deadline.timeZone, 'bureau.deadline.timeZone') } },
+    hr: flag(root.hr, 'hr'),
+    travel: { enabled: flag(travel.enabled, 'travel.enabled'), integration: flag(travel.integration, 'travel.integration') },
+    fund: { enabled: flag(fund.enabled, 'fund.enabled'), publicBaseUrl: fund.publicBaseUrl === undefined || fund.publicBaseUrl === null ? null : text(fund.publicBaseUrl, 'fund.publicBaseUrl'),
+      schoolTokenSecret: flag(fund.schoolTokenSecret, 'fund.schoolTokenSecret') },
+    invoices: invoices && { enabled: flag(invoices.enabled, 'invoices.enabled', true), database: path(invoices.database, 'invoices.database'),
+      attachmentDir: path(invoices.attachmentDir, 'invoices.attachmentDir'),
+      wechatAppId: invoices.wechatAppId === undefined || invoices.wechatAppId === null ? null : text(invoices.wechatAppId, 'invoices.wechatAppId'),
+      verifyOnCapture: flag(invoices.verifyOnCapture, 'invoices.verifyOnCapture') },
+    licensing: { enforcement: flag(licensing.enforcement, 'licensing.enforcement'), claimKeys: claimKeys as Record<string, string> },
+  }
+  if (config.backup && resolve(config.backup.directory) === resolve(config.database, '..')) throw new ConfigError('backup.directory must not be the database directory')
+  if (config.travel.integration && !config.travel.enabled) throw new ConfigError('travel.integration needs travel.enabled')
+  if (config.fund.schoolTokenSecret && !config.fund.enabled) throw new ConfigError('fund.schoolTokenSecret needs fund.enabled')
+  return config
+}
+
+// Reads one secret from the credentials directory. Secrets are never logged; errors name only the credential.
+export function readCredential(directory: string, name: string, required: true): string
+export function readCredential(directory: string, name: string, required: false): string | undefined
+export function readCredential(directory: string, name: string, required: boolean): string | undefined {
+  const file = join(directory, name)
+  let info
+  try { info = statSync(file) } catch {
+    if (required) throw new ConfigError('Missing credential: ' + name)
+    return undefined
+  }
+  if (!info.isFile()) throw new ConfigError('Credential is not a file: ' + name)
+  if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw new ConfigError('Credential must not be readable by group or others: ' + name)
+  const value = readFileSync(file, 'utf8').replace(/\r?\n$/, '')
+  if (!value || /[\r\n]/.test(value)) throw new ConfigError('Credential must be one non-empty line: ' + name)
+  return value
+}
+
+export interface ProductionSecrets {
+  travelIntegrationToken?: string
+  fundApiToken?: string
+  fundSchoolTokenSecret?: string
+  invoice?: { sessionSecret: string; desktopToken: string; webBridgeSecret: string; wechatAppSecret?: string; shulianyunAppCode?: string }
+}
+
+// Only the secrets the enabled features need are read, and each of them must exist.
+export function readProductionSecrets(config: ProductionConfig, credentialsDirectory: string): ProductionSecrets {
+  const secrets: ProductionSecrets = {}
+  if (config.travel.integration) secrets.travelIntegrationToken = readCredential(credentialsDirectory, credentialNames.travelIntegrationToken, true)
+  if (config.fund.enabled) {
+    secrets.fundApiToken = readCredential(credentialsDirectory, credentialNames.fundApiToken, true)
+    if (config.fund.schoolTokenSecret) secrets.fundSchoolTokenSecret = readCredential(credentialsDirectory, credentialNames.fundSchoolTokenSecret, true)
+  }
+  if (config.invoices?.enabled) {
+    secrets.invoice = {
+      sessionSecret: readCredential(credentialsDirectory, credentialNames.invoiceSessionSecret, true),
+      desktopToken: readCredential(credentialsDirectory, credentialNames.invoiceDesktopToken, true),
+      webBridgeSecret: readCredential(credentialsDirectory, credentialNames.invoiceWebBridgeSecret, true),
+      wechatAppSecret: readCredential(credentialsDirectory, credentialNames.wechatAppSecret, false),
+      shulianyunAppCode: readCredential(credentialsDirectory, credentialNames.shulianyunAppCode, false),
+    }
+  }
+  return secrets
+}
+
+export { ConfigError }

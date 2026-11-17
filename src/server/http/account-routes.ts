@@ -70,7 +70,22 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
   router.put('/:accountUid/disabled', gate, writeGuard, express.json({ limit: '4kb', inflate: false }), (request, response) => {
     const disabled = (request.body as { disabled?: unknown } | null)?.disabled
     if (typeof disabled !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
-    response.json({ ok: setAccountDisabled(db, String(request.params.accountUid), disabled) })
+    const target = String(request.params.accountUid)
+    if (disabled) {
+      // D-56: an administrator cannot lock themselves out, and the last enabled platform administrator is never disabled
+      // (with the self check this only matters if a disabled administrator still held a session; kept as a second guard).
+      if (target === response.locals.accountUid) { response.status(409).json({ error: 'self', message: '不能禁用自己的账号' }); return }
+      const isPlatformAdmin = (uid: string) => Boolean(db.prepare(
+        "SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'platform' AND role = 'platform_admin'").get(uid))
+      if (isPlatformAdmin(target)) {
+        if (response.locals.vendor !== true) { response.status(403).json({ error: 'vendor_only', message: '只有平台管理员能禁用平台管理员' }); return }
+        const others = db.prepare<[string], { n: number }>(`SELECT count(DISTINCT a.account_uid) AS n FROM auth_accounts a
+          JOIN auth_memberships m ON m.account_uid = a.account_uid AND m.scope = 'platform' AND m.role = 'platform_admin'
+          WHERE a.disabled = 0 AND a.account_uid <> ?`).get(target)?.n ?? 0
+        if (others === 0) { response.status(409).json({ error: 'last_platform_admin', message: '不能禁用最后一个平台管理员' }); return }
+      }
+    }
+    response.json({ ok: setAccountDisabled(db, target, disabled) })
   })
 
   router.get('/preview', gate, (request, response) => {

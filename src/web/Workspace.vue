@@ -9,7 +9,7 @@ import BureauSchools from './BureauSchools.vue'
 import FundAdmin from './FundAdmin.vue'
 import FormFields from './FormFields.vue'
 import SchoolPageHost from './SchoolPageHost.vue'
-import { visibleSchoolPages, type SchoolPageKey } from './school-pages'
+import { schoolPages, visibleSchoolPages, type SchoolPageKey } from './school-pages'
 
 const props = defineProps<{ data: PortalWorkspace; busy: boolean; error: string }>()
 const emit = defineEmits<{ change: []; logout: []; expired: [] }>()
@@ -71,7 +71,14 @@ const schoolContext = computed(() => {
   const key = context.value?.key
   return key?.startsWith('school:') ? props.data.schools.find(school => 'school:' + school.uid === key) : undefined
 })
-const availablePages = computed(() => schoolContext.value ? visibleSchoolPages(grants.value.map(grant => grant.role), schoolContext.value.modules) : [])
+// A module whose licence has ended (after the grace period) stays visible so the school can read and export its data.
+const shownModules = computed(() => schoolContext.value?.modules === undefined ? undefined
+  : [...schoolContext.value.modules, ...(schoolContext.value.expiredModules ?? [])])
+const availablePages = computed(() => schoolContext.value ? visibleSchoolPages(grants.value.map(grant => grant.role), shownModules.value) : [])
+const readOnlyPage = computed(() => {
+  const module = schoolPages.find(page => page.key === schoolPageKey.value)?.module
+  return Boolean(module && schoolContext.value?.expiredModules?.includes(module))
+})
 
 function changeContext(event: Event) {
   if (event.currentTarget instanceof HTMLSelectElement) selectContext(event.currentTarget.value)
@@ -137,7 +144,7 @@ function changeRole(event: Event) {
       <AccountAdmin v-else-if="accountsOpen && data.accountAdmin" @close="closePanel" @expired="emit('expired')" />
       <SchoolPageHost v-else-if="schoolPageKey && schoolContext" :school-uid="schoolContext.uid" :school-name="schoolContext.name"
         
-        :page-key="schoolPageKey" :roles="grants.map(grant => grant.role)" @close="closePanel" @expired="emit('expired')" />
+        :page-key="schoolPageKey" :read-only="readOnlyPage" :roles="grants.map(grant => grant.role)" @close="closePanel" @expired="emit('expired')" />
       <template v-else>
       <div class="ui-archive-head">
         <div class="ui-page-head">

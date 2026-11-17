@@ -1,3 +1,4 @@
+import ExcelJS from 'exceljs'
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { readSession } from '../auth/sessions.js'
 import { canManageBureauSchools } from '../bureau/school-registry.js'
@@ -5,7 +6,7 @@ import type { PlatformDatabase } from '../database.js'
 import { controlFields, controlSections, schoolStageParts } from '../fund/fields.js'
 import type { FundSchool, FundService } from '../fund/service.js'
 import { validateSubmission } from '../fund/validation.js'
-import { isModuleActive } from '../licensing/claims.js'
+import { isModuleActive, licenseGraceMs } from '../licensing/claims.js'
 import { readSessionCookie } from './auth-routes.js'
 
 // Fund annual report collection.
@@ -119,7 +120,7 @@ export function createFundPublicRouter(db: PlatformDatabase, now: () => number, 
   }
   // A school linked to a platform school needs its fund licence when enforcement is on; unlinked roster entries fill as before.
   const collectable = (school: FundSchool | null | undefined): school is FundSchool => Boolean(school) && school!.year === service.collectionYear() && school!.active === 1 && school!.collect_enabled === 1
-    && !(options.licenseEnforcement && school!.school_uid && !isModuleActive(db, school!.school_uid, 'fund', now()))
+    && !(options.licenseEnforcement && school!.school_uid && !isModuleActive(db, school!.school_uid, 'fund', now(), licenseGraceMs))
 
   router.get('/form', (_request, response) => {
     const year = service.collectionYear()
@@ -160,6 +161,30 @@ export function createFundAdminRouter(db: PlatformDatabase, now: () => number, s
     response.json({ year, total: collecting.length, filled: collecting.filter(school => school.latest).length,
       schools: rows.map(school => ({ uid: school.uid, unitName: school.unit_name, stage: school.stage, schoolCode: school.school_code, mergeCenter: school.merge_center, isCenter: Boolean(school.is_center),
         collectEnabled: school.collect_enabled === 1, collectScope: school.collect_scope, version: school.latest?.version ?? 0, submittedAt: school.latest?.created_at ?? null, token: school.token })) })
+  })
+  // D-43: the list of switched-on schools that have not filled yet, as a workbook the administrator can send round.
+  // Read-only; there is no automatic reminder.
+  router.get('/schools/unfilled-export', async (_request, response, next) => {
+    try {
+      const year = service.collectionYear()
+      const unfilled = service.progress(year).filter(school => school.collect_enabled === 1 && !school.latest)
+      const workbook = new ExcelJS.Workbook()
+      workbook.creator = '老九办公云平台'
+      workbook.created = new Date(now())
+      const sheet = workbook.addWorksheet('未填报')
+      sheet.addRow([year + ' 年度经费年报未填报学校（' + unfilled.length + ' 家）'])
+      sheet.addRow(['单位', '学段', '合并关系', '采集范围'])
+      for (const school of unfilled) {
+        sheet.addRow([school.unit_name, school.stage ?? '',
+          school.merge_center ? (school.is_center ? '中心园' : '成员 → ' + school.merge_center) : '独立',
+          school.collect_scope === 'people' ? '仅人员' : '全部'])
+      }
+      sheet.columns.forEach(column => { column.width = 24 })
+      const buffer = await workbook.xlsx.writeBuffer()
+      response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      response.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(year + '年度经费年报未填报学校.xlsx'))
+      response.send(Buffer.from(buffer))
+    } catch (error) { next(error) }
   })
   router.put('/schools/:uid/collect', ...jsonBody('4kb'), (request, response) => {
     const body = object(request.body) ?? {}

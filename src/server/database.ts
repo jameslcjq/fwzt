@@ -78,6 +78,19 @@ function applyMigrations(db: PlatformDatabase, minimumVersion: MigrationVersion)
   }).immediate()
 }
 
+export const latestMigrationVersion = migrations.length as MigrationVersion
+
+// Version recorded in an existing database file, read without migrating it (0 for a file without history).
+export function recordedMigrationVersion(filename: string): number {
+  const db = new Database(filename, { readonly: true, fileMustExist: true })
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migration_schema_migrations'").get()) return 0
+    return db.prepare<[], { version: number | null }>('SELECT max(version) AS version FROM migration_schema_migrations').get()?.version ?? 0
+  } finally {
+    db.close()
+  }
+}
+
 export function openPlatformDatabase(filename: string, minimumVersion: MigrationVersion = 1): PlatformDatabase {
   if (filename.trim() === '') throw new Error('A database path or :memory: is required')
   if (!migrations.some(migration => migration.version === minimumVersion)) throw new Error('Unknown platform migration version')

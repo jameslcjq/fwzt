@@ -17,10 +17,11 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const keyword = ref('')
+const unfilledOnly = ref(false)
 const rosterText = ref('')
 const heading = ref<HTMLElement>()
 
-const shown = computed(() => rows.value.filter(row => row.unitName.includes(keyword.value.trim())).map(row => ({ ...row,
+const shown = computed(() => rows.value.filter(row => row.unitName.includes(keyword.value.trim()) && (!unfilledOnly.value || (row.collectEnabled && !row.version))).map(row => ({ ...row,
   group: row.mergeCenter ? (row.isCenter ? '中心园' : '成员 → ' + row.mergeCenter) : '独立', collect: row.collectEnabled ? (row.collectScope === 'people' ? '仅人员' : '全部') : '未采集',
   state: row.version ? '已报 ' + row.version + ' 次（' + formatTime(row.submittedAt) + '）' : '未填报' })))
 
@@ -75,6 +76,10 @@ onMounted(() => { heading.value?.focus(); void run(load) })
       <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
       <p>应填 {{ total }} 家，已填 {{ filled }} 家。填表地址：<code>/fund/fill</code>（所有学校同一个地址，自行选校）。</p>
       <div class="ui-field"><label for="fund-filter">按名称查找</label><ElInput id="fund-filter" v-model="keyword" clearable /></div>
+      <div class="filter-bar">
+        <label><input v-model="unfilledOnly" type="checkbox" /> 只看未填报（{{ total - filled }} 家）</label>
+        <a class="el-button el-button--small" href="/api/platform/fund/schools/unfilled-export" download>导出未填报名单</a>
+      </div>
       <div class="ui-table-wrap">
         <table>
           <thead><tr><th scope="col">单位</th><th scope="col">学段</th><th scope="col">合并关系</th><th scope="col">采集</th><th scope="col">填报</th><th scope="col">学校令牌</th><th scope="col">操作</th></tr></thead>
@@ -108,6 +113,8 @@ onMounted(() => { heading.value?.focus(); void run(load) })
 .token { font-family: monospace; font-size: 0.75rem; overflow-wrap: anywhere; min-width: 12rem; }
 .actions .el-button { margin-left: 0; }
 .roster .el-button { margin-left: 0; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 1rem; align-items: center; }
+.filter-bar a.el-button { text-decoration: none; }
 .roster { padding: 1rem; display: grid; gap: 0.75rem; max-width: 44rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
 </style>
