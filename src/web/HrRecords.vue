@@ -19,8 +19,9 @@ interface Version { revision: number; before: Record<string, unknown> | null; af
 const statusNames: Record<string, string> = { draft: '草稿', confirmed: '已确认', voided: '已作废' }
 const precisionNames: Record<string, string> = { day: '精确到日', month: '精确到月', year: '精确到年', unknown: '日期未知' }
 // Teaching arrangements need the academic terms module, which is not enabled yet; the server refuses them too.
-const writableKinds = recordKinds.filter(kind => kind !== 'teaching')
-const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
+const writableKinds = recordKinds
+const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin') || props.roles.includes('school_academic'))
+const academicTerms = ref<{ termUid: string; termName: string; schoolYear: string; startDate: string | null; endDate: string | null; active: boolean }[]>([])
 
 const people = ref<Person[]>([])
 const personUid = ref('')
@@ -147,11 +148,18 @@ function changes(version: Version) {
   return version.before === null ? '新增' : [...fields, ...meta.map(key => ({ status: '状态', validFrom: '开始日期', validTo: '结束日期', datePrecision: '日期精度', basis: '依据' })[key as 'status'])].join('、') || '无字段变化'
 }
 
+async function loadTerms() {
+  const data = await schoolRequest(props.schoolUid, 'academic-terms')
+  if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected academic terms response')
+  academicTerms.value = data as unknown as typeof academicTerms.value
+}
+
 onMounted(() => {
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'people')
     if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected people response')
     people.value = data as unknown as Person[]
+    await loadTerms()
   })
 })
 </script>
@@ -180,7 +188,7 @@ onMounted(() => {
       <ul class="row-actions" v-if="records.length">
         <li v-for="record in records" :key="record.recordUid">
           <span>{{ kindLabels[record.kind] }} · 第 {{ record.revision }} 版</span>
-          <ElButton v-if="canWrite && record.kind !== 'teaching'" size="small" :disabled="busy" @click="startEdit(record.kind, record)">编辑</ElButton>
+          <ElButton v-if="canWrite" size="small" :disabled="busy" @click="startEdit(record.kind, record)">编辑</ElButton>
           <ElButton size="small" :disabled="busy" @click="showHistory(record)">修改历史</ElButton>
         </li>
       </ul>
@@ -191,7 +199,11 @@ onMounted(() => {
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
       <div v-for="field in definitions[editing.kind].fields" :key="field" class="ui-field">
         <label :for="'f-' + field">{{ field }}<small v-if="definitions[editing.kind].required.includes(field)">（必填）</small></label>
-        <select v-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+        <select v-if="field === '学期编号'" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+          <option value="">—</option>
+          <option v-for="term in academicTerms" :key="term.termUid" :value="term.termUid">{{ term.schoolYear }} · {{ term.termName }}</option>
+        </select>
+        <select v-else-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
           <option value="">—</option>
           <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
         </select>
