@@ -8,6 +8,7 @@ import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
+import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -71,6 +72,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
 
   // Profile records. Read: HR, admin, academic, finance (identity shown only to HR and admins). Write: by the kind's department.
   const records = createProfileRecords(db, { keys: options.identityKeys })
+  const evidence = hasPlatformMigration(db, 19) ? createEvidence(db, options.now) : null
   const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
   const writers = ['school_hr', 'school_admin', 'school_academic']
   const seesIdentity = (roles: string[]) => roles.includes('school_hr') || roles.includes('school_admin')
@@ -124,6 +126,24 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     const saved = records.write(school.schoolUid, { accountUid, name: accountName }, body as unknown as RecordInput, requestUid ?? null, options.now())
     response.json(maskRecord(saved, seesIdentity(roles)))
   })
+
+  if (evidence) {
+    router.get('/evidence', gate.requireSchool(readers, 'hr'), (request, response) => {
+      response.json(evidence.list(access(response).school.schoolUid))
+    })
+    router.post('/evidence', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { docNumber?: unknown; title?: unknown; issuedBy?: unknown; issuedDate?: unknown; basis?: unknown } | null
+      if (!body || typeof body !== 'object' || typeof body.docNumber !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.status(201).json(evidence.create(school.schoolUid, { accountUid, name: accountName }, body as unknown as Parameters<typeof evidence.create>[2]))
+    })
+    router.put('/evidence/:docNumber/status', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { status?: unknown } | null
+      if (!body || body.status === undefined || (body.status !== 'pending' && body.status !== 'approved' && body.status !== 'rejected' && body.status !== 'voided')) { response.status(400).json({ error: 'rejected', message: '审批状态无效' }); return }
+      response.json(evidence.setStatus(school.schoolUid, String(request.params.docNumber), body.status as EvidenceStatus, { accountUid, name: accountName }))
+    })
+  }
 
   // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR and admin. Present once migration 016 is applied.
   if (hasPlatformMigration(db, 16)) {

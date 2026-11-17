@@ -21,7 +21,7 @@ const body = (value: unknown) => JSON.stringify(value)
 const school = (id: string) => ({ system: 'travel', table: 'schools', id })
 
 async function setup(t: TestContext, withKeys = true) {
-  const db = openPlatformDatabase(':memory:', 14)
+  const db = openPlatformDatabase(':memory:', 19)
   t.after(() => db.close())
   initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
   for (const [id, code] of [['1', '100001'], ['2', '100002']]) registerSchool(db, { uid: 's' + id, name: '虚构学校' + id, sources: [school(id)], identifiers: [{ scheme: 'finance_code', value: code }] })
@@ -132,7 +132,7 @@ test('write access follows the kind department and read access is wider', async 
 })
 
 test('registration needs a live credential, duplicates and overlaps are refused, and only the stated overlaps are allowed', async t => {
-  const { login, person, rec, write } = await setup(t)
+  const { app, login, person, rec, write } = await setup(t)
   const hr = await login('hr1')
   const uid = person('虚构甲')
   assert.equal((await write(hr, rec('registration', uid, { 资格记录号: 'nope', 注册结论: '合格' }))).body.message, '须关联本人未作废资格证')
@@ -154,7 +154,10 @@ test('registration needs a live credential, duplicates and overlaps are refused,
   assert.equal((await write(hr, rec('appointment', uid, appointment({ 岗位职务: '副班主任' })))).body.message, '同类非兼任聘任期间重叠')
   assert.equal((await write(hr, rec('appointment', uid, appointment({ 岗位职务: '副班主任', 是否兼任: '是' })))).status, 200)
   assert.equal((await write(hr, rec('appointment', uid, appointment({ 职务类别: '教研组长' })))).status, 200)
-  assert.equal((await write(hr, rec('appointment', uid, appointment({ 职务类别: '年级组长', 依据编号: 'sub-1' })))).body.message, '岗位依据审批功能尚未启用，请暂不填写依据编号')
+  assert.equal((await write(hr, rec('appointment', uid, appointment({ 职务类别: '年级组长', 依据编号: 'sub-1' })))).body.message, '依据编号须先在“依据编号登记”中登记并审批')
+  await request(app, 'POST', '/api/schools/s1/evidence', { ...hr, ...json }, body({ docNumber: 'sub-1' }))
+  await request(app, 'PUT', '/api/schools/s1/evidence/sub-1/status', { ...hr, ...json }, body({ status: 'approved' }))
+  assert.equal((await write(hr, rec('appointment', uid, appointment({ 职务类别: '年级组长', 依据编号: 'sub-1' })))).status, 200)
   const month = await write(hr, rec('appointment', uid, appointment({ 职务类别: '备课组长' }), { datePrecision: 'month', validFrom: '2024-01' }))
   assert.equal(month.body.message, '确认期间型记录前须核实生效日期')
 })

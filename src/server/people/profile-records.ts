@@ -3,6 +3,7 @@ import type { PlatformDatabase } from '../database.js'
 import { normalizeIdentityNumber, identityNumberDigest } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import { canonical, hashRecord, validateRecord, type ProfileRecordData } from './profile-rules.js'
+import { createEvidence } from './evidence.js'
 
 // Read and write of profile records with the legacy rules ported from travel-web/hr-profile-service.cjs write():
 // optimistic revisions, one basic record per person, identity and name changes only through a separate correction flow,
@@ -77,7 +78,10 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
       validFrom: input.validFrom, validTo: input.validTo, basis: input.basis, source: input.source })
     if (data.attachments.length) throw new Error('附件功能尚未启用，暂不能关联证明附件')
     if (data.kind === 'teaching') throw new Error('任教安排依赖教务学期，该功能尚未启用')
-    if (data.kind === 'appointment' && data.values.依据编号) throw new Error('岗位依据审批功能尚未启用，请暂不填写依据编号')
+    if (data.kind === 'appointment' && data.values.依据编号) {
+      const approved = createEvidence(db, () => Date.now()).approvedFor(schoolUid, String(data.values.依据编号))
+      if (!approved) throw new Error('依据编号须先在“依据编号登记”中登记并审批')
+    }
 
     return db.transaction((): ProfileRecord => {
       const holder = person.get(schoolUid, input.personUid)
