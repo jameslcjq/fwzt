@@ -130,6 +130,18 @@ function saveCorrection() {
   })
 }
 
+function verifyRecord(record: Rec) {
+  void run(async () => {
+    const basis = window.prompt('核对依据（必填）：')
+    if (basis === null) return
+    const target = String(record.values.核实状态 ?? '')
+    const next = target === '已核实' ? '待核实' : '已核实'
+    await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/verify', { method: 'POST', body: { status: next, basis } })
+    notice.value = '核对状态已更新。'
+    await loadRecords()
+  })
+}
+
 function showHistory(record: Rec) {
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/versions')
@@ -187,9 +199,10 @@ onMounted(() => {
       <GenericTable :columns="columns" :rows="rows" empty="这个人还没有档案记录。" />
       <ul class="row-actions" v-if="records.length">
         <li v-for="record in records" :key="record.recordUid">
-          <span>{{ kindLabels[record.kind] }} · 第 {{ record.revision }} 版</span>
+          <span>{{ kindLabels[record.kind] }} · 第 {{ record.revision }} 版 · 核实：{{ String(record.values.核实状态 ?? '—') }}</span>
           <ElButton v-if="canWrite" size="small" :disabled="busy" @click="startEdit(record.kind, record)">编辑</ElButton>
           <ElButton size="small" :disabled="busy" @click="showHistory(record)">修改历史</ElButton>
+          <ElButton v-if="canWrite && records.length > 0" size="small" :disabled="busy" @click="verifyRecord(record)">核实</ElButton>
         </li>
       </ul>
     </template>
