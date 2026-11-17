@@ -9,6 +9,8 @@ import { buildPersonnelSnapshot, createPayrollPublications } from '../people/pay
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
 import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
+import { createAcademicTerms } from '../people/academic-terms.js'
+import { createVerification } from '../people/verification.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -73,6 +75,8 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   // Profile records. Read: HR, admin, academic, finance (identity shown only to HR and admins). Write: by the kind's department.
   const records = createProfileRecords(db, { keys: options.identityKeys })
   const evidence = hasPlatformMigration(db, 19) ? createEvidence(db, options.now) : null
+  const academicTerms = hasPlatformMigration(db, 20) ? createAcademicTerms(db, options.now) : null
+  const verification = hasPlatformMigration(db, 21) ? createVerification(db, options.now) : null
   const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
   const writers = ['school_hr', 'school_admin', 'school_academic']
   const seesIdentity = (roles: string[]) => roles.includes('school_hr') || roles.includes('school_admin')
@@ -142,6 +146,39 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const body = request.body as { status?: unknown } | null
       if (!body || body.status === undefined || (body.status !== 'pending' && body.status !== 'approved' && body.status !== 'rejected' && body.status !== 'voided')) { response.status(400).json({ error: 'rejected', message: '审批状态无效' }); return }
       response.json(evidence.setStatus(school.schoolUid, String(request.params.docNumber), body.status as EvidenceStatus, { accountUid, name: accountName }))
+    })
+  }
+
+  if (academicTerms) {
+    router.get('/academic-terms', gate.requireSchool(readers, 'hr'), (request, response) => {
+      response.json(academicTerms.list(access(response).school.schoolUid))
+    })
+    router.post('/academic-terms', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { termName?: unknown; schoolYear?: unknown; startDate?: unknown; endDate?: unknown; active?: unknown } | null
+      if (!body || typeof body !== 'object' || typeof body.termName !== 'string' || typeof body.schoolYear !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.status(201).json(academicTerms.create(school.schoolUid, { accountUid, name: accountName }, body as unknown as Parameters<typeof academicTerms.create>[2]))
+    })
+    router.put('/academic-terms/:termUid/active', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { accountUid, accountName } = access(response)
+      const body = request.body as { active?: unknown } | null
+      if (!body || typeof body.active !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(academicTerms.setActive(String(request.params.termUid), body.active, { accountUid, name: accountName }))
+    })
+  }
+
+  if (verification) {
+    router.get('/verification', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr'), (request, response) => {
+      response.json(verification.summary(access(response).school.schoolUid))
+    })
+    router.get('/records/:recordUid/verification-events', gate.requireSchool(readers, 'hr'), (request, response) => {
+      response.json(verification.events(String(request.params.recordUid)))
+    })
+    router.post('/records/:recordUid/verify', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { status?: unknown; basis?: unknown } | null
+      if (!body || body.status === undefined || (body.status !== '已核实' && body.status !== '待核实') || typeof body.basis !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(verification.flip(school.schoolUid, { name: accountName }, String(request.params.recordUid), body.status, body.basis))
     })
   }
 
