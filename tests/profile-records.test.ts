@@ -175,3 +175,12 @@ test('identity numbers are shown in full only to HR and admins, in records and i
   assert.equal(JSON.stringify(masked.body).includes(alice), false)
   assert.equal((await request(app, 'GET', '/api/schools/s1/records/missing/versions', fin)).status, 404)
 })
+
+test('the basic record accepts a Putonghua level from the closed list and refuses anything else', async () => {
+  const { validateRecord } = await import('../src/server/people/profile-rules.js')
+  const basic = (values: Record<string, unknown>) => validateRecord({ kind: 'basic', attachments: [], values: { 姓名: '虚构甲', 身份证号码: '11010119900101004X', ...values }, validFrom: '2020-09-01', validTo: null,
+    datePrecision: 'day', status: 'confirmed', basis: '虚构依据', source: null })
+  assert.equal(basic({ 普通话等级: '二级甲等' }).values.普通话等级, '二级甲等')
+  assert.equal(basic({}).values.普通话等级, undefined)
+  assert.throws(() => basic({ 普通话等级: '二甲' }), /普通话等级选项无效/)
+})

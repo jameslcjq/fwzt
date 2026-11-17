@@ -1,5 +1,7 @@
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { assessmentGrades } from '../../shared/assessment.js'
+import { AssessmentConflictError, createAssessments, type AssessmentInput } from '../people/assessments.js'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
@@ -12,7 +14,7 @@ import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
   if (response.headersSent) { next(error); return }
   const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
-  if (error instanceof ProfileConflictError) response.status(409).json({ error: 'conflict', message: error.message })
+  if (error instanceof ProfileConflictError || error instanceof AssessmentConflictError) response.status(409).json({ error: 'conflict', message: error.message })
   else if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
   else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
   else if (error instanceof Error && /[一-龥]/.test(error.message)) response.status(400).json({ error: 'rejected', message: error.message })
@@ -105,6 +107,25 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     const saved = records.write(school.schoolUid, { accountUid, name: accountName }, body as unknown as RecordInput, requestUid ?? null, options.now())
     response.json(maskRecord(saved, seesIdentity(roles)))
   })
+
+  // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR and admin. Present once migration 016 is applied.
+  if (hasPlatformMigration(db, 16)) {
+    const assessments = createAssessments(db, options.now)
+    router.get('/assessments', gate.requireSchool(readers, 'hr'), (request, response) => {
+      const year = Number(request.query.year)
+      response.json({ year, grades: assessmentGrades, rows: assessments.list(access(response).school.schoolUid, year) })
+    })
+    router.post('/assessments', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { year?: unknown; items?: unknown } | null
+      if (!body || typeof body !== 'object' || !Array.isArray(body.items)) { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(assessments.save(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.items as AssessmentInput[]))
+    })
+    router.get('/assessments/:assessmentUid/events', gate.requireSchool(readers, 'hr'), (request, response) => {
+      const found = assessments.events(access(response).school.schoolUid, String(request.params.assessmentUid))
+      if (found) response.json(found); else response.status(404).json({ error: 'record_not_found' })
+    })
+  }
   router.use(handleError)
   return router
 }

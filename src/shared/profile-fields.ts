@@ -6,7 +6,7 @@ export type DatePrecision = 'day' | 'month' | 'year' | 'unknown'
 export type Department = 'hr' | 'academic'
 
 export const definitions: Record<RecordKind, { label: string; department: Department; fields: string[]; required: string[] }> = {
-  basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '进入教师行业时间', '本县入编时间', '核定工龄调整依据', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
+  basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '进入教师行业时间', '本县入编时间', '核定工龄调整依据', '普通话等级', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
   education: { label: '学历经历', department: 'hr', fields: ['学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态'], required: ['学习形式', '学历', '毕业院校', '专业', '取得状态', '核实状态'] },
   credential: { label: '教师资格', department: 'hr', fields: ['学段', '学科', '证书号码', '取得日期', '证书状态', '核实状态'], required: ['学段', '学科', '证书号码', '证书状态', '核实状态'] },
   registration: { label: '资格注册', department: 'hr', fields: ['资格记录号', '注册结论', '办理日期', '依据'], required: ['资格记录号', '注册结论'] },
@@ -24,6 +24,7 @@ export const enumerations: Record<string, string[]> = {
   学习形式: ['全日制', '非全日制', '待确认'], 取得状态: ['已取得', '在读', '未取得'], 核实状态: ['已核实', '待核实'],
   是否兼任: ['是', '否'], 是否在编: ['是', '否', '待确认'], 是否在岗: ['是', '否', '待确认'], 是否班主任: ['是', '否'],
   课时归属: ['计入', '不计入'], 证书状态: ['有效', '撤销', '待确认'],
+  普通话等级: ['一级甲等', '一级乙等', '二级甲等', '二级乙等', '三级甲等', '三级乙等'],
 }
 // What the pages offer as choices: the closed lists above plus the degree levels the server accepts for 学历.
 export const fieldOptions: Record<string, string[]> = { ...enumerations, 学历: Object.keys(degreeRanks) }
