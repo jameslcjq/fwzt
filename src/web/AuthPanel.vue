@@ -55,7 +55,7 @@ function submit() {
 <template>
   <section class="ui-auth-card" aria-labelledby="auth-title">
     <h1 id="auth-title">{{ mode === 'login' ? '教育局统一门户' : '修改密码' }}</h1>
-    <p v-if="mode === 'login'" class="ui-auth-description">使用学校分配的账号登录</p>
+    <p v-if="mode === 'login'" class="ui-auth-description">登录统一门户</p>
     <p v-else-if="mode === 'required'" class="ui-auth-description">首次登录需修改密码，改密后请重新登录。</p>
     <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
     <form class="ui-auth-form" :aria-busy="busy" @submit.prevent="submit">
