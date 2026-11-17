@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
+import { askReason, confirmAction } from './dialog'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api'
 
@@ -102,19 +104,19 @@ function saveSettings() {
   })
 }
 
-function finalize() {
+async function finalize() {
+  if (!await confirmAction({ title: year.value + ' 年度考核定稿？', message: '定稿后本年度的等次和设置都不能再改；确需修改要先取消定稿并说明原因。', confirm: '定稿' })) return
   void run(async () => {
-    if (!window.confirm('定稿后不能修改本年度考核，只能取消定稿。确认定稿？')) return
     await schoolRequest(props.schoolUid, 'assessments/finalize', { method: 'PUT', body: { year: year.value, finalized: true } })
     notice.value = '已定稿。'
     await load()
   })
 }
 
-function unfinalize() {
+async function unfinalize() {
+  const reason = await askReason({ title: '取消 ' + year.value + ' 年度考核的定稿？', message: '取消后可以继续修改，原因会记入修改历史。', confirm: '取消定稿', label: '取消原因', placeholder: '例如：教育局要求更正一人的等次' })
+  if (reason === null) return
   void run(async () => {
-    const reason = window.prompt('取消定稿要说明原因：')
-    if (reason === null) return
     await schoolRequest(props.schoolUid, 'assessments/finalize', { method: 'PUT', body: { year: year.value, finalized: false, reason } })
     notice.value = '已取消定稿。'
     await load()
@@ -205,7 +207,7 @@ onMounted(() => { void run(load) })
     </h2>
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <p v-if="settings.finalized" class="ui-error" role="alert">本年度已定稿，只读。取消定稿后可继续修改。</p>
 
     <form class="filter-bar" @submit.prevent="run(load)">

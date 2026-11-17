@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
 import AccountAdmin from './AccountAdmin.vue'
+import DialogHost from './DialogHost.vue'
+import ToastHost from './ToastHost.vue'
 import BureauArchive from './BureauArchive.vue'
 import BureauCollect from './BureauCollect.vue'
 import BureauSchools from './BureauSchools.vue'
@@ -193,6 +195,8 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         </template>
       </main>
     </div>
+    <ToastHost />
+    <DialogHost />
   </div>
 </template>
 

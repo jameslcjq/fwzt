@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import { ApiError, isRecord } from './api'
 
 const props = defineProps<{ backup: boolean }>()
@@ -153,8 +155,8 @@ function setStatus(school: School, status: 'active' | 'disabled') {
   act(status === 'active' ? '学校已启用。' : '学校已停用。', () => request(path(school.school_code), 'PUT', { status }))
 }
 
-function resetKey(school: School) {
-  if (!window.confirm('重置后旧 Key 立即失效，学校需要换用新 Key。确认重置学校 ' + school.school_code + ' 的 Key？')) return
+async function resetKey(school: School) {
+  if (!await confirmAction({ title: '重置 ' + school.school_code + ' 的校级 Key？', message: '重置后旧 Key 立即失效，学校的软件要换用新 Key 才能继续上报。', confirm: '重置 Key', danger: true })) return
   void run(async () => {
     const result = await request(path(school.school_code, '/reset-key'), 'POST')
     if (!isRecord(result) || typeof result.api_key !== 'string') throw new Error('Invalid reset response')
@@ -193,7 +195,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
     <div class="schools-body">
       <p v-if="busy" role="status">正在处理…</p>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+      <ToastNotice v-model="notice" />
       <div v-if="shownKey" class="schools-key" role="alert">
         <p>{{ keyNotice }}</p>
         <code>{{ shownKey.key }}</code>

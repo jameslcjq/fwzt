@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { formatTime } from './format-time'
 import { isRecord } from './api'
 
@@ -73,7 +74,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
     <div class="fund-admin-body">
       <p v-if="busy" role="status">正在处理…</p>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+      <ToastNotice v-model="notice" />
       <p>应填 {{ total }} 家，已填 {{ filled }} 家。填表地址：<code>/fund/fill</code>（所有学校同一个地址，自行选校）。</p>
       <div class="ui-field"><label for="fund-filter">按名称查找</label><ElInput id="fund-filter" v-model="keyword" clearable /></div>
       <div class="filter-bar">

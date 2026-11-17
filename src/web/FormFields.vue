@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import { isRecord } from './api'
 
 // Region administrator's table-definition manager. New tables and fields are added here; exports and screens read this definition.
@@ -41,9 +43,9 @@ async function load() {
   }))
 }
 
-function remove(index: number) {
+async function remove(index: number) {
   const column = columns.value[index]
-  if (window.confirm(`确定隐藏字段“${column.title}”？隐藏后不再出现在页面和导出中，但已保存数据不删除。`)) column.active = false
+  if (await confirmAction({ title: `隐藏字段“${column.title}”？`, message: '隐藏后不再出现在页面和导出中，已保存的数据不会删除，随时可以重新启用。', confirm: '隐藏字段' })) column.active = false
 }
 
 function save() {
@@ -80,7 +82,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
     <div class="form-fields-body">
       <p v-if="busy" role="status">正在处理…</p>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+      <ToastNotice v-model="notice" />
       <div class="ui-field"><label for="form-select">表格</label>
         <select id="form-select" v-model="form" :disabled="busy" @change="run(load)"><option v-for="item in forms" :key="item.id" :value="item.id">{{ item.label }}</option></select>
       </div>

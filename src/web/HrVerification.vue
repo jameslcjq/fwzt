@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
@@ -45,7 +46,7 @@ onMounted(() => { void run(load) })
   <section class="verification-page" aria-labelledby="verification-title">
     <h2 id="verification-title" class="page-subtitle">教师核对</h2>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <p v-if="summary" class="hint">档案总数 {{ summary.total }}，已核实 {{ summary.verified }}，待核实 {{ summary.pending }}。下方按人员打开档案后可逐条标记核对状态。</p>
     <div class="ui-field"><label for="verification-basis">核对依据（必填）</label><ElInput id="verification-basis" v-model="basis" type="textarea" :rows="2" :disabled="!canWrite || busy" /></div>
     <ElButton type="primary" :disabled="!canWrite || busy" @click="load">刷新统计</ElButton>

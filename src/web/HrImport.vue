@@ -1,6 +1,8 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
@@ -29,10 +31,11 @@ function previewRows() {
   })
 }
 
-function applyPreview() {
+async function applyPreview() {
+  if (!preview.value || typeof preview.value.batchUid !== 'string') { error.value = '请先生成导入预览'; return }
+  if (!await confirmAction({ title: '应用这个导入批次？', message: '应用后，预览里列出的资料会按批次写入，批次标记为已应用。', confirm: '应用批次' })) return
   void run(async () => {
     if (!preview.value || typeof preview.value.batchUid !== 'string') throw new Error('请先生成导入预览')
-    if (!window.confirm('确认把这个批次标记为已应用？')) return
     await schoolRequest(props.schoolUid, 'registration-batches/' + encodeURIComponent(preview.value.batchUid) + '/apply', { method: 'POST', body: {} })
     notice.value = '批次已应用。'
   })
@@ -43,7 +46,7 @@ function applyPreview() {
   <section class="import-page" aria-labelledby="import-title">
     <h2 id="import-title" class="page-subtitle">登记导入</h2>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <div class="ui-field"><label for="import-form">表格</label><select id="import-form" v-model="form.form" :disabled="busy"><option value="basicInfo">在编教职工基本信息登记表</option><option value="assessment">年度考核结果登记表</option></select></div>
     <div class="ui-field"><label for="import-file">文件名</label><ElInput id="import-file" v-model="form.fileName" :disabled="busy" /></div>
     <div class="ui-field"><label for="import-rows">登记行（每行：姓名，档案类别，可不填类别默认基本资料）</label><ElInput id="import-rows" v-model="form.rows" type="textarea" :rows="6" :disabled="busy" /></div>

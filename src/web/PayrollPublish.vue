@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import { onMounted, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
 import { describeSchoolError, downloadJson, schoolRequest } from './school-api'
@@ -96,7 +97,7 @@ onMounted(() => { void run(loadPublished) })
     <h2 id="payroll-title" class="page-subtitle">工资发布与人员快照</h2>
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
 
     <div class="ui-panel payroll-block">
       <div class="ui-panel-head"><h3>上传工资发布文件</h3></div>

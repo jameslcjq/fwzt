@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
@@ -25,7 +26,7 @@ onMounted(() => { void run(load) })
   <section class="evidence-page" aria-labelledby="evidence-title">
     <h2 id="evidence-title" class="page-subtitle">岗位依据登记</h2>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <form v-if="canWrite" class="ui-panel add-panel" @submit.prevent="create">
       <div class="ui-panel-head"><h3>登记依据编号</h3></div>
       <div class="ui-field"><label for="evidence-number">编号</label><ElInput id="evidence-number" v-model="form.docNumber" :disabled="busy" /></div>

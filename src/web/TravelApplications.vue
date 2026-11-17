@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import SidePanel from './SidePanel.vue'
+import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import AttachmentPanel from './AttachmentPanel.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import TravelForm, { type TravelPayload } from './TravelForm.vue'
@@ -85,8 +88,8 @@ function save(payload: TravelPayload) {
   })
 }
 
-function remove(item: Record<string, unknown>) {
-  if (!window.confirm('确认删除登记 ' + item.applicationNo + '？删除后不再显示。')) return
+async function remove(item: Record<string, unknown>) {
+  if (!await confirmAction({ title: '删除差旅登记 ' + item.applicationNo + '？', message: '删除后不再显示，也不会再出现在工资报账软件里。', confirm: '删除登记', danger: true })) return
   void run(async () => {
     await schoolRequest(props.schoolUid, 'travel/applications/' + encodeURIComponent(String(item.uid)), { method: 'DELETE' })
     notice.value = '已删除 ' + item.applicationNo + '。'
@@ -102,8 +105,8 @@ function saveSettings() {
   })
 }
 
-function resetQr() {
-  if (!window.confirm('重置后，已经印出去的旧二维码立即失效。确认重置？')) return
+async function resetQr() {
+  if (!await confirmAction({ title: '重置扫码登记二维码？', message: '重置后，已经印出去或发出去的旧二维码立即失效，需要换用新二维码。', confirm: '重置二维码', danger: true })) return
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'travel/qr/reset', { method: 'POST', body: {} })
     if (!isRecord(data) || typeof data.qrSlug !== 'string') throw new Error('Unexpected reset response')
@@ -119,10 +122,10 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
   <section class="travel-page" aria-labelledby="travel-title">
     <h2 id="travel-title" class="page-subtitle">差旅登记</h2>
     <p v-if="busy" role="status">正在处理…</p>
-    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <p v-if="error && !editing" class="ui-error" role="alert">{{ error }}</p>
+    <ToastNotice v-model="notice" />
 
-    <template v-if="!editing">
+    <div class="travel-list">
       <form class="filter-bar" @submit.prevent="run(load)">
         <div class="ui-field"><label for="travel-month">出差月份</label><input id="travel-month" v-model="filter.month" type="month" :disabled="busy"></div>
         <div class="ui-field"><label for="travel-keyword">关键字</label><ElInput id="travel-keyword" v-model="filter.keyword" clearable :disabled="busy" placeholder="编号、姓名、地点、事由" /></div>
@@ -138,9 +141,11 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
           <ElButton size="small" :disabled="busy" :aria-label="'附件 ' + applications[index].applicationNo" @click="attachmentsOf = applications[index]">附件</ElButton>
         </template>
       </GenericTable>
-      <AttachmentPanel v-if="attachmentsOf" :key="String(attachmentsOf.uid)" :school-uid="schoolUid"
-        :base-path="'travel/applications/' + encodeURIComponent(String(attachmentsOf.uid)) + '/attachments'"
-        :title="String(attachmentsOf.applicationNo) + ' 的附件（车票、会议通知等）'" :can-write="canWrite" @close="attachmentsOf = null" @expired="emit('expired')" />
+      <SidePanel v-if="attachmentsOf" :title="String(attachmentsOf.applicationNo) + ' 的附件'" @close="attachmentsOf = null">
+        <AttachmentPanel :key="String(attachmentsOf.uid)" :school-uid="schoolUid"
+          :base-path="'travel/applications/' + encodeURIComponent(String(attachmentsOf.uid)) + '/attachments'"
+          :title="'车票、会议通知等'" :can-write="canWrite" @close="attachmentsOf = null" @expired="emit('expired')" />
+      </SidePanel>
       <p class="hint">打印由工资报账软件完成；网页只做登记和查看。</p>
 
       <section v-if="isAdmin" class="ui-panel settings" aria-labelledby="travel-settings-title">
@@ -156,18 +161,20 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
           <ElButton :disabled="busy" @click="resetQr">重置二维码链接</ElButton>
         </template>
       </section>
-    </template>
+    </div>
 
-    <section v-else class="ui-panel edit-panel" aria-labelledby="travel-edit-title">
-      <div class="ui-panel-head"><h3 id="travel-edit-title">{{ editing.uid ? '编辑差旅登记' : '新增差旅登记' }}</h3></div>
+    <!-- The form opens beside the list; a save error is shown inside it, next to the work, not at the top of the page. -->
+    <SidePanel v-if="editing" :title="editing.uid ? '编辑差旅登记' : '新增差旅登记'" wide @close="editing = null">
+      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
       <TravelForm :busy="busy" :initial="editing.initial" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" @submit="save" @cancel="editing = null" />
-    </section>
+    </SidePanel>
   </section>
 </template>
 
 <style scoped>
 .page-subtitle { margin: 0 0 0.75rem; font-size: 1rem; }
 .travel-page { display: grid; gap: 0.75rem; max-width: 64rem; }
+.travel-list { display: grid; gap: 0.75rem; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .filter-bar .el-button { margin-left: 0; }
 .filter-bar input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }

@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, reactive } from 'vue'
+import DateField from './DateField.vue'
 
 // The travel registration form, shared by the school staff page and the public QR page. It only collects values and shows a
 // running total; the server recomputes every amount and applies the rules.
@@ -45,7 +46,7 @@ function submit() {
     <div class="ui-field"><label for="tf-count">出差人数</label><ElInput id="tf-count" v-model="form.traveler_count" type="number" min="1" :disabled="busy" /></div>
     <fieldset v-for="(line, index) in form.lines" :key="index" class="travel-line">
       <legend>第 {{ index + 1 }} 条明细</legend>
-      <div class="ui-field"><label :for="'tl-date-' + index">日期</label><ElInput :id="'tl-date-' + index" v-model="line.travel_date" placeholder="2026-11-10，留空为今天" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-date-' + index">日期</label><DateField :id="'tl-date-' + index" v-model="line.travel_date" placeholder="留空为今天" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-start-' + index">起点<small>（必填）</small></label><ElInput :id="'tl-start-' + index" v-model="line.start_place" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-end-' + index">讫点<small>（必填）</small></label><ElInput :id="'tl-end-' + index" v-model="line.end_place" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-purpose-' + index">事由<small>（必填）</small></label><ElInput :id="'tl-purpose-' + index" v-model="line.purpose" :disabled="busy" /></div>

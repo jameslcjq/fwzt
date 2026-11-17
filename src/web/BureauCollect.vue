@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { ApiError, isRecord } from './api'
 
 const emit = defineEmits<{ close: []; expired: [] }>()
@@ -130,7 +131,7 @@ function save() {
       </form>
       <p v-if="busy" role="status">正在处理…</p>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+      <ToastNotice v-model="notice" />
     </div>
   </section>
 </template>

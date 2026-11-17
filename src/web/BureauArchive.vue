@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
-import { nextTick, onBeforeUnmount, onMounted, ref } from 'vue'
+import { nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { ApiError } from './api'
 import { formatTime } from './format-time'
 import {
@@ -35,9 +35,30 @@ const busy = ref(false)
 const error = ref('')
 let disposed = false
 
+// UX round 2 (2026-11-18): the five ways of looking at the reports are tabs that load by themselves; the month starts at
+// last month (the month schools have just reported), so the page shows something useful without any clicks.
+type Tab = 'list' | 'monthly' | 'finance' | 'matrix' | 'supervision'
+const tabs: [Tab, string][] = [['list', '报表列表'], ['monthly', '月度统计'], ['finance', '财务汇总'], ['matrix', '多月上报情况'], ['supervision', '监管概览']]
+const tab = ref<Tab>('list')
+function lastMonth() {
+  const now = new Date()
+  const date = new Date(now.getFullYear(), now.getMonth() - 1, 1)
+  return date.getFullYear() + '-' + String(date.getMonth() + 1).padStart(2, '0')
+}
+filter.value = lastMonth()
+function refresh() {
+  if (tab.value === 'list') return load(filter.value, [null], 0)
+  if (!filter.value) { statistics.value = null; return }
+  if (tab.value === 'monthly') return loadMonthlyStatus(filter.value)
+  if (tab.value === 'finance') return loadFinancialOverview(filter.value)
+  if (tab.value === 'matrix') return loadMatrix(filter.value)
+  return loadSupervision(filter.value)
+}
+watch([tab, filter, matrixMonths], () => { void refresh() })
+function chooseTab(next: Tab) { tab.value = next }
 onMounted(() => {
   title.value?.focus()
-  void load('', [null], 0)
+  void refresh()
 })
 onBeforeUnmount(() => { disposed = true })
 
@@ -103,7 +124,9 @@ function changeView(event: Event) {
   if (!(select instanceof HTMLSelectElement)) return
   const requested = select.value
   select.value = view.value
-  if (requested === 'archive' || requested === 'current') void load(filter.value, [null], 0, requested)
+  if (requested !== 'archive' && requested !== 'current') return
+  if (tab.value === 'list') void load(filter.value, [null], 0, requested)
+  else { view.value = requested; void refresh() }
 }
 
 async function loadMonthlyStatus(month: string) {
@@ -149,6 +172,7 @@ async function loadSupervision(month: string) {
 function closeStatistics() {
   statistics.value = null
   selected.value = null
+  tab.value = 'list'
 }
 
 function forward() {
@@ -199,33 +223,37 @@ function exportUnreported() {
   <div class="ui-archive">
     <div class="ui-archive-head">
       <div class="ui-page-head">
-        <h1 ref="title" tabindex="-1">教育局报表归档</h1>
-        <p>{{ view === 'current' ? '按月份查阅各校当前入库报表。' : '按月份查阅迁入时保存的原始报表。' }}</p>
+        <h1 ref="title" tabindex="-1">教育局报表</h1>
+        <p>查看各校上报的食堂财务报表和统计。默认显示上个月。</p>
       </div>
       <ElButton @click="emit('close')">返回首页</ElButton>
     </div>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
     <section class="ui-panel" aria-label="教育局报表列表">
-      <form class="ui-archive-filter" @submit.prevent="load(filter, [null], 0)">
-        <template v-if="currentReportsAvailable">
-          <label for="archive-view">报表视图</label>
-          <select id="archive-view" :value="view" :disabled="busy" @change="changeView">
-            <option value="archive">原始归档</option>
-            <option value="current">当前报表</option>
+      <div class="archive-tabs" role="tablist" aria-label="查看方式">
+        <button v-for="[key, label] in tabs" :key="key" type="button" role="tab" :aria-selected="tab === key" :class="{ active: tab === key }"
+          :disabled="busy" @click="chooseTab(key)">{{ label }}</button>
+      </div>
+      <div class="ui-archive-filter">
+        <label for="archive-month">月份</label>
+        <input id="archive-month" v-model="filter" type="month" :disabled="busy">
+        <ElButton v-if="tab === 'list' && filter" text :disabled="busy" @click="filter = ''">看全部月份</ElButton>
+        <template v-if="tab === 'matrix' || tab === 'supervision'">
+          <label for="archive-matrix-months">往前看</label>
+          <select id="archive-matrix-months" v-model.number="matrixMonths" :disabled="busy">
+            <option v-for="count in [3, 6, 12, 24]" :key="count" :value="count">{{ count }} 个月</option>
           </select>
         </template>
-        <label for="archive-month">报表月份</label>
-        <input id="archive-month" v-model="filter" type="month" :disabled="busy">
-        <ElButton type="primary" native-type="submit" :disabled="busy">查询报表</ElButton>
-        <ElButton :disabled="busy || !filter" @click="loadMonthlyStatus(filter)">查询月度统计</ElButton>
-        <ElButton :disabled="busy || !filter" @click="loadFinancialOverview(filter)">查询财务汇总</ElButton>
-        <label for="archive-matrix-months">统计月数</label>
-        <select id="archive-matrix-months" v-model.number="matrixMonths" :disabled="busy">
-          <option v-for="count in [3, 6, 12, 24]" :key="count" :value="count">{{ count }} 个月</option>
-        </select>
-        <ElButton :disabled="busy || !filter" @click="loadMatrix(filter)">查询多月矩阵</ElButton>
-        <ElButton :disabled="busy || !filter" @click="loadSupervision(filter)">查询监管概览</ElButton>
-      </form>
+        <template v-if="currentReportsAvailable">
+          <label for="archive-view">数据口径</label>
+          <select id="archive-view" :value="view" :disabled="busy" @change="changeView">
+            <option value="archive">学校上报的原件</option>
+            <option value="current">含后来修改的最新数据</option>
+          </select>
+        </template>
+        <ElButton text :disabled="busy" @click="refresh()">刷新</ElButton>
+      </div>
+      <p v-if="tab !== 'list' && !filter" class="ui-archive-status">请先选择月份。</p>
       <p v-if="busy" class="ui-archive-status" role="status">正在读取报表…</p>
       <BureauMonthlyStatusPanel v-if="statistics?.kind === 'monthly'" :key="statistics.data.month" :data="statistics.data" :busy="busy"
         :view="view" @open="openReport" @close="closeStatistics" />
@@ -254,7 +282,7 @@ function exportUnreported() {
           </tbody>
         </table>
       </div>
-      <p v-else-if="!busy && !error" class="ui-archive-status">没有符合条件的报表。</p>
+      <p v-else-if="!busy && !error && tab === 'list'" class="ui-archive-status">{{ filter ? filter + ' 还没有学校上报报表。可以换个月份，或点“看全部月份”。' : '还没有任何上报的报表。' }}</p>
       <div v-if="!statistics && (nextCursor || index > 0)" class="ui-archive-pages">
         <ElButton :disabled="busy || index === 0" @click="load(currentMonth, pageStarts, index - 1)">上一页</ElButton>
         <span>第 {{ index + 1 }} 页</span>
@@ -283,3 +311,9 @@ function exportUnreported() {
     </section>
   </div>
 </template>
+
+<style scoped>
+.archive-tabs { display: flex; flex-wrap: wrap; gap: 4px; padding: 12px 16px 0; border-bottom: 1px solid var(--ui-border); }
+.archive-tabs button { border: 0; background: none; padding: 8px 12px; font: inherit; cursor: pointer; color: var(--ui-text-2, #374151); border-bottom: 2px solid transparent; margin-bottom: -1px; }
+.archive-tabs button.active { color: var(--ui-brand); border-bottom-color: var(--ui-brand); font-weight: 600; }
+</style>

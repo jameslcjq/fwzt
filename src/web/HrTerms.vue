@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
@@ -26,7 +27,7 @@ onMounted(() => { void run(load) })
     <h2 id="terms-title" class="page-subtitle">教务学期</h2>
     <p v-if="busy" role="status">正在处理…</p>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <form v-if="canWrite" class="ui-panel add-panel" @submit.prevent="create">
       <div class="ui-panel-head"><h3>新增学期</h3></div>
       <div class="ui-field"><label for="term-name">学期名称</label><ElInput id="term-name" v-model="form.termName" :disabled="busy" /></div>

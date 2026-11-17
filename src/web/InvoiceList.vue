@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import SidePanel from './SidePanel.vue'
+import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
 import { formatTime } from './format-time'
@@ -147,10 +150,10 @@ async function openDetail(id: string) {
   Object.assign(finance, { account_subject: String(values.account_subject ?? ''), summary: String(values.summary ?? ''), pay_amount: values.pay_amount === null || values.pay_amount === undefined ? '' : Number(values.pay_amount), notes: String(values.notes ?? '') })
 }
 function showDetail(item: Item) { void run(async () => { await loadSubjects(); await openDetail(String(item.registration.id)) }) }
-function saveFinance(finalize: boolean) {
+async function saveFinance(finalize: boolean) {
   const open = detail.value
   if (!open) return
-  if (finalize && !window.confirm('终审后不能再在网页上修改，确定终审吗？')) return
+  if (finalize && !await confirmAction({ title: '终审这张发票？', message: '终审后不能再在网页上修改，之后的更正要按报账更正规则办理。', confirm: '终审' })) return
   void run(async () => {
     const values = { account_subject: finance.account_subject, summary: finance.summary.trim(), pay_amount: finance.pay_amount === '' ? null : Number(finance.pay_amount), notes: finance.notes.trim() || null }
     const result = await call('invoices/' + encodeURIComponent(String(open.item.registration.id)) + '/workflow', { method: 'POST',
@@ -208,16 +211,17 @@ onMounted(() => { void run(load) })
   <section class="invoice-page" aria-labelledby="invoice-title">
     <h2 id="invoice-title" class="page-subtitle">发票登记</h2>
     <p v-if="busy" role="status">正在处理…</p>
-    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <p v-if="error && !editing" class="ui-error" role="alert">{{ error }}</p>
+    <ToastNotice v-model="notice" />
     <form class="filter-bar" @submit.prevent="run(load)">
       <div class="ui-field"><label for="invoice-keyword">关键字</label><ElInput id="invoice-keyword" v-model="keyword" clearable :disabled="busy" placeholder="发票号码、销售方、收款人" /></div>
       <ElButton native-type="submit" :disabled="busy">查询</ElButton>
       <ElButton type="primary" :disabled="busy" @click="startNew">新增登记</ElButton>
     </form>
 
-    <form v-if="editing" class="ui-panel invoice-form" @submit.prevent="saveRegistration">
-      <div class="ui-panel-head"><h3>{{ editing.mode === 'new' ? '新增发票登记' : '更正登记' }}</h3></div>
+    <SidePanel v-if="editing" :title="editing.mode === 'new' ? '新增发票登记' : '更正登记'" wide @close="editing = null">
+    <form id="invoice-form" class="invoice-form" @submit.prevent="saveRegistration">
+      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
       <div class="grid">
         <div class="ui-field"><label for="inv-type">付款方式</label>
           <select id="inv-type" v-model="form.payee_type" :disabled="busy"><option value="vendor">直接支付给收款单位</option><option value="advance">个人垫付</option></select></div>
@@ -238,8 +242,9 @@ onMounted(() => { void run(load) })
         <div class="ui-field"><label for="inv-total">价税合计（元）</label><ElInput id="inv-total" v-model="form.total_amount" type="number" min="0" step="0.01" :disabled="busy" /></div>
         <div class="ui-field wide"><label for="inv-notes">备注</label><ElInput id="inv-notes" v-model="form.notes" :disabled="busy" /></div>
       </div>
-      <div class="actions"><ElButton type="primary" native-type="submit" :disabled="busy">保存</ElButton><ElButton :disabled="busy" @click="editing = null">取消</ElButton></div>
     </form>
+    <template #footer><ElButton type="primary" native-type="submit" form="invoice-form" :disabled="busy">保存</ElButton><ElButton :disabled="busy" @click="editing = null">取消</ElButton></template>
+    </SidePanel>
 
     <datalist id="invoice-subjects"><option v-for="subject in subjects" :key="subject.name" :value="subject.name" /></datalist>
     <GenericTable :columns="columns" :rows="rows" empty="没有找到发票登记。">

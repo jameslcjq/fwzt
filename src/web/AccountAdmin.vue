@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { formatTime } from './format-time'
 
@@ -121,7 +122,7 @@ onMounted(() => { void run(load) })
     <header class="ui-panel-head ui-archive-head"><h1 id="account-admin-title">学校与账号</h1><ElButton @click="emit('close')">返回首页</ElButton></header>
     <div class="account-body">
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+      <ToastNotice v-model="notice" />
       <div v-if="issued" class="issued" role="status">
         <p>登录名 <strong>{{ issued.loginName }}</strong> 的初始密码：<code>{{ issued.initialPassword }}</code></p>
         <p>请当面或通过学校已激活的桌面软件告知学校，关闭后无法再次查看。</p>

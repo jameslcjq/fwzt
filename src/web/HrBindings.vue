@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
+import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api'
 
@@ -54,7 +55,7 @@ onMounted(load)
     <h2 id="bindings-title" class="page-subtitle">账号与人员</h2>
     <p class="hint">把本校的登录账号对应到人员后，这个人可以在“我的工资”里只查看自己的工资。对应和解除都会留下记录。</p>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
     <div class="ui-table-wrap"><table>
       <thead><tr><th scope="col">登录名</th><th scope="col">姓名</th><th scope="col">对应人员</th><th scope="col">操作</th></tr></thead>
       <tbody>

@@ -1,6 +1,9 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import DateField from './DateField.vue'
+import ToastNotice from './ToastNotice.vue'
+import { askReason } from './dialog'
 import AttachmentPanel from './AttachmentPanel.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import SidePanel from './SidePanel.vue'
@@ -153,11 +156,12 @@ function save() {
   })
 }
 
-function verifyRecord(record: Rec) {
+async function verifyRecord(record: Rec) {
+  const next = String(record.values.核实状态 ?? '') === '已核实' ? '待核实' : '已核实'
+  const basis = await askReason({ title: '把这条' + kindLabels[record.kind] + '标为“' + next + '”？', confirm: '标为' + next, label: '核对依据',
+    placeholder: next === '已核实' ? '例如：已与毕业证原件核对' : '例如：证书信息有疑问，待本人提供' })
+  if (basis === null) return
   void run(async () => {
-    const basis = window.prompt('核对依据（必填）：')
-    if (basis === null) return
-    const next = String(record.values.核实状态 ?? '') === '已核实' ? '待核实' : '已核实'
     await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/verify', { method: 'POST', body: { status: next, basis } })
     notice.value = '核对状态已更新。'
     await loadRecords()
@@ -198,7 +202,7 @@ onMounted(() => {
 <template>
   <section class="records-page" aria-label="人事档案">
     <p v-if="error && !editing" class="ui-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
+    <ToastNotice v-model="notice" />
 
     <!-- People list -->
     <template v-if="!personUid">
@@ -265,12 +269,12 @@ onMounted(() => {
               <option value="">请选择</option>
               <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
             </select>
-            <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)"
-              :placeholder="dateFields.includes(field) ? '如 2024-09-01，也可只写年月' : ''" />
+            <DateField v-else-if="dateFields.includes(field)" :id="'f-' + field" v-model="form.values[field]" :disabled="busy" placeholder="如 2024-09-01，也可只写年月" />
+            <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)" />
           </div>
           <template v-if="isPeriod">
-            <div class="ui-field"><label for="f-from">{{ periodKinds[editing.kind]?.[0] }}</label><ElInput id="f-from" v-model="form.validFrom" :disabled="busy" placeholder="如 2024-09-01" /></div>
-            <div class="ui-field"><label for="f-to">{{ periodKinds[editing.kind]?.[1] }}（至今可不填）</label><ElInput id="f-to" v-model="form.validTo" :disabled="busy" placeholder="如 2026-08-31" /></div>
+            <div class="ui-field"><label for="f-from">{{ periodKinds[editing.kind]?.[0] }}</label><DateField id="f-from" v-model="form.validFrom" :disabled="busy" /></div>
+            <div class="ui-field"><label for="f-to">{{ periodKinds[editing.kind]?.[1] }}（至今可不填）</label><DateField id="f-to" v-model="form.validTo" :disabled="busy" placeholder="如 2026-08-31" /></div>
           </template>
         </div>
         <div v-if="editing.baseRevision > 0 || !definitions[editing.kind].fields.includes('依据')" class="ui-field reason">
