@@ -153,8 +153,10 @@ function changeRole(event: Event) {
           <div class="ui-panel-head"><h2 id="pages-heading">业务办理 · {{ schoolContext?.name }}</h2></div>
           <ul class="school-page-list">
             <li v-for="page in availablePages" :key="page.key">
-              <ElButton type="primary" :disabled="busy" @click="schoolPageKey = page.key">{{ page.label }}</ElButton>
-              <span>{{ page.description }}</span>
+              <button type="button" class="service-card" :disabled="busy" @click="schoolPageKey = page.key">
+                <span class="service-card-title">{{ page.label }}</span>
+                <span class="service-card-description">{{ page.description }}</span>
+              </button>
             </li>
           </ul>
         </section>
@@ -179,6 +181,11 @@ function changeRole(event: Event) {
 <style scoped>
 .workspace-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .workspace-actions .el-button { margin-left: 0; }
-.school-page-list { list-style: none; margin: 0; padding: 1rem; display: grid; gap: 0.75rem; }
-.school-page-list li { display: grid; gap: 0.25rem; }
+.school-page-list { list-style: none; margin: 0; padding: 1rem; display: grid; grid-template-columns: repeat(auto-fit, minmax(15rem, 1fr)); gap: 0.75rem; }
+.school-page-list li { display: grid; }
+.service-card { width: 100%; min-height: 5.25rem; padding: 0.875rem 1rem; border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius); background: var(--ui-surface); color: var(--ui-text); text-align: left; cursor: pointer; display: grid; gap: 0.35rem; align-content: start; transition: border-color .16s ease, background .16s ease; }
+.service-card:hover { border-color: var(--ui-brand); background: var(--ui-brand-soft); }
+.service-card:disabled { cursor: not-allowed; opacity: .55; }
+.service-card-title { font-weight: 600; }
+.service-card-description { color: var(--ui-text-3); line-height: 1.45; }
 </style>
