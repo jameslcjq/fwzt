@@ -26,7 +26,7 @@ onMounted(() => heading.value?.focus())
   <section class="ui-panel" aria-labelledby="school-page-title">
     <header class="ui-panel-head ui-archive-head">
       <h1 id="school-page-title" ref="heading" tabindex="-1">{{ schoolName }} · {{ page?.label }}</h1>
-      <ElButton @click="emit('close')">返回工作台</ElButton>
+      <ElButton @click="emit('close')">返回首页</ElButton>
     </header>
     <div class="school-page-body">
       <p v-if="readOnly" class="ui-error" role="status">本模块的授权已到期，现在只能查看和导出；续期后可继续新增和修改，数据都保留着。</p>

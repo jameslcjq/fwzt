@@ -106,7 +106,7 @@ function save() {
   <section class="ui-panel" aria-labelledby="collect-title">
     <header class="ui-panel-head ui-archive-head">
       <h1 id="collect-title" ref="heading" tabindex="-1">监管代填</h1>
-      <ElButton @click="emit('close')">返回工作台</ElButton>
+      <ElButton @click="emit('close')">返回首页</ElButton>
     </header>
     <div class="collect-body">
       <form v-if="schools.length" class="ui-auth-form" @submit.prevent="loadReport">

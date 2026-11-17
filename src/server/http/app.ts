@@ -141,7 +141,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.webDirectory !== undefined) {
     const webDirectory = resolve(options.webDirectory)
     app.use('/assets', express.static(join(webDirectory, 'assets'), { immutable: true, maxAge: '1y', index: false }))
-    const pages = ['/', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : []), ...(options.fund !== undefined ? ['/fund/fill'] : [])]
+    // '/w/*' are the portal's own page addresses (see src/web/router.ts); they all load the same single-page app.
+    const pages = ['/', '/w/*', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : []), ...(options.fund !== undefined ? ['/fund/fill'] : [])]
     app.get(pages, (_request, response) => {
       response.set('Cache-Control', 'no-store').sendFile(join(webDirectory, 'index.html'))
     })

@@ -3,8 +3,12 @@
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
 export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment' | 'terms' | 'verification' | 'import' | 'evidence' | 'bindings' | 'mypay'
 
+export type SchoolPageGroup = '人事' | '工资' | '差旅' | '发票'
+
 export interface SchoolPage {
   key: SchoolPageKey
+  // The navigation section the page sits under.
+  group: SchoolPageGroup
   label: string
   description: string
   module: string
@@ -12,29 +16,36 @@ export interface SchoolPage {
 }
 
 export const schoolPages: readonly SchoolPage[] = [
-  { key: 'records', label: '人事档案', description: '按人员查看和维护基本资料、学历、资格、编制、职称、聘任等档案，保留每次修改的历史。', module: 'hr',
+  { key: 'records', group: '人事', label: '人事档案', description: '按人员查看和维护基本资料、学历、资格、编制、职称、聘任等档案，保留每次修改的历史。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
-  { key: 'assessment', label: '年度考核', description: '按年度登记本校人员的考核等次，保留每次修改的历史。', module: 'hr',
+  { key: 'assessment', group: '人事', label: '年度考核', description: '按年度登记本校人员的考核等次，保留每次修改的历史。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
-  { key: 'terms', label: '教务学期', description: '维护本校教务学期，供任教安排选择已启用学期。', module: 'hr',
+  { key: 'terms', group: '人事', label: '教务学期', description: '维护本校教务学期，供任教安排选择已启用学期。', module: 'hr',
     roles: ['school_academic', 'school_admin', 'school_hr'] },
-  { key: 'verification', label: '教师核对', description: '查看档案核对进度，并逐条标记核对状态。', module: 'hr',
+  { key: 'verification', group: '人事', label: '教师核对', description: '查看档案核对进度，并逐条标记核对状态。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic'] },
-  { key: 'import', label: '登记导入', description: '先预览学校登记表数据，再决定是否导入。', module: 'hr',
+  { key: 'import', group: '人事', label: '登记导入', description: '先预览学校登记表数据，再决定是否导入。', module: 'hr',
     roles: ['school_hr', 'school_admin'] },
-  { key: 'evidence', label: '岗位依据', description: '登记岗位依据编号，并维护审批状态。', module: 'hr',
+  { key: 'evidence', group: '人事', label: '岗位依据', description: '登记岗位依据编号，并维护审批状态。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
-  { key: 'travel', label: '差旅登记', description: '登记和查看本校差旅，设置扫码登记二维码；打印在工资报账软件里完成。', module: 'travel',
+  { key: 'travel', group: '差旅', label: '差旅登记', description: '登记和查看本校差旅，设置扫码登记二维码；打印在工资报账软件里完成。', module: 'travel',
     roles: ['school_admin', 'school_hr', 'school_finance'] },
-  { key: 'invoice', label: '发票登记', description: '登记本校发票，财务处理与终审，上传附件；小程序和工资报账软件里办理的也在这里。', module: 'invoice',
+  { key: 'invoice', group: '发票', label: '发票登记', description: '登记本校发票，财务处理与终审，上传附件；小程序和工资报账软件里办理的也在这里。', module: 'invoice',
     roles: ['school_finance', 'school_admin', 'school_hr'] },
-  { key: 'mypay', label: '我的工资', description: '查看学校发布的、属于你本人的工资记录。', module: 'hr',
+  { key: 'mypay', group: '工资', label: '我的工资', description: '查看学校发布的、属于你本人的工资记录。', module: 'hr',
     roles: ['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'approver'] },
-  { key: 'bindings', label: '账号与人员', description: '把登录账号对应到本校人员，对应后本人可在“我的工资”里查看自己的工资。', module: 'hr',
+  { key: 'bindings', group: '人事', label: '账号与人员', description: '把登录账号对应到本校人员，对应后本人可在“我的工资”里查看自己的工资。', module: 'hr',
     roles: ['school_hr', 'school_admin'] },
-  { key: 'payroll', label: '工资发布与人员快照', description: '上传工资软件导出的发布文件并发布；生成工资办理月份的人员快照。', module: 'hr',
+  { key: 'payroll', group: '工资', label: '工资发布与人员快照', description: '上传工资软件导出的发布文件并发布；生成工资办理月份的人员快照。', module: 'hr',
     roles: ['school_finance', 'school_admin'] },
 ]
+
+export const pageGroups: readonly SchoolPageGroup[] = ['人事', '工资', '差旅', '发票']
+
+// The post an account acts in on a page: the first of the page's roles (listed most relevant first) that the account holds.
+export function actingRoleFor(page: SchoolPage, held: readonly string[]): string | undefined {
+  return page.roles.find(role => held.includes(role))
+}
 
 export function visibleSchoolPages(roles: readonly string[], modules: readonly string[] | undefined): SchoolPage[] {
   return schoolPages.filter(page => page.roles.some(role => roles.includes(role)) && (modules === undefined || modules.includes(page.module)))

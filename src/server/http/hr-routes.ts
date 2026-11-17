@@ -70,9 +70,12 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       SELECT p.person_uid, p.name, b.values_json FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
       LEFT JOIN hr_records b ON b.person_uid = p.person_uid AND b.kind = 'basic' ORDER BY p.name, p.person_uid`).all(school.schoolUid)
+    // The people list shows each person's current status (the newest employment record's 人员状态) so a school can tell
+    // serving staff from the retired at a glance.
+    const status = db.prepare<[string], string | null>("SELECT json_extract(values_json, '$.人员状态') FROM hr_records WHERE person_uid = ? AND kind = 'employment' AND status <> 'voided' ORDER BY coalesce(valid_from, '') DESC, revision DESC LIMIT 1").pluck()
     response.json(rows.map(row => {
       const identity = row.values_json ? (JSON.parse(row.values_json) as Record<string, unknown>)['身份证号码'] : undefined
-      return { personUid: row.person_uid, name: row.name, identity: canSeeIdentity ? (identity ?? null) : maskIdentity(identity) }
+      return { personUid: row.person_uid, name: row.name, identity: canSeeIdentity ? (identity ?? null) : maskIdentity(identity), status: status.get(row.person_uid) ?? null }
     }))
   })
 

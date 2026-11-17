@@ -1,16 +1,23 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 import AttachmentPanel from './AttachmentPanel.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
+import SidePanel from './SidePanel.vue'
 import { isRecord } from './api'
+import { navigate, route } from './router'
 import { dateFields, definitions, fieldOptions, kindLabels, recordKinds, type RecordKind } from '../shared/profile-fields'
 import { describeSchoolError, schoolRequest } from './school-api'
 
+// 人事档案 (UX round 1, 2026-11-18): a searchable people list; clicking a person opens their file at its own address
+// (/w/school/<school>/records/<person>), grouped by record kind with a table of contents. Adding or editing a record opens
+// a side panel that asks only for the business fields: the record's validity period is asked only for kinds that are
+// periods (编制与在岗, 岗位聘任, 资格注册, 任教安排, 工作履历), its date precision follows from how the date is typed,
+// status defaults to 已确认 (draft and void sit under 更多设置), and a reason is required only when changing a record.
 const props = defineProps<{ schoolUid: string; roles: string[] }>()
 const emit = defineEmits<{ expired: [] }>()
 
-interface Person { personUid: string; name: string; identity: string | null }
+interface Person { personUid: string; name: string; identity: string | null; status: string | null }
 interface Rec {
   recordUid: string; personUid: string; kind: RecordKind; revision: number; status: string; datePrecision: string
   validFrom: string | null; validTo: string | null; values: Record<string, unknown>; basis: string
@@ -18,84 +25,92 @@ interface Rec {
 interface Version { revision: number; before: Record<string, unknown> | null; after: Record<string, unknown>; actorName: string; recordedAt: string }
 
 const statusNames: Record<string, string> = { draft: '草稿', confirmed: '已确认', voided: '已作废' }
-const precisionNames: Record<string, string> = { day: '精确到日', month: '精确到月', year: '精确到年', unknown: '日期未知' }
-// Teaching arrangements need the academic terms module, which is not enabled yet; the server refuses them too.
-const writableKinds = recordKinds
+const periodKinds: Partial<Record<RecordKind, [string, string]>> = {
+  employment: ['在岗开始日期', '在岗结束日期'], appointment: ['聘任开始日期', '聘任结束日期'], registration: ['注册生效日期', '注册截止日期'],
+  teaching: ['任教开始日期', '任教结束日期'], experience: ['开始日期', '结束日期'],
+}
 const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin') || props.roles.includes('school_academic'))
-const academicTerms = ref<{ termUid: string; termName: string; schoolYear: string; startDate: string | null; endDate: string | null; active: boolean }[]>([])
+const canAttach = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
+const academicTerms = ref<{ termUid: string; termName: string; schoolYear: string }[]>([])
 
 const people = ref<Person[]>([])
-const personUid = ref('')
 const records = ref<Rec[]>([])
-const versions = ref<Version[] | null>(null)
-// The record whose attachments are open; HR and administrators may add or remove them (the server enforces the same).
-const attachmentsOf = ref<Rec | null>(null)
-const canAttach = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
-const versionTitle = ref('')
-const editing = ref<{ recordUid?: string; baseRevision: number; kind: RecordKind } | null>(null)
 const busy = ref(false)
 const error = ref('')
-const formPanel = ref<HTMLElement>()
 const notice = ref('')
-const form = reactive({ values: {} as Record<string, string>, status: 'confirmed', datePrecision: 'day', validFrom: '', validTo: '', basis: '' })
 
+// ---- Which person: from the address ----
+const personUid = computed(() => { const r = route.value; return r.name === 'school' && r.page === 'records' ? r.sub : null })
 const person = computed(() => people.value.find(item => item.personUid === personUid.value))
-const columns: Column[] = [
-  { key: 'kind', label: '类别', format: value => kindLabels[value as RecordKind] ?? String(value) },
+const openPerson = (uid: string | null) => navigate({ name: 'school', schoolUid: props.schoolUid, page: 'records', sub: uid })
+
+// ---- People list ----
+const search = ref('')
+const statusFilter = ref('')
+const statuses = computed(() => [...new Set(people.value.map(item => item.status).filter((value): value is string => Boolean(value)))])
+const shownPeople = computed(() => people.value.filter(item => (!search.value.trim() || item.name.includes(search.value.trim()))
+  && (!statusFilter.value || (statusFilter.value === '未登记' ? !item.status : item.status === statusFilter.value))))
+const peopleColumns: Column[] = [{ key: 'name', label: '姓名' }, { key: 'identity', label: '证件号码' }, { key: 'status', label: '人员状态', format: value => value ? String(value) : '未登记' }]
+
+// ---- One person's file ----
+const sections = computed(() => recordKinds.map(kind => ({ kind, records: records.value.filter(record => record.kind === kind) })))
+const recordColumns: Column[] = [
   { key: 'summary', label: '内容' },
+  { key: 'period', label: '期间' },
   { key: 'status', label: '状态', format: value => statusNames[String(value)] ?? String(value) },
-  { key: 'period', label: '有效期间' },
-  { key: 'revision', label: '版本' },
   { key: 'verifyState', label: '核实' },
 ]
-const rows = computed(() => records.value.map(record => ({
+const rowsOf = (list: Rec[]) => list.map(record => ({
   ...record,
-  summary: Object.entries(record.values).filter(([key]) => key !== '身份证号码').slice(0, 4).map(([key, value]) => key + '：' + value).join('；'),
+  summary: Object.entries(record.values).filter(([key, value]) => key !== '身份证号码' && key !== '核实状态' && value !== '' && value !== null).slice(0, 4).map(([key, value]) => key + '：' + value).join('；') || '—',
   verifyState: String(record.values.核实状态 ?? '—'),
-  period: record.validFrom ? record.validFrom + ' 至 ' + (record.validTo ?? '至今') : '—',
-})))
+  period: record.validFrom ? record.validFrom + ' 至 ' + (record.validTo ?? '今') : '—',
+}))
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
   error.value = ''
   notice.value = ''
-  try {
-    await action()
-  } catch (failure) {
+  try { await action() } catch (failure) {
     if (failure && typeof failure === 'object' && 'status' in failure && failure.status === 401) emit('expired')
     else error.value = describeSchoolError(failure)
-  } finally {
-    busy.value = false
-  }
+  } finally { busy.value = false }
 }
-
 async function loadRecords() {
   if (!personUid.value) { records.value = []; return }
   const data = await schoolRequest(props.schoolUid, 'people/' + encodeURIComponent(personUid.value) + '/records')
   if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected records response')
   records.value = data as unknown as Rec[]
 }
+watch(personUid, () => { editing.value = null; history.value = null; attachmentsOf.value = null; void run(loadRecords) })
 
-function selectPerson(event: Event) {
-  if (!(event.currentTarget instanceof HTMLSelectElement)) return
-  personUid.value = event.currentTarget.value
-  editing.value = null
-  versions.value = null
-  void run(loadRecords)
+// ---- Add / edit in a side panel ----
+const editing = ref<{ recordUid: string; baseRevision: number; kind: RecordKind; record: Rec | null } | null>(null)
+const form = reactive({ values: {} as Record<string, string>, status: 'confirmed', validFrom: '', validTo: '', basis: '' })
+const isPeriod = computed(() => Boolean(editing.value && periodKinds[editing.value.kind]))
+
+// Accepts 2024-09-01, 2024/9/1, 2024.9.1, 2024年9月1日, 2024-09 or 2024 and returns the stored form plus its precision.
+function readDate(text: string): { value: string | null; precision: 'day' | 'month' | 'year' | 'unknown' } | null {
+  const raw = text.trim()
+  if (!raw) return { value: null, precision: 'unknown' }
+  const match = /^(\d{4})(?:\s*[-/.年]\s*(\d{1,2})(?:\s*[-/.月]\s*(\d{1,2})\s*日?)?\s*月?)?$/.exec(raw)
+  if (!match) return null
+  const [, year, month, day] = match
+  if (day) return { value: `${year}-${month.padStart(2, '0')}-${day.padStart(2, '0')}`, precision: 'day' }
+  if (month) return { value: `${year}-${month.padStart(2, '0')}`, precision: 'month' }
+  return { value: year, precision: 'year' }
 }
 
 function startEdit(kind: RecordKind, record?: Rec) {
-  // A new record gets its id here, so a retried submit is recognised by the server instead of creating a second record.
-  editing.value = { recordUid: record?.recordUid ?? crypto.randomUUID(), baseRevision: record?.revision ?? 0, kind }
-  versions.value = null
-  error.value = ''
+  // A new record gets its id here, so a retried save is recognised by the server instead of creating a second record.
+  editing.value = { recordUid: record?.recordUid ?? crypto.randomUUID(), baseRevision: record?.revision ?? 0, kind, record: record ?? null }
   const values: Record<string, string> = {}
   for (const field of definitions[kind].fields) values[field] = record?.values[field] == null ? '' : String(record.values[field])
+  if (!record && definitions[kind].fields.includes('核实状态')) values.核实状态 = '待核实'
   if (kind === 'basic' && !record && person.value) { values.姓名 = person.value.name; values.身份证号码 = person.value.identity ?? '' }
-  Object.assign(form, { values, status: record?.status ?? 'confirmed', datePrecision: record?.datePrecision ?? 'day', validFrom: record?.validFrom ?? '', validTo: record?.validTo ?? '', basis: record?.basis ?? '' })
-  // The form opens below the list; bring it into view so the person does not have to hunt for it.
-  void nextTick(() => formPanel.value?.scrollIntoView({ block: 'start', behavior: 'smooth' }))
+  Object.assign(form, { values, status: record?.status ?? 'confirmed', validFrom: record?.validFrom ?? '', validTo: record?.validTo ?? '', basis: '' })
+  error.value = ''
 }
 
 function save() {
@@ -103,12 +118,35 @@ function save() {
   if (!target) return
   void run(async () => {
     const values: Record<string, string | number> = {}
-    for (const [key, value] of Object.entries(form.values)) if (value.trim() !== '') values[key] = key === '周课时' ? Number(value) : value.trim()
-    const saved = await schoolRequest(props.schoolUid, 'records', { method: 'POST', requestId: crypto.randomUUID(), body: {
+    for (const [key, value] of Object.entries(form.values)) {
+      if (value.trim() === '') continue
+      if (dateFields.includes(key)) {
+        // 2012/7/1, 2012.7.1 or 2012年7月1日 are stored as 2012-07-01 (or 2012-07 / 2012 when only that much is known).
+        const date = readDate(value)
+        if (!date?.value) { error.value = key + '请写成 2024-09-01、2024-09 或 2024 的形式'; return }
+        values[key] = date.value
+      } else values[key] = key === '周课时' ? Number(value) : value.trim()
+    }
+    // A kind that is not a period keeps whatever period it already had (imported records may carry one) or none.
+    let validFrom = target.record?.validFrom ?? null
+    let validTo = target.record?.validTo ?? null
+    let precision = target.record?.datePrecision ?? 'unknown'
+    if (isPeriod.value) {
+      const from = readDate(form.validFrom)
+      const to = readDate(form.validTo)
+      if (!from || !to) { error.value = '日期请写成 2024-09-01、2024-09 或 2024 的形式'; return }
+      if (to.value && from.precision !== to.precision) { error.value = '开始和结束日期请写到同样的精度（都到日，或都到月）'; return }
+      validFrom = from.value
+      validTo = to.value
+      precision = from.precision
+    }
+    const reason = form.basis.trim()
+    if (target.baseRevision > 0 && !reason) { error.value = '修改已有记录要写明修改原因'; return }
+    await schoolRequest(props.schoolUid, 'records', { method: 'POST', requestId: crypto.randomUUID(), body: {
       kind: target.kind, personUid: personUid.value, recordUid: target.recordUid, baseRevision: target.baseRevision, values, status: form.status,
-      datePrecision: form.datePrecision, validFrom: form.validFrom.trim() || null, validTo: form.validTo.trim() || null, basis: form.basis,
+      // A new record of a kind that has its own 依据 field uses that as the record's basis, so it is asked only once.
+      datePrecision: precision, validFrom, validTo, basis: reason || String(values.依据 ?? '') || '新增' + kindLabels[target.kind],
     } })
-    if (!isRecord(saved)) throw new Error('Unexpected save response')
     notice.value = kindLabels[target.kind] + (target.baseRevision > 0 ? '已更新。' : '已新增。')
     editing.value = null
     await loadRecords()
@@ -119,129 +157,183 @@ function verifyRecord(record: Rec) {
   void run(async () => {
     const basis = window.prompt('核对依据（必填）：')
     if (basis === null) return
-    const target = String(record.values.核实状态 ?? '')
-    const next = target === '已核实' ? '待核实' : '已核实'
+    const next = String(record.values.核实状态 ?? '') === '已核实' ? '待核实' : '已核实'
     await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/verify', { method: 'POST', body: { status: next, basis } })
     notice.value = '核对状态已更新。'
     await loadRecords()
   })
 }
 
+// ---- History and attachments, also in the side panel ----
+const history = ref<{ title: string; versions: Version[] } | null>(null)
+const attachmentsOf = ref<Rec | null>(null)
 function showHistory(record: Rec) {
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/versions')
     if (!Array.isArray(data)) throw new Error('Unexpected versions response')
-    versions.value = data as unknown as Version[]
-    versionTitle.value = kindLabels[record.kind]
-    editing.value = null
+    history.value = { title: kindLabels[record.kind] + ' · 修改历史', versions: data as unknown as Version[] }
   })
 }
-
 function changes(version: Version) {
   const before = (version.before?.values ?? {}) as Record<string, unknown>
   const after = (version.after.values ?? {}) as Record<string, unknown>
   const fields = [...new Set([...Object.keys(before), ...Object.keys(after)])].filter(key => String(before[key] ?? '') !== String(after[key] ?? ''))
-  const meta = ['status', 'validFrom', 'validTo', 'datePrecision', 'basis'].filter(key => String(version.before?.[key] ?? '') !== String(version.after[key] ?? ''))
-  return version.before === null ? '新增' : [...fields, ...meta.map(key => ({ status: '状态', validFrom: '开始日期', validTo: '结束日期', datePrecision: '日期精度', basis: '依据' })[key as 'status'])].join('、') || '无字段变化'
+  const meta = ['status', 'validFrom', 'validTo'].filter(key => String(version.before?.[key] ?? '') !== String(version.after[key] ?? ''))
+  return version.before === null ? '新增' : [...fields, ...meta.map(key => ({ status: '状态', validFrom: '开始日期', validTo: '结束日期' })[key as 'status'])].join('、') || '无字段变化'
 }
-
-async function loadTerms() {
-  const data = await schoolRequest(props.schoolUid, 'academic-terms')
-  if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected academic terms response')
-  academicTerms.value = data as unknown as typeof academicTerms.value
-}
+const scrollTo = (kind: RecordKind) => document.getElementById('kind-' + kind)?.scrollIntoView({ behavior: 'smooth', block: 'start' })
 
 onMounted(() => {
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'people')
     if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected people response')
     people.value = data as unknown as Person[]
-    await loadTerms()
+    const terms = await schoolRequest(props.schoolUid, 'academic-terms').catch(() => [])
+    if (Array.isArray(terms)) academicTerms.value = terms.filter(isRecord) as unknown as typeof academicTerms.value
+    await loadRecords()
   })
 })
 </script>
 
 <template>
-  <section class="records-page" aria-labelledby="records-title">
-    <h2 id="records-title" class="page-subtitle">人事档案</h2>
-    <p v-if="busy" role="status">正在处理…</p>
+  <section class="records-page" aria-label="人事档案">
     <p v-if="error && !editing" class="ui-error" role="alert">{{ error }}</p>
     <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>
 
-    <div class="ui-field person-pick">
-      <label for="records-person">选择人员</label>
-      <select id="records-person" :value="personUid" :disabled="busy" @change="selectPerson">
-        <option value="">请选择</option>
-        <option v-for="item in people" :key="item.personUid" :value="item.personUid">{{ item.name }}</option>
-      </select>
-    </div>
-
-    <template v-if="personUid">
-      <div v-if="canWrite" class="add-bar" role="group" aria-label="新增档案">
-        <ElButton v-for="kind in writableKinds" :key="kind" size="small" :disabled="busy" @click="startEdit(kind)">新增{{ kindLabels[kind] }}</ElButton>
+    <!-- People list -->
+    <template v-if="!personUid">
+      <div class="filter-bar">
+        <div class="ui-field"><label for="people-search">按姓名查找</label><ElInput id="people-search" v-model="search" clearable placeholder="输入姓名" /></div>
+        <div class="ui-field"><label for="people-status">人员状态</label>
+          <select id="people-status" v-model="statusFilter"><option value="">全部</option><option v-for="item in statuses" :key="item" :value="item">{{ item }}</option><option value="未登记">未登记</option></select></div>
+        <p class="hint">共 {{ shownPeople.length }} 人<template v-if="shownPeople.length !== people.length">（全校 {{ people.length }} 人）</template></p>
       </div>
-      <GenericTable :columns="columns" :rows="rows" empty="这个人还没有档案记录。">
+      <p v-if="busy && !people.length" role="status">正在读取人员…</p>
+      <GenericTable :columns="peopleColumns" :rows="shownPeople as unknown as Record<string, unknown>[]" :empty="people.length ? '没有符合条件的人员。' : '本校还没有人员。可以用“登记导入”导入学校登记表。'">
         <template #actions="{ index }">
-          <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'编辑' + kindLabels[records[index].kind]" @click="startEdit(records[index].kind, records[index])">编辑</ElButton>
-          <ElButton size="small" :disabled="busy" :aria-label="kindLabels[records[index].kind] + '修改历史'" @click="showHistory(records[index])">历史</ElButton>
-          <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'核实' + kindLabels[records[index].kind]" @click="verifyRecord(records[index])">核实</ElButton>
-          <ElButton size="small" :disabled="busy" :aria-label="kindLabels[records[index].kind] + '附件'" @click="attachmentsOf = records[index]">附件</ElButton>
+          <ElButton size="small" type="primary" plain @click="openPerson(shownPeople[index].personUid)">查看档案</ElButton>
         </template>
       </GenericTable>
     </template>
 
-    <AttachmentPanel v-if="attachmentsOf" :key="attachmentsOf.recordUid" :school-uid="schoolUid" :base-path="'records/' + encodeURIComponent(attachmentsOf.recordUid) + '/attachments'"
-      :title="kindLabels[attachmentsOf.kind] + '的附件'" :can-write="canAttach" @close="attachmentsOf = null" @expired="emit('expired')" />
-    <form v-if="editing" ref="formPanel" class="ui-panel edit-form" @submit.prevent="save">
-      <div class="ui-panel-head"><h3>{{ editing.baseRevision > 0 ? '编辑' : '新增' }}{{ kindLabels[editing.kind] }}</h3></div>
-      <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <div v-for="field in definitions[editing.kind].fields" :key="field" class="ui-field">
-        <label :for="'f-' + field">{{ field }}<small v-if="definitions[editing.kind].required.includes(field)">（必填）</small></label>
-        <select v-if="field === '学期编号'" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
-          <option value="">—</option>
-          <option v-for="term in academicTerms" :key="term.termUid" :value="term.termUid">{{ term.schoolYear }} · {{ term.termName }}</option>
-        </select>
-        <select v-else-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
-          <option value="">—</option>
-          <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
-        </select>
-        <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)"
-          :placeholder="dateFields.includes(field) ? '例如 2024-09-01，可只填年月或年' : ''" />
+    <!-- One person's file -->
+    <template v-else>
+      <div class="person-head">
+        <ElButton size="small" @click="openPerson(null)">← 人员列表</ElButton>
+        <h2>{{ person?.name ?? '人员' }}</h2>
+        <span v-if="person?.status" class="status-tag">{{ person.status }}</span>
+        <span v-if="person?.identity" class="hint">{{ person.identity }}</span>
       </div>
-      <div class="ui-field"><label for="f-status">记录状态</label>
-        <select id="f-status" v-model="form.status" :disabled="busy"><option v-for="(name, key) in statusNames" :key="key" :value="key">{{ name }}</option></select></div>
-      <div class="ui-field"><label for="f-precision">日期精度</label>
-        <select id="f-precision" v-model="form.datePrecision" :disabled="busy"><option v-for="(name, key) in precisionNames" :key="key" :value="key">{{ name }}</option></select></div>
-      <div class="ui-field"><label for="f-from">开始日期</label><ElInput id="f-from" v-model="form.validFrom" :disabled="busy" placeholder="按所选精度填写" /></div>
-      <div class="ui-field"><label for="f-to">结束日期（不含当日，可空）</label><ElInput id="f-to" v-model="form.validTo" :disabled="busy" /></div>
-      <div class="ui-field"><label for="f-basis">依据 / 修改原因<small>（必填）</small></label><ElInput id="f-basis" v-model="form.basis" type="textarea" :rows="2" :disabled="busy" /></div>
-      <div class="form-actions">
-        <ElButton type="primary" native-type="submit" :disabled="busy || !form.basis.trim()">保存</ElButton>
-        <ElButton :disabled="busy" @click="editing = null">取消</ElButton>
+      <div class="person-body">
+        <nav class="kind-toc" aria-label="档案目录">
+          <button v-for="section in sections" :key="section.kind" type="button" @click="scrollTo(section.kind)">
+            {{ kindLabels[section.kind] }}<span class="count">{{ section.records.length }}</span>
+          </button>
+        </nav>
+        <div class="kind-sections">
+          <section v-for="section in sections" :id="'kind-' + section.kind" :key="section.kind" class="ui-panel kind-section" :aria-labelledby="'kind-title-' + section.kind">
+            <div class="ui-panel-head">
+              <h3 :id="'kind-title-' + section.kind">{{ kindLabels[section.kind] }}</h3>
+              <ElButton v-if="canWrite && !(section.kind === 'basic' && section.records.length)" size="small" :disabled="busy" @click="startEdit(section.kind)">新增</ElButton>
+            </div>
+            <GenericTable v-if="section.records.length" :columns="recordColumns" :rows="rowsOf(section.records)" empty="">
+              <template #actions="{ index }">
+                <ElButton v-if="canWrite" size="small" text type="primary" :disabled="busy" @click="startEdit(section.kind, section.records[index])">编辑</ElButton>
+                <ElButton size="small" text :disabled="busy" @click="showHistory(section.records[index])">历史</ElButton>
+                <ElButton v-if="canWrite && definitions[section.kind].fields.includes('核实状态')" size="small" text :disabled="busy" @click="verifyRecord(section.records[index])">核实</ElButton>
+                <ElButton size="small" text :disabled="busy" @click="attachmentsOf = section.records[index]">附件</ElButton>
+              </template>
+            </GenericTable>
+            <p v-else class="hint empty">还没有{{ kindLabels[section.kind] }}。<template v-if="canWrite">点右上角“新增”添加。</template></p>
+          </section>
+        </div>
       </div>
-    </form>
+    </template>
 
-    <section v-if="versions" class="ui-panel edit-form" aria-labelledby="history-title">
-      <div class="ui-panel-head"><h3 id="history-title">{{ versionTitle }} · 修改历史</h3></div>
+    <!-- Add / edit -->
+    <SidePanel v-if="editing" :title="(editing.baseRevision > 0 ? '编辑' : '新增') + kindLabels[editing.kind] + (person ? ' · ' + person.name : '')" wide @close="editing = null">
+      <form id="record-form" class="record-form" @submit.prevent="save">
+        <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+        <div class="form-grid">
+          <div v-for="field in definitions[editing.kind].fields" :key="field" class="ui-field">
+            <label :for="'f-' + field">{{ field }}<small v-if="definitions[editing.kind].required.includes(field)" class="required">必填</small></label>
+            <select v-if="field === '学期编号'" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+              <option value="">请选择</option>
+              <option v-for="term in academicTerms" :key="term.termUid" :value="term.termUid">{{ term.schoolYear }} · {{ term.termName }}</option>
+            </select>
+            <select v-else-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+              <option value="">请选择</option>
+              <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
+            </select>
+            <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)"
+              :placeholder="dateFields.includes(field) ? '如 2024-09-01，也可只写年月' : ''" />
+          </div>
+          <template v-if="isPeriod">
+            <div class="ui-field"><label for="f-from">{{ periodKinds[editing.kind]?.[0] }}</label><ElInput id="f-from" v-model="form.validFrom" :disabled="busy" placeholder="如 2024-09-01" /></div>
+            <div class="ui-field"><label for="f-to">{{ periodKinds[editing.kind]?.[1] }}（至今可不填）</label><ElInput id="f-to" v-model="form.validTo" :disabled="busy" placeholder="如 2026-08-31" /></div>
+          </template>
+        </div>
+        <div v-if="editing.baseRevision > 0 || !definitions[editing.kind].fields.includes('依据')" class="ui-field reason">
+          <label for="f-basis">{{ editing.baseRevision > 0 ? '修改原因' : '依据' }}<small v-if="editing.baseRevision > 0" class="required">必填</small></label>
+          <ElInput id="f-basis" v-model="form.basis" type="textarea" :rows="2" :disabled="busy" :placeholder="editing.baseRevision > 0 ? '例如：按毕业证更正专业名称' : '可不填，例如：依据聘任文件'" />
+        </div>
+        <details class="more">
+          <summary>更多设置</summary>
+          <div class="ui-field"><label for="f-status">记录状态</label>
+            <select id="f-status" v-model="form.status" :disabled="busy"><option v-for="(name, key) in statusNames" :key="key" :value="key">{{ name }}</option></select>
+            <p class="hint">一般保持“已确认”。拿不准时存为“草稿”；录错的记录改为“已作废”（不会删除）。期间类记录确认时，开始日期须写到日。</p></div>
+        </details>
+      </form>
+      <template #footer>
+        <ElButton type="primary" native-type="submit" form="record-form" :disabled="busy">保存</ElButton>
+        <ElButton :disabled="busy" @click="editing = null">取消</ElButton>
+      </template>
+    </SidePanel>
+
+    <SidePanel v-if="history" :title="history.title" @close="history = null">
       <ol class="history">
-        <li v-for="version in versions" :key="version.revision">
-          <strong>第 {{ version.revision }} 版</strong> · {{ new Date(version.recordedAt).toLocaleString('zh-CN') }} · {{ version.actorName }}
+        <li v-for="version in history.versions" :key="version.revision">
+          <strong>第 {{ version.revision }} 次</strong> · {{ new Date(version.recordedAt).toLocaleString('zh-CN') }} · {{ version.actorName }}
           <div>{{ changes(version) }}</div>
         </li>
       </ol>
-      <ElButton @click="versions = null">关闭</ElButton>
-    </section>
+    </SidePanel>
+
+    <SidePanel v-if="attachmentsOf" :title="kindLabels[attachmentsOf.kind] + '的附件'" @close="attachmentsOf = null">
+      <AttachmentPanel :key="attachmentsOf.recordUid" :school-uid="schoolUid" :base-path="'records/' + encodeURIComponent(attachmentsOf.recordUid) + '/attachments'"
+        :title="kindLabels[attachmentsOf.kind] + '的附件'" :can-write="canAttach" @close="attachmentsOf = null" @expired="emit('expired')" />
+    </SidePanel>
   </section>
 </template>
 
 <style scoped>
-.page-subtitle { margin: 0 0 0.75rem; font-size: 1rem; }
-.records-page { display: grid; gap: 0.75rem; max-width: 60rem; }
-.person-pick { max-width: 20rem; }
-.records-page select { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
-.add-bar, .form-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.add-bar .el-button, .form-actions .el-button { margin-left: 0; }
-.history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.4rem; }
-.edit-form { padding: 1rem; display: grid; gap: 0.75rem; max-width: 36rem; }
-.edit-form h3 { margin: 0; font-size: 0.95rem; }
+.records-page { display: grid; gap: 0.75rem; }
+.records-page select { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); width: 100%; }
+.filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: end; }
+.filter-bar .ui-field { min-width: 12rem; }
+.hint { margin: 0; color: var(--ui-text-3, #6b7280); font-size: 0.875rem; }
+.person-head { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.person-head h2 { margin: 0; font-size: 1.1rem; }
+.person-head .el-button { margin-left: 0; }
+.status-tag { font-size: 12px; padding: 2px 8px; border-radius: 4px; background: var(--ui-brand-soft); color: var(--ui-brand); }
+.person-body { display: grid; grid-template-columns: 9.5rem minmax(0, 1fr); gap: 1rem; align-items: start; }
+.kind-toc { position: sticky; top: 8px; display: grid; gap: 2px; }
+.kind-toc button { display: flex; justify-content: space-between; gap: 0.5rem; padding: 6px 8px; border: 0; background: none; text-align: left; cursor: pointer; border-radius: 6px; font: inherit; color: var(--ui-text); }
+.kind-toc button:hover { background: var(--ui-brand-soft); }
+.count { color: var(--ui-text-3, #6b7280); font-variant-numeric: tabular-nums; }
+.kind-sections { display: grid; gap: 0.75rem; }
+.kind-section { scroll-margin-top: 8px; }
+.kind-section h3 { margin: 0; font-size: 0.95rem; }
+.kind-section .empty { padding: 0.75rem 1rem; }
+.record-form { display: grid; gap: 0.75rem; }
+.form-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1rem; }
+.required { margin-left: 0.35rem; color: var(--ui-danger, #b91c1c); font-weight: normal; }
+.more summary { cursor: pointer; color: var(--ui-text-3, #6b7280); }
+.more .ui-field { margin-top: 0.5rem; }
+.history { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.6rem; }
+@media (max-width: 760px) {
+  .person-body { grid-template-columns: minmax(0, 1fr); }
+  .kind-toc { position: static; display: flex; flex-wrap: wrap; }
+  .form-grid { grid-template-columns: minmax(0, 1fr); }
+}
 </style>

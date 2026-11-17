@@ -76,7 +76,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
 
 <template>
   <section class="ui-panel" aria-labelledby="form-fields-title">
-    <header class="ui-panel-head ui-archive-head"><h1 id="form-fields-title" ref="heading" tabindex="-1">表格与字段</h1><ElButton @click="emit('close')">返回工作台</ElButton></header>
+    <header class="ui-panel-head ui-archive-head"><h1 id="form-fields-title" ref="heading" tabindex="-1">表格与字段</h1><ElButton @click="emit('close')">返回首页</ElButton></header>
     <div class="form-fields-body">
       <p v-if="busy" role="status">正在处理…</p>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>

@@ -202,7 +202,7 @@ function exportUnreported() {
         <h1 ref="title" tabindex="-1">教育局报表归档</h1>
         <p>{{ view === 'current' ? '按月份查阅各校当前入库报表。' : '按月份查阅迁入时保存的原始报表。' }}</p>
       </div>
-      <ElButton @click="emit('close')">返回工作台</ElButton>
+      <ElButton @click="emit('close')">返回首页</ElButton>
     </div>
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
     <section class="ui-panel" aria-label="教育局报表列表">

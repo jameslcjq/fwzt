@@ -122,6 +122,8 @@ test('the personnel snapshot is built from confirmed profile data and people are
   const asHr = await read(hr1)
   assert.deepEqual(asHr.body.map((row: { name: string; identity: string }) => [row.name, row.identity]), [['虚构乙', bob], ['虚构甲', alice]].sort((a, b) => a[0] < b[0] ? -1 : 1))
   assert.equal((await read(admin1)).body[0].identity.length, 18)
+  // The list carries each person's current status from the newest employment record.
+  assert.deepEqual(asHr.body.map((row: { name: string; status: string | null }) => [row.name, row.status]).sort(), [['虚构乙', '退休'], ['虚构甲', '在职']].sort())
   const asFinance = await read(fin1)
   assert.ok(asFinance.body.every((row: { identity: string }) => /^\d{3}\*{11}\d{3}[\dX]$/.test(row.identity)))
   assert.equal(JSON.stringify(asFinance.body).includes(alice), false)

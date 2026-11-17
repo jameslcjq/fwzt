@@ -118,7 +118,7 @@ onMounted(() => { void run(load) })
 
 <template>
   <section class="ui-panel" aria-labelledby="account-admin-title">
-    <header class="ui-panel-head ui-archive-head"><h1 id="account-admin-title">学校与账号</h1><ElButton @click="emit('close')">返回工作台</ElButton></header>
+    <header class="ui-panel-head ui-archive-head"><h1 id="account-admin-title">学校与账号</h1><ElButton @click="emit('close')">返回首页</ElButton></header>
     <div class="account-body">
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
       <p v-if="notice" class="ui-success" role="status">{{ notice }}</p>

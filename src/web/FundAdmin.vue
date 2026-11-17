@@ -68,7 +68,7 @@ onMounted(() => { heading.value?.focus(); void run(load) })
   <section class="ui-panel" aria-labelledby="fund-admin-title">
     <header class="ui-panel-head ui-archive-head">
       <h1 id="fund-admin-title" ref="heading" tabindex="-1">经费年报采集（{{ year }} 年度）</h1>
-      <ElButton @click="emit('close')">返回工作台</ElButton>
+      <ElButton @click="emit('close')">返回首页</ElButton>
     </header>
     <div class="fund-admin-body">
       <p v-if="busy" role="status">正在处理…</p>

@@ -188,7 +188,7 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
   <section class="ui-panel" aria-labelledby="schools-title">
     <header class="ui-panel-head ui-archive-head">
       <h1 id="schools-title" ref="heading" tabindex="-1">学校与备份管理</h1>
-      <ElButton @click="emit('close')">返回工作台</ElButton>
+      <ElButton @click="emit('close')">返回首页</ElButton>
     </header>
     <div class="schools-body">
       <p v-if="busy" role="status">正在处理…</p>
