@@ -16,7 +16,7 @@ class MemoryConnection extends Duplex {
 }
 
 export async function request(app: RequestListener, method: string, path: string,
-  headers: Record<string, string> = {}, body = '') {
+  headers: Record<string, string> = {}, body: string | Buffer = '') {
   const server = createServer(app)
   const connection = new MemoryConnection()
   const timeout = setTimeout(() => connection.destroy(new Error('HTTP fixture did not finish')), 3000)
@@ -28,7 +28,8 @@ export async function request(app: RequestListener, method: string, path: string
       ...(body ? { 'Content-Length': String(Buffer.byteLength(body)) } : {}),
     }
     const lines = Object.entries(requestHeaders).map(([key, value]) => key + ': ' + value)
-    connection.push([method + ' ' + path + ' HTTP/1.1', ...lines, '', body].join('\r\n'))
+    // A Buffer body is sent byte for byte (binary uploads); a string body is sent as UTF-8.
+    connection.push(Buffer.concat([Buffer.from([method + ' ' + path + ' HTTP/1.1', ...lines, '', ''].join('\r\n')), Buffer.isBuffer(body) ? body : Buffer.from(body)]))
     await finished
     const raw = Buffer.concat(connection.chunks)
     const headerEnd = raw.indexOf('\r\n\r\n')

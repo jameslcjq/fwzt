@@ -1,4 +1,6 @@
 import { createHash, timingSafeEqual } from 'node:crypto'
+import { mountAttachmentRoutes } from './attachment-routes.js'
+import { hasPlatformMigration } from '../database.js'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import type { PlatformDatabase } from '../database.js'
 import { activeModules, licenseGraceMs } from '../licensing/claims.js'
@@ -23,10 +25,14 @@ const access = (response: Response) => response.locals.access as SchoolAccess
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 const query = (request: Request, key: string) => typeof request.query[key] === 'string' ? request.query[key] as string : undefined
 
-export function createTravelRouter(db: PlatformDatabase, options: GateOptions) {
+export function createTravelRouter(db: PlatformDatabase, options: GateOptions & { attachmentDir?: string }) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const travel = createTravelApplications(db, options.now)
+  if (hasPlatformMigration(db, 26)) {
+    mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/applications/:uid/attachments', param: 'uid',
+      ownerType: 'travel_application', module: 'travel', readers: staff, writers: ['school_admin', 'school_hr'] })
+  }
   const json = [(request: Request, response: Response, next: () => void) => {
     if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
     else next()

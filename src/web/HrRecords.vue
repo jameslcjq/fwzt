@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, nextTick, onMounted, reactive, ref } from 'vue'
+import AttachmentPanel from './AttachmentPanel.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
 import { dateFields, definitions, fieldOptions, kindLabels, recordKinds, type RecordKind } from '../shared/profile-fields'
@@ -27,6 +28,9 @@ const people = ref<Person[]>([])
 const personUid = ref('')
 const records = ref<Rec[]>([])
 const versions = ref<Version[] | null>(null)
+// The record whose attachments are open; HR and administrators may add or remove them (the server enforces the same).
+const attachmentsOf = ref<Rec | null>(null)
+const canAttach = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
 const versionTitle = ref('')
 const editing = ref<{ recordUid?: string; baseRevision: number; kind: RecordKind } | null>(null)
 const busy = ref(false)
@@ -181,10 +185,13 @@ onMounted(() => {
           <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'编辑' + kindLabels[records[index].kind]" @click="startEdit(records[index].kind, records[index])">编辑</ElButton>
           <ElButton size="small" :disabled="busy" :aria-label="kindLabels[records[index].kind] + '修改历史'" @click="showHistory(records[index])">历史</ElButton>
           <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'核实' + kindLabels[records[index].kind]" @click="verifyRecord(records[index])">核实</ElButton>
+          <ElButton size="small" :disabled="busy" :aria-label="kindLabels[records[index].kind] + '附件'" @click="attachmentsOf = records[index]">附件</ElButton>
         </template>
       </GenericTable>
     </template>
 
+    <AttachmentPanel v-if="attachmentsOf" :key="attachmentsOf.recordUid" :school-uid="schoolUid" :base-path="'records/' + encodeURIComponent(attachmentsOf.recordUid) + '/attachments'"
+      :title="kindLabels[attachmentsOf.kind] + '的附件'" :can-write="canAttach" @close="attachmentsOf = null" @expired="emit('expired')" />
     <form v-if="editing" ref="formPanel" class="ui-panel edit-form" @submit.prevent="save">
       <div class="ui-panel-head"><h3>{{ editing.baseRevision > 0 ? '编辑' : '新增' }}{{ kindLabels[editing.kind] }}</h3></div>
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>

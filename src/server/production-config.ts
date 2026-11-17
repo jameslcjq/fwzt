@@ -25,6 +25,7 @@ export interface ProductionConfig {
   listen: { host: string; port: number }
   database: string
   webDirectory: string
+  attachmentDir: string | null
   sessionTtlHours: number
   backup: { directory: string; intervalHours: number; retention: number } | null
   bureau: { archive: boolean; collect: boolean; schools: boolean; registryAuth: boolean; deadline: { dayOfMonth: number; timeZone: string } | null }
@@ -68,7 +69,7 @@ function integer(value: unknown, where: string, min: number, max: number): numbe
 export function parseProductionConfig(textValue: string): ProductionConfig {
   let raw: unknown
   try { raw = JSON.parse(textValue) } catch { throw new ConfigError('The configuration file is not valid JSON') }
-  const root = only(raw, 'config', ['regionUid', 'trustedOrigin', 'listen', 'database', 'webDirectory', 'sessionTtlHours', 'backup', 'bureau', 'hr', 'travel', 'fund', 'invoices', 'licensing'])
+  const root = only(raw, 'config', ['regionUid', 'trustedOrigin', 'listen', 'database', 'webDirectory', 'attachmentDir', 'sessionTtlHours', 'backup', 'bureau', 'hr', 'travel', 'fund', 'invoices', 'licensing'])
   const listen = only(root.listen, 'listen', ['host', 'port'])
   const host = text(listen.host, 'listen.host')
   // The platform sits behind the reverse proxy that terminates TLS; it must not listen on a public address itself.
@@ -91,6 +92,7 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
     listen: { host, port: integer(listen.port, 'listen.port', 1024, 65_535) },
     database: path(root.database, 'database'),
     webDirectory: path(root.webDirectory, 'webDirectory'),
+    attachmentDir: root.attachmentDir === undefined || root.attachmentDir === null ? null : path(root.attachmentDir, 'attachmentDir'),
     sessionTtlHours: integer(root.sessionTtlHours ?? 8, 'sessionTtlHours', 1, 24 * 30),
     backup: backup && { directory: path(backup.directory, 'backup.directory'), intervalHours: integer(backup.intervalHours, 'backup.intervalHours', 1, 168), retention: integer(backup.retention, 'backup.retention', 1, 365) },
     bureau: { archive: flag(bureau.archive, 'bureau.archive'), collect: flag(bureau.collect, 'bureau.collect'), schools: flag(bureau.schools, 'bureau.schools'),

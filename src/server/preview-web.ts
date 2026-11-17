@@ -71,6 +71,9 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     source: { system: 'preview', table: 'users', id: 'collect-admin' }, loginName: 'portal-collect-admin', displayName: '示例报表管理员',
     passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'region', role: 'bureau_admin' }],
   }, {
+    source: { system: 'preview', table: 'users', id: 'teacher' }, loginName: 'portal-teacher', displayName: '虚构甲老师',
+    passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'school', schoolSource: primary, role: 'teacher' }],
+  }, {
     source: { system: 'preview', table: 'users', id: 'vendor' }, loginName: 'portal-vendor', displayName: '示例厂商',
     passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'platform', role: 'platform_admin' }],
   }] })
@@ -98,6 +101,12 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
         .run('preview-v' + n, 'preview-r' + n, JSON.stringify({ kind, values, status: 'confirmed', datePrecision: 'day', validFrom: '2020-01-01', validTo: null }), '0'.repeat(64))
     }
   }
+  // A fictional published payroll month and the teacher account tied to 虚构甲老师, for the "我的工资" page.
+  const rows = staff.map(([name, identity], index) => ({ identity, name, category: '在职', batch: '第一批', values: { 人员编号: 'P00' + (index + 1), 应发工资: 6200 - index * 300, 实发工资: 5000 - index * 250 } }))
+  db.prepare("INSERT INTO payroll_web_publications (uid, school_uid, period, source_hash, data_json, actor_account_uid, created_at) VALUES ('preview-pub', 'preview-primary', '2026-10', ?, ?, NULL, '2026-11-01T02:00:00.000Z')")
+    .run('0'.repeat(64), JSON.stringify({ format: 'gongzi.payroll-publication', version: 1, schoolCode: '000001', schoolName: '示例第一小学', period: '2026-10', source: 'current', generatedAt: '2026-10-31T00:00:00.000Z', rows }))
+  db.prepare(`INSERT INTO auth_person_bindings (account_uid, school_uid, person_uid, bound_by_account_uid, bound_at)
+    SELECT t.account_uid, 'preview-primary', p.person_uid, t.account_uid, 0 FROM auth_accounts t, people_persons p WHERE t.login_name = 'portal-teacher' AND p.name = '虚构甲老师'`).run()
 }
 
 const { values } = parseArgs({
@@ -112,13 +121,14 @@ if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) |
 const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 25)
+const db = openPlatformDatabase(':memory:', 26)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
+const attachmentDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-attachments-'))
 seed(db, values['force-change'])
 const formKey = process.env.BUREAU_PUBLIC_FORM_PREVIEW_KEY
 const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3_600_000, webDirectory, bureauArchive: true, bureauCollect: true,
-  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, identityKeys: previewKeys, travel: true, travelIntegrationToken: 'preview-integration-token-0123456789',
+  bureauSchools: true, bureauBackup: backup, bureauRegistryAuth: true, hr: true, attachmentDir: attachmentDirectory, identityKeys: previewKeys, travel: true, travelIntegrationToken: 'preview-integration-token-0123456789',
   fund: { apiToken: 'preview-fund-operator-token-0123456789' },
   invoices: { db: new Database(':memory:') as never, sessionSecret: 'preview-invoice-session-secret-0123456789', desktopToken: 'preview-invoice-desktop-token-0123', webBridgeSecret: 'preview-invoice-bridge-secret-0123456789', attachmentDir: tmpdir() },
   bureauPublicFormPreview: formKey ? [
@@ -136,6 +146,6 @@ server.on('error', error => {
   console.error('Unable to start the local preview:', error.message)
   process.exitCode = 1
 })
-server.on('close', () => { db.close(); rmSync(backupDirectory, { recursive: true, force: true }) })
+server.on('close', () => { db.close(); rmSync(backupDirectory, { recursive: true, force: true }); rmSync(attachmentDirectory, { recursive: true, force: true }) })
 process.once('SIGINT', () => server.close())
 server.listen(port, '127.0.0.1', () => console.log('Local portal preview: ' + (tls ? origin : `http://127.0.0.1:${port} (preview only)`)))

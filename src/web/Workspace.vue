@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
-import { computed, nextTick, ref } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
 import AccountAdmin from './AccountAdmin.vue'
 import BureauArchive from './BureauArchive.vue'
@@ -74,7 +74,12 @@ const schoolContext = computed(() => {
 // A module whose licence has ended (after the grace period) stays visible so the school can read and export its data.
 const shownModules = computed(() => schoolContext.value?.modules === undefined ? undefined
   : [...schoolContext.value.modules, ...(schoolContext.value.expiredModules ?? [])])
-const availablePages = computed(() => schoolContext.value ? visibleSchoolPages(grants.value.map(grant => grant.role), shownModules.value) : [])
+// D-59 (2026-11-17): pages and their edit buttons follow the post chosen in the context bar, not every post the account
+// holds at the school. The server still accepts any of the account's posts; this only keeps the screen to one job at a time.
+const actingRoles = computed(() => role.value ? [role.value.role] : [])
+const availablePages = computed(() => schoolContext.value ? visibleSchoolPages(actingRoles.value, shownModules.value) : [])
+// Switching to a post that cannot use the open page closes it instead of leaving it on screen.
+watch(availablePages, pages => { if (schoolPageKey.value && !pages.some(page => page.key === schoolPageKey.value)) schoolPageKey.value = '' })
 const readOnlyPage = computed(() => {
   const module = schoolPages.find(page => page.key === schoolPageKey.value)?.module
   return Boolean(module && schoolContext.value?.expiredModules?.includes(module))
@@ -144,7 +149,7 @@ function changeRole(event: Event) {
       <AccountAdmin v-else-if="accountsOpen && data.accountAdmin" @close="closePanel" @expired="emit('expired')" />
       <SchoolPageHost v-else-if="schoolPageKey && schoolContext" :school-uid="schoolContext.uid" :school-name="schoolContext.name"
         
-        :page-key="schoolPageKey" :read-only="readOnlyPage" :roles="grants.map(grant => grant.role)" @close="closePanel" @expired="emit('expired')" />
+        :key="schoolPageKey + ':' + (role?.role ?? '')" :page-key="schoolPageKey" :read-only="readOnlyPage" :roles="actingRoles" @close="closePanel" @expired="emit('expired')" />
       <template v-else>
       <div class="ui-archive-head">
         <div class="ui-page-head">

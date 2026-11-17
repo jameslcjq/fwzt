@@ -34,6 +34,8 @@ interface PlatformAppOptions {
   bureauSchools?: boolean
   hr?: boolean
   travel?: boolean
+  // D-06: where HR and travel attachments are stored; without it the attachment routes answer 404.
+  attachmentDir?: string
   invoices?: InvoiceOptions
   fund?: { apiToken: string; schoolTokenSecret?: string; publicBaseUrl?: string }
   travelIntegrationToken?: string
@@ -111,10 +113,10 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (bureauCollect) app.use('/api/collect', createBureauCollectRouter(db, trustedOrigin, now, reportModes))
   if (options.licenseClaims !== undefined) app.use('/api/platform/license', createLicenseClaimRouter(db, options.licenseClaims, now))
   if (options.hr === true) {
-    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
+    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys, attachmentDir: options.attachmentDir }))
   }
   if (options.travel === true) {
-    app.use('/api/schools/:schoolUid/travel', createTravelRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+    app.use('/api/schools/:schoolUid/travel', createTravelRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, attachmentDir: options.attachmentDir }))
     app.use('/api/public/travel', createTravelPublicRouter(db, { now, licenseEnforcement: options.licenseEnforcement === true }))
   }
   if (options.travelIntegrationToken !== undefined) app.use('/api/integration', createTravelIntegrationRouter(db, options.travelIntegrationToken, now))

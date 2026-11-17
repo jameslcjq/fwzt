@@ -131,3 +131,44 @@ test('with licence enforcement the invoice module must be licensed for the schoo
   const denied = await request(app, 'GET', '/api/fpgl/web/context', { ...(await login('fin1')), 'X-School-Uid': 's1' })
   assert.deepEqual([denied.status, denied.body.error], [403, 'module_inactive'])
 })
+
+test('D-38: the browser registers, processes, finalizes and attaches files through the module rules', async t => {
+  const { app, login } = await setup(t)
+  const [fin, hr] = await Promise.all(['fin1', 'hr1'].map(login))
+  const finance = { ...fin, 'X-School-Uid': 's1' }
+  const registrar = { ...hr, 'X-School-Uid': 's1' }
+  await request(app, 'GET', '/api/fpgl/web/context', finance)
+  const created = await request(app, 'POST', '/api/fpgl/web/invoices', { ...registrar, ...json }, body({ requestId: 'd38-new', values }))
+  assert.equal(created.status, 201, JSON.stringify(created.body))
+  const id = created.body.id as string
+  const workflow = (headers: Record<string, string>, payload: Record<string, unknown>) =>
+    request(app, 'POST', `/api/fpgl/web/invoices/${id}/workflow`, { ...headers, ...json }, body(payload))
+  const view = async () => (await request(app, 'GET', `/api/fpgl/web/invoices/${id}`, finance)).body
+  // The registrar may correct its own registration while it is still only registered.
+  const corrected = await workflow(registrar, { requestId: 'd38-reg', baseVersion: (await view()).version, operation: 'registration-save', values: { summary: '更正后的虚构摘要' } })
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body))
+  assert.equal((await workflow(registrar, { requestId: 'd38-fin-by-hr', baseVersion: (await view()).version, operation: 'finance-save', values: { notes: 'x' } })).status, 403)
+  const processed = await workflow(finance, { requestId: 'd38-fin', baseVersion: (await view()).version, operation: 'finance-save', values: { account_subject: '办公费', summary: '财务摘要', pay_amount: 80, notes: '虚构财务备注' } })
+  assert.equal(processed.status, 200, JSON.stringify(processed.body))
+  assert.equal((await view()).stage, 'finance_processing')
+  assert.equal((await workflow(registrar, { requestId: 'd38-reg-late', baseVersion: (await view()).version, operation: 'registration-save', values: { summary: '迟到的更正' } })).status, 409)
+
+  const boundary = 'fixture-boundary'
+  const pdf = Buffer.from('%PDF-1.4 fictional invoice attachment')
+  const multipart = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="baseVersion"\r\n\r\n${(await view()).version}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="requestId"\r\n\r\nd38-file\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="invoice.pdf"\r\nContent-Type: application/pdf\r\n\r\n`), pdf,
+    Buffer.from(`\r\n--${boundary}--\r\n`)])
+  const uploaded = await request(app, 'POST', `/api/fpgl/web/invoices/${id}/attachments`, { ...finance, Origin: origin, 'Content-Type': 'multipart/form-data; boundary=' + boundary }, multipart)
+  assert.equal(uploaded.status, 201, JSON.stringify(uploaded.body))
+  const files = await request(app, 'GET', `/api/fpgl/web/invoices/${id}/attachments`, finance)
+  assert.deepEqual(files.body.map((file: { file_name: string }) => file.file_name), ['invoice.pdf'])
+
+  const finalized = await workflow(finance, { requestId: 'd38-final', baseVersion: (await view()).version, operation: 'finance-finalize', values: { summary: '终审摘要' } })
+  assert.equal(finalized.status, 200, JSON.stringify(finalized.body))
+  assert.equal((await view()).stage, 'finalized')
+  assert.equal((await workflow(finance, { requestId: 'd38-after', baseVersion: (await view()).version, operation: 'finance-save', values: { notes: '终审后' } })).status, 409)
+  const history = await request(app, 'GET', `/api/fpgl/web/invoices/${id}/history`, finance)
+  assert.ok(history.body.some((entry: { operation: string }) => entry.operation === 'finance-finalize'))
+})

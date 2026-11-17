@@ -1,15 +1,43 @@
 {
   "regionUid": "example-region",
   "trustedOrigin": "https://platform.example.invalid",
-  "listen": { "host": "127.0.0.1", "port": 8460 },
+  "listen": {
+    "host": "127.0.0.1",
+    "port": 8460
+  },
   "database": "/var/lib/platform/platform.db",
   "webDirectory": "/opt/platform/dist/web",
+  "attachmentDir": "/var/lib/platform/attachments",
   "sessionTtlHours": 8,
-  "backup": { "directory": "/var/backups/platform", "intervalHours": 24, "retention": 14 },
-  "bureau": { "archive": true, "collect": true, "schools": true, "registryAuth": false, "deadline": null },
+  "backup": {
+    "directory": "/var/backups/platform",
+    "intervalHours": 24,
+    "retention": 14
+  },
+  "bureau": {
+    "archive": true,
+    "collect": true,
+    "schools": true,
+    "registryAuth": false,
+    "deadline": null
+  },
   "hr": true,
-  "travel": { "enabled": true, "integration": true },
-  "fund": { "enabled": true, "schoolTokenSecret": false },
-  "invoices": { "enabled": true, "database": "/var/lib/platform/invoice.db", "attachmentDir": "/var/lib/platform/invoice-attachments", "verifyOnCapture": false },
-  "licensing": { "enforcement": false, "claimKeys": {} }
+  "travel": {
+    "enabled": true,
+    "integration": true
+  },
+  "fund": {
+    "enabled": true,
+    "schoolTokenSecret": false
+  },
+  "invoices": {
+    "enabled": true,
+    "database": "/var/lib/platform/invoice.db",
+    "attachmentDir": "/var/lib/platform/invoice-attachments",
+    "verifyOnCapture": false
+  },
+  "licensing": {
+    "enforcement": false,
+    "claimKeys": {}
+  }
 }

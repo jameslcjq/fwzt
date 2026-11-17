@@ -51,7 +51,7 @@ const app = createPlatformApp({
   bureauArchive: config.bureau.archive, bureauCollect: config.bureau.collect, bureauSchools: config.bureau.schools,
   bureauRegistryAuth: config.bureau.registryAuth, bureauBackup: backup,
   ...(config.bureau.deadline ? { bureauSupervision: { deadline: config.bureau.deadline } } : {}),
-  hr: config.hr, identityKeys,
+  hr: config.hr, identityKeys, ...(config.attachmentDir ? { attachmentDir: config.attachmentDir } : {}),
   travel: config.travel.enabled, travelIntegrationToken: secrets.travelIntegrationToken,
   ...(secrets.fundApiToken ? { fund: { apiToken: secrets.fundApiToken, schoolTokenSecret: secrets.fundSchoolTokenSecret, ...(config.fund.publicBaseUrl ? { publicBaseUrl: config.fund.publicBaseUrl } : {}) } } : {}),
   ...(invoiceDb && config.invoices && secrets.invoice ? { invoices: {

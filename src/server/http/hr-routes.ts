@@ -1,8 +1,12 @@
+import { mountAttachmentRoutes } from './attachment-routes.js'
+import { BindingError, createPersonBindings } from '../people/person-bindings.js'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { assessmentGrades } from '../../shared/assessment.js'
 import { AssessmentConflictError, AssessmentFinalizedError, createAssessments, type AssessmentInput } from '../people/assessments.js'
 import { buildAssessmentRegister } from '../people/assessment-register.js'
+import { AssessmentImportError, readAssessmentImport } from '../people/assessment-import.js'
+import { chineseDate, styleRegisterSheet } from '../people/register-style.js'
 import { buildBasicInfoRegister } from '../people/basic-info-register.js'
 import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
@@ -31,7 +35,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
 
 const maskIdentity = (value: unknown) => typeof value === 'string' && value.length === 18 ? value.slice(0, 3) + '*'.repeat(11) + value.slice(-4) : null
 
-export function createHrRouter(db: PlatformDatabase, options: GateOptions & { identityKeys?: PersonKeys }) {
+export function createHrRouter(db: PlatformDatabase, options: GateOptions & { identityKeys?: PersonKeys; attachmentDir?: string }) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const publications = createPayrollPublications(db)
@@ -88,6 +92,36 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   const maskRecord = (record: ProfileRecord, show: boolean) => ({ ...record, values: maskValues(record.values, show) })
   const maskSnapshot = (snapshot: Record<string, unknown> | null, show: boolean) =>
     snapshot === null ? null : { ...snapshot, values: maskValues(snapshot.values, show) }
+
+  if (hasPlatformMigration(db, 26)) {
+    // D-17: HR or the administrator binds a school account to a person; the bound account reads its own payroll rows.
+    const bindings = createPersonBindings(db, options.now)
+    const bindingStatus = { account_not_in_school: 404, person_not_in_school: 404, person_taken: 409, not_bound: 409 } as const
+    router.get('/person-bindings', gate.requireSchool(['school_hr', 'school_admin'], 'hr'), (_request, response) => {
+      response.json(bindings.list(access(response).school.schoolUid))
+    })
+    router.put('/person-bindings/:accountUid', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb' }), (request, response) => {
+      const personUid = (request.body as { personUid?: unknown } | null)?.personUid
+      if (personUid !== null && (typeof personUid !== 'string' || !personUid)) { response.status(400).json({ error: 'invalid_body' }); return }
+      const { school, accountUid, accountName } = access(response)
+      try {
+        response.json(bindings.set(school.schoolUid, String(request.params.accountUid), personUid, { accountUid, name: accountName }))
+      } catch (error) {
+        if (error instanceof BindingError) { response.status(bindingStatus[error.code]).json({ error: error.code, message: error.message }); return }
+        throw error
+      }
+    })
+    router.get('/my/payroll', gate.requireSchool(['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'approver'], 'hr'), (_request, response) => {
+      if (!options.identityKeys) { response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥' }); return }
+      const { school, accountUid } = access(response)
+      const own = bindings.ownPayroll(school, accountUid, options.identityKeys, publications)
+      if (!own) { response.status(404).json({ error: 'not_bound', message: '你的账号还没有和本校人员对应，请联系学校人事办理' }); return }
+      response.json(own)
+    })
+
+    mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/records/:recordUid/attachments', param: 'recordUid',
+      ownerType: 'hr_record', module: 'hr', readers, writers: ['school_hr', 'school_admin'] })
+  }
 
   router.get('/people/:personUid/records', gate.requireSchool(readers, 'hr'), (request, response) => {
     const { school, roles } = access(response)
@@ -214,6 +248,24 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       if (!body || typeof body !== 'object' || typeof body.finalized !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(assessments.setFinalized(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.finalized, typeof body.reason === 'string' ? body.reason : undefined))
     })
+    // D-52: read a filled-in 附件 4 (.xlsx, raw request body) and match it to this year's people by name. Nothing is saved;
+    // the page shows the result and applies the chosen rows through POST /assessments.
+    router.post('/assessments/import-preview', gate.requireSchool(assessWriters, 'hr', true), express.raw({ type: () => true, limit: '5mb' }), async (request, response, next) => {
+      try {
+        const year = Number(request.query.year)
+        if (!Buffer.isBuffer(request.body) || !request.body.length) { response.status(400).json({ error: 'invalid_body', message: '请选择考核结果登记表文件' }); return }
+        const basic = db.prepare<[string], string>("SELECT values_json FROM hr_records WHERE person_uid = ? AND kind = 'basic' AND status <> 'voided' ORDER BY revision DESC LIMIT 1").pluck()
+        const hint = (personUid: string) => {
+          const values = JSON.parse(basic.get(personUid) ?? '{}') as Record<string, unknown>
+          return [values.出生日期 ? '出生 ' + String(values.出生日期) : '', values.参加工作时间 ? '参加工作 ' + String(values.参加工作时间) : ''].filter(Boolean).join('，')
+        }
+        const people = assessments.list(access(response).school.schoolUid, year).rows.map(row => ({ personUid: row.personUid, name: row.name, hint: hint(row.personUid) }))
+        response.json({ year, ...(await readAssessmentImport(request.body, people)) })
+      } catch (error) {
+        if (error instanceof AssessmentImportError) { response.status(400).json({ error: 'rejected', message: error.message }); return }
+        next(error)
+      }
+    })
     // The bureau's registration form (附件 4): pulled from the records the school already keeps, plus the settled grade.
     router.get('/assessments/register', gate.requireSchool(readers, 'hr'), async (request, response) => {
       const { school } = access(response)
@@ -227,12 +279,13 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       sheet.getCell(1, 1).value = school.name + ' ' + year + ' 年度考核结果登记表'
       sheet.mergeCells(2, 2, 2, 12)
       sheet.getCell(2, 2).value = '单位（盖公章）：' + school.name
-      sheet.getCell(2, 13).value = '填报日期：' + new Date().toISOString().slice(0, 10).replaceAll('-', ' 年 ') + ' 日'
+      sheet.getCell(2, 13).value = '填报日期：' + chineseDate(options.now())
       register.columns.forEach((column, index) => { sheet.getCell(3, index + 1).value = column.title })
       register.rows.forEach((row, rowIndex) => register.columns.forEach((column, index) => {
         const value = row[column.id]
         sheet.getCell(rowIndex + 4, index + 1).value = value === undefined ? '' : value
       }))
+      styleRegisterSheet(sheet, { columns: register.columns.length, headerRow: 3, lastRow: register.rows.length + 3 })
       const buffer = await workbook.xlsx.writeBuffer()
       response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-' + year + '年度考核结果登记表.xlsx') + '"')
@@ -252,6 +305,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
         const value = row[column.id]
         sheet.getCell(rowIndex + 4, index + 1).value = value === undefined ? '' : value
       }))
+      styleRegisterSheet(sheet, { columns: register.columns.length, headerRow: 3, lastRow: register.rows.length + 3 })
       const buffer = await workbook.xlsx.writeBuffer()
       response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-在编教职工基本信息登记表.xlsx') + '"')

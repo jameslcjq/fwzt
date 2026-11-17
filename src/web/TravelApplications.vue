@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import AttachmentPanel from './AttachmentPanel.vue'
 import GenericTable, { type Column } from './GenericTable.vue'
 import TravelForm, { type TravelPayload } from './TravelForm.vue'
 import { isRecord } from './api'
@@ -11,6 +12,7 @@ const emit = defineEmits<{ expired: [] }>()
 
 const canWrite = computed(() => props.roles.includes('school_admin') || props.roles.includes('school_hr'))
 const isAdmin = computed(() => props.roles.includes('school_admin'))
+const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const columns: Column[] = [
   { key: 'applicationNo', label: '登记编号' }, { key: 'applicantName', label: '出差人' }, { key: 'department', label: '部门' },
   { key: 'dates', label: '出差日期' }, { key: 'totalDays', label: '天数' }, { key: 'totalAmount', label: '金额（元）' }, { key: 'sourceChannel', label: '来源', format: v => v === 'qr' ? '扫码登记' : '网页登记' },
@@ -127,13 +129,18 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <ElButton native-type="submit" :disabled="busy">查询</ElButton>
         <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="edit()">新增登记</ElButton>
       </form>
-      <GenericTable v-if="canWrite" :columns="columns" :rows="rows" empty="没有找到差旅登记。">
+      <GenericTable :columns="columns" :rows="rows" empty="没有找到差旅登记。">
         <template #actions="{ index }">
-          <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + applications[index].applicationNo" @click="edit(applications[index])">编辑</ElButton>
-          <ElButton size="small" :disabled="busy" :aria-label="'删除 ' + applications[index].applicationNo" @click="remove(applications[index])">删除</ElButton>
+          <template v-if="canWrite">
+            <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + applications[index].applicationNo" @click="edit(applications[index])">编辑</ElButton>
+            <ElButton size="small" :disabled="busy" :aria-label="'删除 ' + applications[index].applicationNo" @click="remove(applications[index])">删除</ElButton>
+          </template>
+          <ElButton size="small" :disabled="busy" :aria-label="'附件 ' + applications[index].applicationNo" @click="attachmentsOf = applications[index]">附件</ElButton>
         </template>
       </GenericTable>
-      <GenericTable v-else :columns="columns" :rows="rows" empty="没有找到差旅登记。" />
+      <AttachmentPanel v-if="attachmentsOf" :key="String(attachmentsOf.uid)" :school-uid="schoolUid"
+        :base-path="'travel/applications/' + encodeURIComponent(String(attachmentsOf.uid)) + '/attachments'"
+        :title="String(attachmentsOf.applicationNo) + ' 的附件（车票、会议通知等）'" :can-write="canWrite" @close="attachmentsOf = null" @expired="emit('expired')" />
       <p class="hint">打印由工资报账软件完成；网页只做登记和查看。</p>
 
       <section v-if="isAdmin" class="ui-panel settings" aria-labelledby="travel-settings-title">

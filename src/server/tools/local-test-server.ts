@@ -23,10 +23,10 @@ if (!values.folder || !Number.isInteger(port) || port < 1024 || port > 65_535 ||
 const folder = resolve(values.folder)
 const regionUid = 'localtest'
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(join(folder, 'platform.db'), 25)
+const db = openPlatformDatabase(join(folder, 'platform.db'), 26)
 const identityKeys = loadRegionKeys({ regionUid, file: join(folder, 'region.key') })
 const secret = (label: string) => label + '-' + Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('')
-const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 8 * 3_600_000, webDirectory: resolve('dist/web'), hr: true, identityKeys, travel: true,
+const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 8 * 3_600_000, webDirectory: resolve('dist/web'), hr: true, identityKeys, travel: true, attachmentDir: join(folder, 'platform-attachments'),
   travelIntegrationToken: secret('local-travel'), fund: { apiToken: secret('local-fund') },
   invoices: { db: new Database(join(folder, 'invoice.db')) as never, sessionSecret: secret('local-invoice-session'), desktopToken: secret('local-invoice-desktop'),
     webBridgeSecret: secret('local-invoice-bridge'), attachmentDir: join(folder, 'attachments') } })

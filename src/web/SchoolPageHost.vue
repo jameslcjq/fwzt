@@ -2,6 +2,8 @@
 import { ElButton } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import HrAssessments from './HrAssessments.vue'
+import HrBindings from './HrBindings.vue'
+import MyPayroll from './MyPayroll.vue'
 import HrPeople from './HrPeople.vue'
 import HrRecords from './HrRecords.vue'
 import HrTerms from './HrTerms.vue'
@@ -37,6 +39,8 @@ onMounted(() => heading.value?.focus())
       <TravelApplications v-else-if="pageKey === 'travel'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <InvoiceList v-else-if="pageKey === 'invoice'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <PayrollPublish v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" @expired="emit('expired')" />
+      <HrBindings v-else-if="pageKey === 'bindings'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
+      <MyPayroll v-else-if="pageKey === 'mypay'" :school-uid="schoolUid" @expired="emit('expired')" />
     </div>
   </section>
 </template>
