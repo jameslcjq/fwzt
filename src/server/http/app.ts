@@ -17,6 +17,7 @@ import { createAccountRouter } from './account-routes.js'
 import { createSchoolAccountRouter, createSchoolStatsRouter } from './school-account-routes.js'
 import { createViewerRouter } from './viewer-routes.js'
 import { createHrSettingsRouter } from './hr-settings-routes.js'
+import { createRegisterRouter } from './register-routes.js'
 import { createFundService } from '../fund/service.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
@@ -136,6 +137,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now))
   // 本校账号: a school administrator manages that school's accounts (migration 027).
   if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }))
+  // The bureau's registers: export in the bureau layout and import into the HR master file (migration 028).
+  if (options.hr === true && !db.readonly && hasMigration.get(28)) app.use('/api/schools/:schoolUid/registers', createRegisterRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
   if (options.hr === true) app.use('/api/schools/:schoolUid/statistics', createSchoolStatsRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
   // Read-only cross-school views for bureau and district viewers and the administrators.
   app.use('/api/platform/view', createViewerRouter(db, now))

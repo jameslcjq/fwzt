@@ -7,7 +7,8 @@ export type Department = 'hr' | 'academic'
 
 export const definitions: Record<RecordKind, { label: string; department: Department; fields: string[]; required: string[] }> = {
   basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '进入教师行业时间', '本县入编时间', '核定工龄调整依据', '普通话等级', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
-  education: { label: '学历经历', department: 'hr', fields: ['学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态'], required: ['学习形式', '学历', '毕业院校', '专业', '取得状态', '核实状态'] },
+  // 毕业院校 and 专业 may be blank (2026-11-18, Q2): the bureau's register sometimes leaves one out, and it is kept blank.
+  education: { label: '学历经历', department: 'hr', fields: ['学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态'], required: ['学习形式', '学历', '取得状态', '核实状态'] },
   credential: { label: '教师资格', department: 'hr', fields: ['学段', '学科', '证书号码', '取得日期', '证书状态', '核实状态'], required: ['学段', '学科', '证书号码', '证书状态', '核实状态'] },
   registration: { label: '资格注册', department: 'hr', fields: ['资格记录号', '注册结论', '办理日期', '依据'], required: ['资格记录号', '注册结论'] },
   employment: { label: '编制与在岗', department: 'hr', fields: ['人员性质', '是否在编', '编制单位', '实际工作单位', '人员状态', '是否在岗', '岗位类别', '不在岗原因', '现在何处', '依据'], required: ['编制单位', '实际工作单位', '人员状态', '是否在岗'] },
