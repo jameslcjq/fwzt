@@ -1,0 +1,76 @@
+import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
+import { createDirectory, DirectoryError, type Authority } from '../admin/directory.js'
+import type { PlatformDatabase } from '../database.js'
+import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
+import { mountStatRoutes } from './stats-routes.js'
+
+// 本校账号 (2026-11-18): a school's own administrator manages the accounts of that school — adds people, changes their
+// school posts, resets passwords, disables accounts. An account that also holds a post elsewhere (another school, the
+// bureau, the platform) is shown but left to the bureau or platform administrator. Needs migration 027.
+export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOptions) {
+  const router = express.Router({ mergeParams: true })
+  const gate = createSchoolGate(options)
+  const directory = createDirectory(db, options.now)
+  const status = { not_found: 404, conflict: 409, invalid: 400, forbidden: 403 } as const
+  const json = express.json({ limit: '16kb', inflate: false })
+  const access = (response: Response) => response.locals.access as SchoolAccess
+  const authority = (response: Response): Authority => ({ kind: 'school', schoolUid: access(response).school.schoolUid })
+  const actor = (response: Response) => ({ accountUid: access(response).accountUid, name: access(response).accountName })
+  const handle = (work: (request: Request, response: Response) => unknown): RequestHandler => async (request, response, next) => {
+    try { response.json(await work(request, response) ?? { ok: true }) } catch (error) {
+      if (error instanceof DirectoryError) response.status(status[error.code]).json({ error: error.code, message: error.message })
+      else next(error)
+    }
+  }
+  const body = (request: Request) => (request.body ?? {}) as Record<string, unknown>
+  // Only this school's posts can be named; the school comes from the address, never from the request body.
+  const schoolGrants = (request: Request, response: Response) => {
+    const roles = body(request).roles
+    if (!Array.isArray(roles)) throw new DirectoryError('invalid', '请选择岗位')
+    return roles.map(role => ({ scope: 'school' as const, role: String(role), schoolUid: access(response).school.schoolUid }))
+  }
+  // Every account on the list is in this school, but an account's posts at other schools are not shown.
+  const visible = (response: Response, account: ReturnType<typeof directory.account>) => {
+    const schoolUid = access(response).school.schoolUid
+    return { ...account, grants: account.grants.filter(grant => grant.scope === 'school' && grant.schoolUid === schoolUid),
+      managedElsewhere: account.grants.some(grant => grant.scope !== 'school' || grant.schoolUid !== schoolUid) }
+  }
+  const admin = gate.requireSchool(['school_admin'])
+  const adminWrite = gate.requireSchool(['school_admin'], undefined, true)
+  const inSchool = (request: Request, response: Response) => {
+    const accountUid = String(request.params.accountUid)
+    if (!directory.accountsOfSchool(access(response).school.schoolUid).some(item => item.accountUid === accountUid)) throw new DirectoryError('not_found', '这个账号不在本校')
+    return accountUid
+  }
+
+  router.get('/', admin, handle((_request, response) => ({ accounts: directory.accountsOfSchool(access(response).school.schoolUid).map(item => visible(response, item)) })))
+  router.post('/', adminWrite, json, handle((request, response) => directory.createAccount(authority(response),
+    { loginName: body(request).loginName, displayName: body(request).displayName, grants: schoolGrants(request, response) }, actor(response))))
+  router.put('/:accountUid', adminWrite, json, handle((request, response) => {
+    const accountUid = inSchool(request, response)
+    const input = body(request)
+    return { account: visible(response, directory.updateAccount(authority(response), accountUid,
+      { displayName: input.displayName, grants: input.roles === undefined ? undefined : schoolGrants(request, response) }, actor(response))) }
+  }))
+  router.post('/:accountUid/reset-password', adminWrite, handle((request, response) => directory.resetPassword(authority(response), inSchool(request, response), actor(response))))
+  router.put('/:accountUid/disabled', adminWrite, json, handle((request, response) => {
+    const disabled = body(request).disabled
+    if (typeof disabled !== 'boolean') throw new DirectoryError('invalid', '请求内容不正确')
+    directory.setDisabled(authority(response), inSchool(request, response), disabled, actor(response))
+    return { ok: true }
+  }))
+  return router
+}
+
+// 统计分析 for one school: the school's own HR, academic, finance staff and administrator (module hr).
+export function createSchoolStatsRouter(db: PlatformDatabase, options: GateOptions) {
+  const router = express.Router({ mergeParams: true })
+  const gate = createSchoolGate(options)
+  router.use(gate.requireSchool(['school_hr', 'school_admin', 'school_academic', 'school_finance'], 'hr'))
+  mountStatRoutes(router, db, options.now, (_request, response) => ({ schoolUids: [(response.locals.access as SchoolAccess).school.schoolUid], multiSchool: false }))
+  router.use(((_error, _request, response, next) => {
+    if (response.headersSent) { next(_error); return }
+    response.status(500).json({ error: 'internal_error', message: '暂时无法读取，请稍后再试' })
+  }) as ErrorRequestHandler)
+  return router
+}

@@ -1,0 +1,229 @@
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { pbkdf2Sync, randomBytes } from 'node:crypto'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { test, type TestContext } from 'node:test'
+import { importAccounts } from '../src/server/auth/account-preview.js'
+import { readAccountGrants } from '../src/server/auth/accounts.js'
+import { readSession, startSession } from '../src/server/auth/sessions.js'
+import { openPlatformDatabase } from '../src/server/database.js'
+import { createPlatformApp } from '../src/server/http/app.js'
+import { initializeRegion } from '../src/server/regions.js'
+import { registerSchool } from '../src/server/schools.js'
+import { request } from './support/http-fixture.js'
+
+// 2026-11-18: school information, 片区, account management at platform and school level, and read-only viewers.
+const origin = 'https://directory-fixture.invalid'
+const regionUid = 'directory'
+const day = 86_400_000
+const password = randomBytes(12).toString('hex')
+const salt = randomBytes(16).toString('hex')
+const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+const write = { Origin: origin, 'Content-Type': 'application/json' }
+const body = (value: unknown) => JSON.stringify(value)
+const source = (id: string) => ({ system: 'fixture', table: 'schools', id })
+
+function seed(db: ReturnType<typeof openPlatformDatabase>) {
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  for (const [id, code] of [['a', '100001'], ['b', '100002'], ['c', '100003']]) {
+    registerSchool(db, { uid: 's-' + id, name: '虚构学校' + id, sources: [source(id)], identifiers: [{ scheme: 'finance_code', value: code }] })
+  }
+  const rows: [string, object[]][] = [
+    ['vendor', [{ scope: 'platform', role: 'platform_admin' }]],
+    ['bureau', [{ scope: 'region', role: 'bureau_admin' }]],
+    ['admin-a', [{ scope: 'school', schoolSource: source('a'), role: 'school_admin' }]],
+    ['hr-a', [{ scope: 'school', schoolSource: source('a'), role: 'school_hr' }]],
+    ['both', [{ scope: 'school', schoolSource: source('a'), role: 'school_hr' }, { scope: 'school', schoolSource: source('b'), role: 'school_hr' }]],
+  ]
+  importAccounts(db, { regionUid, rows: rows.map(([name, grants]) => ({ source: { system: 'fixture', table: 'users', id: name }, loginName: name, displayName: '虚构' + name,
+    passwordHash, disabled: false, mustChangePassword: false, grants: grants as never })) })
+}
+
+function setup(t: TestContext) {
+  const db = openPlatformDatabase(':memory:', 27)
+  t.after(() => db.close())
+  seed(db)
+  const now = Date.parse('2026-11-18T00:00:00Z')
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: day, now: () => now })
+  const login = async (name: string, secret = password) => {
+    const session = await startSession(db, name, secret, now, day)
+    assert.ok(session, 'login ' + name)
+    return { Cookie: '__Host-platform_session=' + session.token, token: session.token }
+  }
+  const uid = (name: string) => db.prepare<[string], string>('SELECT account_uid FROM auth_accounts WHERE login_name = ?').pluck().get(name) as string
+  return { db, app, login, uid, now }
+}
+const cookie = (session: { Cookie: string }) => ({ Cookie: session.Cookie })
+
+test('migration 027 keeps every existing post when it rebuilds the membership table', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'directory-migration-'))
+  const file = join(dir, 'platform.db')
+  const before = openPlatformDatabase(file, 26)
+  seed(before)
+  const grantsBefore = before.prepare('SELECT account_uid, scope, school_uid, role FROM auth_memberships ORDER BY account_uid, school_uid, role').all()
+  before.close()
+  const after = openPlatformDatabase(file, 27)
+  // Close before removing the folder (Windows refuses to remove an open database file).
+  t.after(() => { after.close(); rmSync(dir, { recursive: true, force: true }) })
+  assert.deepEqual(after.prepare('SELECT account_uid, scope, school_uid, role FROM auth_memberships ORDER BY account_uid, school_uid, role').all(), grantsBefore)
+  assert.equal(after.prepare("SELECT count(*) FROM auth_memberships WHERE district_uid IS NOT NULL").pluck().get(), 0)
+})
+
+test('administrators add and edit schools, codes, status and districts, with conflicts refused and every change kept', async t => {
+  const { app, login } = setup(t)
+  const bureau = cookie(await login('bureau'))
+  const schoolAdmin = cookie(await login('admin-a'))
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...schoolAdmin, ...write }, body({ name: '新学校' }))).status, 403)
+  const district = await request(app, 'POST', '/api/platform/accounts/districts', { ...bureau, ...write }, body({ name: '东片' }))
+  assert.equal(district.status, 200)
+  const districtUid = district.body.districtUid as string
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/districts', { ...bureau, ...write }, body({ name: '东片' }))).status, 409)
+
+  const created = await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '虚构新学校', codes: { finance_code: '100009', school_id_code: 'X9' }, districtUid }))
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  const schoolUid = created.body.schoolUid as string
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '虚构新学校' }))).status, 409)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '另一所', codes: { finance_code: '100001' } }))).status, 409)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: ' ' }))).status, 400)
+
+  const updated = await request(app, 'PUT', '/api/platform/accounts/schools/' + schoolUid, { ...bureau, ...write }, body({ name: '虚构新学校（改名）', status: 'inactive', codes: { school_id_code: null, bureau_code: 'B9' }, districtUid: null }))
+  assert.equal(updated.status, 200, JSON.stringify(updated.body))
+  const listed = (await request(app, 'GET', '/api/platform/accounts/schools', bureau)).body.schools.find((school: { schoolUid: string }) => school.schoolUid === schoolUid)
+  assert.deepEqual([listed.name, listed.status, listed.codes.map((code: { scheme: string; value: string }) => code.scheme + '=' + code.value), listed.districtUid ?? null],
+    ['虚构新学校（改名）', 'inactive', ['bureau_code=B9', 'finance_code=100009'], null])
+  const history = await request(app, 'GET', '/api/platform/accounts/schools/' + schoolUid + '/history', bureau)
+  assert.deepEqual(history.body.events.map((event: { action: string }) => event.action), ['update', 'create'])
+
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...bureau, ...write }, body({ districtUid }))
+  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...bureau, Origin: origin })).status, 409)
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...bureau, ...write }, body({ districtUid: null }))
+  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...bureau, Origin: origin })).status, 200)
+})
+
+test('account details: posts change, passwords reset once with forced change, and old sessions end', async t => {
+  const { db, app, login, uid, now } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
+  const hr = await login('hr-a')
+  const detail = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), bureau)
+  assert.deepEqual(detail.body.account.grants.map((grant: { role: string; schoolUid: string }) => [grant.schoolUid, grant.role]), [['s-a', 'school_hr']])
+
+  const changed = await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write },
+    body({ displayName: '虚构人事甲', grants: [{ scope: 'school', schoolUid: 's-a', role: 'school_hr' }, { scope: 'school', schoolUid: 's-b', role: 'school_finance' }] }))
+  assert.equal(changed.status, 200, JSON.stringify(changed.body))
+  assert.equal(readSession(db, hr.token, now), null, 'a change of posts ends the sessions in use')
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write }, body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write }, body({ grants: [] }))).status, 400)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('vendor'), { ...vendor, ...write }, body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
+
+  const reset = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...bureau, Origin: origin })
+  assert.equal(reset.status, 200)
+  assert.match(reset.body.initialPassword, /^[A-Za-z0-9]{20}$/)
+  const fresh = await startSession(db, 'hr-a', reset.body.initialPassword, now, day)
+  assert.ok(fresh)
+  assert.equal(readSession(db, fresh.token, now)?.state, 'password-change-required')
+  assert.equal(await startSession(db, 'hr-a', password, now, day), null, 'the old password no longer works')
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/' + uid('bureau') + '/reset-password', { ...bureau, Origin: origin })).status, 403)
+  const events = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), bureau)
+  assert.deepEqual(events.body.history.map((event: { action: string }) => event.action), ['reset_password', 'update'])
+  assert.equal(JSON.stringify(db.prepare('SELECT detail_json FROM audit_admin_events').all()).includes(reset.body.initialPassword), false)
+})
+
+test('only the platform administrator creates viewer accounts, and viewers see exactly their schools, read only', async t => {
+  const { db, app, login } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
+  const districtUid = (await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '西片' }))).body.districtUid as string
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-b', { ...vendor, ...write }, body({ districtUid }))
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-c', { ...vendor, ...write }, body({ districtUid }))
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/new', { ...bureau, ...write }, body({ loginName: 'viewer-all', grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
+  const all = await request(app, 'POST', '/api/platform/accounts/new', { ...vendor, ...write }, body({ loginName: 'viewer-all', grants: [{ scope: 'region', role: 'bureau_viewer' }] }))
+  const west = await request(app, 'POST', '/api/platform/accounts/new', { ...vendor, ...write }, body({ loginName: 'viewer-west', grants: [{ scope: 'district', role: 'district_viewer', districtUid }] }))
+  assert.deepEqual([all.status, west.status], [200, 200])
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/new', { ...vendor, ...write }, body({ loginName: 'viewer-x', grants: [{ scope: 'district', role: 'district_viewer', districtUid: 'missing' }] }))).status, 404)
+  assert.deepEqual(readAccountGrants(db, west.body.accountUid).map(grant => [grant.scope, grant.role, grant.districtUid]), [['district', 'district_viewer', districtUid]])
+
+  // The new accounts must change their initial password first; the fixture clears that so the pages can be read.
+  db.prepare("UPDATE auth_accounts SET must_change_password = 0 WHERE login_name IN ('viewer-all', 'viewer-west')").run()
+  const allViewer = cookie(await login('viewer-all', all.body.initialPassword))
+  const westViewer = cookie(await login('viewer-west', west.body.initialPassword))
+  const schoolsOf = async (headers: Record<string, string>, query = '') => (await request(app, 'GET', '/api/platform/view/overview' + query, headers)).body.schools.map((school: { schoolUid: string }) => school.schoolUid)
+  assert.deepEqual(await schoolsOf(allViewer), ['s-a', 's-b', 's-c'])
+  assert.deepEqual(await schoolsOf(allViewer, '?districtUid=' + districtUid), ['s-b', 's-c'])
+  assert.deepEqual(await schoolsOf(westViewer), ['s-b', 's-c'])
+  const workspace = (await request(app, 'GET', '/api/platform/auth/workspace', westViewer)).body
+  assert.deepEqual([workspace.viewer, workspace.accountAdmin], [true, undefined])
+  assert.deepEqual((await request(app, 'GET', '/api/platform/view/districts', westViewer)).body.districts.map((item: { name: string }) => item.name), ['西片'])
+  assert.equal((await request(app, 'GET', '/api/platform/accounts', westViewer)).status, 403)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...westViewer, ...write }, body({ name: 'x' }))).status, 403)
+  assert.equal((await request(app, 'GET', '/api/platform/view/overview', cookie(await login('admin-a')))).status, 403)
+})
+
+test('a school administrator manages only the accounts and posts of that school', async t => {
+  const { app, login, uid } = setup(t)
+  const admin = cookie(await login('admin-a'))
+  const base = '/api/schools/s-a/accounts'
+  const listed = await request(app, 'GET', base, admin)
+  assert.equal(listed.status, 200)
+  const both = listed.body.accounts.find((item: { loginName: string }) => item.loginName === 'both')
+  assert.deepEqual([both.managedElsewhere, both.grants.length], [true, 1], 'posts at other schools are hidden and flagged')
+  assert.equal((await request(app, 'GET', '/api/schools/s-b/accounts', admin)).status, 403)
+  assert.equal((await request(app, 'GET', base, cookie(await login('hr-a')))).status, 403)
+
+  const created = await request(app, 'POST', base, { ...admin, ...write }, body({ loginName: 'teacher-a', displayName: '虚构教师', roles: ['teacher'] }))
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  assert.equal((await request(app, 'POST', base, { ...admin, ...write }, body({ loginName: 'boss', roles: ['bureau_admin'] }))).status, 400)
+  const promoted = await request(app, 'PUT', base + '/' + uid('teacher-a'), { ...admin, ...write }, body({ roles: ['teacher', 'school_hr'] }))
+  assert.deepEqual(promoted.body.account.grants.map((grant: { role: string }) => grant.role).sort(), ['school_hr', 'teacher'])
+  assert.equal((await request(app, 'POST', base + '/' + uid('both') + '/reset-password', { ...admin, Origin: origin })).status, 403)
+  assert.equal((await request(app, 'POST', base + '/' + uid('vendor') + '/reset-password', { ...admin, Origin: origin })).status, 404)
+  assert.equal((await request(app, 'POST', base + '/' + uid('hr-a') + '/reset-password', { ...admin, Origin: origin })).status, 200)
+  assert.equal((await request(app, 'PUT', base + '/' + uid('admin-a') + '/disabled', { ...admin, ...write }, body({ disabled: true }))).status, 403)
+  assert.equal((await request(app, 'PUT', base + '/' + uid('teacher-a') + '/disabled', { ...admin, ...write }, body({ disabled: true }))).status, 200)
+  assert.equal((await request(app, 'POST', base, { ...admin, 'Content-Type': 'application/json' }, body({ loginName: 'no-origin', roles: ['teacher'] }))).status, 403)
+})
+
+test('统计分析: viewers get their schools split by school, drill-down hides personal fields, schools see only themselves', async t => {
+  const { db, app, login } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const districtUid = (await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '北片' }))).body.districtUid as string
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-b', { ...vendor, ...write }, body({ districtUid }))
+  const person = (school: string, n: number, values: Record<string, string>) => db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
+    VALUES (?, ?, '人事信息', ?, NULL, ?, 1, 'fixture', '2026-11-18')`).run(school + '-' + n, school, 'r' + n, JSON.stringify({ 人员状态: '在职', 姓名: '虚构' + school + n, 身份证号码: '11010119900101004X', 联系电话: '13800000000', ...values }))
+  person('s-a', 1, { 性别: '男', 最高学历: '本科' })
+  person('s-a', 2, { 性别: '女', 最高学历: '本科' })
+  person('s-b', 3, { 性别: '女', 最高学历: '专科' })
+  person('s-b', 4, { 性别: '女', 最高学历: '本科', 人员状态: '退休' })
+
+  const list = await request(app, 'GET', '/api/platform/view/stats', vendor)
+  assert.equal(list.status, 200, JSON.stringify(list.body))
+  assert.equal(list.body.reports.length, 17)
+  assert.equal(list.body.pivotFields.includes('身份证号码'), false)
+  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender?bySchool=1', vendor)
+  assert.equal(gender.status, 200)
+  const columns = gender.body.result.columns.map((column: { key: string }) => column.key)
+  assert.ok(columns.includes('school:虚构学校a') && columns.includes('school:虚构学校b'), JSON.stringify(columns))
+  const district = await request(app, 'GET', '/api/platform/view/stats/by-gender?districtUid=' + districtUid, vendor)
+  assert.equal(district.body.sourceRows, 2, 'only 北片 rows are read')
+  const female = gender.body.result.rows.find((row: { label: string }) => row.label === '女')
+  const drill = await request(app, 'GET', `/api/platform/view/stats/by-gender/drill?row=${encodeURIComponent(female.key)}`, vendor)
+  assert.equal(drill.status, 200)
+  assert.deepEqual(drill.body.people.map((item: { 姓名: string }) => item.姓名).sort(), ['虚构s-a2', '虚构s-b3'], 'the retired person is not counted')
+  assert.equal(JSON.stringify(drill.body).includes('11010119900101004X'), false)
+  assert.equal(JSON.stringify(drill.body).includes('13800000000'), false)
+  const pivot = { name: '按学校看学历', primaryWorksheetId: 'hr-info', joins: [], rows: [{ worksheetId: 'hr-info', fieldName: '学校' }], columns: [{ worksheetId: 'hr-info', fieldName: '最高学历' }],
+    values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }], filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true }
+  const pivoted = await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(pivot))
+  assert.equal(pivoted.status, 200, JSON.stringify(pivoted.body))
+  const leaky = { ...pivot, rows: [{ worksheetId: 'hr-info', fieldName: '身份证号码' }] }
+  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(leaky))).status, 400)
+  const exported = await request(app, 'GET', '/api/platform/view/stats/by-education/export', vendor)
+  assert.equal(exported.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+
+  // A school's own statistics cover only that school (the HR module must be enabled on the app).
+  const hrApp = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: day, now: () => Date.parse('2026-11-18T00:00:00Z'), hr: true })
+  const own = await request(hrApp, 'GET', '/api/schools/s-a/statistics/stats/by-gender', cookie(await login('hr-a')))
+  assert.deepEqual([own.status, own.body.sourceRows], [200, 2])
+  assert.equal((await request(hrApp, 'GET', '/api/schools/s-b/statistics/stats/by-gender', cookie(await login('hr-a')))).status, 403)
+})

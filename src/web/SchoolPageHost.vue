@@ -3,6 +3,8 @@ import { ElButton } from 'element-plus'
 import { onMounted, ref } from 'vue'
 import HrAssessments from './HrAssessments.vue'
 import HrBindings from './HrBindings.vue'
+import SchoolAccounts from './SchoolAccounts.vue'
+import StatsPage from './StatsPage.vue'
 import MyPayroll from './MyPayroll.vue'
 import HrPeople from './HrPeople.vue'
 import HrRecords from './HrRecords.vue'
@@ -41,6 +43,8 @@ onMounted(() => heading.value?.focus())
       <PayrollPublish v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" @expired="emit('expired')" />
       <HrBindings v-else-if="pageKey === 'bindings'" :school-uid="schoolUid" :roles="roles" @expired="emit('expired')" />
       <MyPayroll v-else-if="pageKey === 'mypay'" :school-uid="schoolUid" @expired="emit('expired')" />
+      <SchoolAccounts v-else-if="pageKey === 'accounts'" :school-uid="schoolUid" @expired="emit('expired')" />
+      <StatsPage v-else-if="pageKey === 'stats'" :base="'/api/schools/' + encodeURIComponent(schoolUid) + '/statistics'" :multi-school="false" @expired="emit('expired')" />
     </div>
   </section>
 </template>

@@ -1,6 +1,7 @@
 export interface PortalGrant {
-  scope: 'school' | 'region' | 'platform'
+  scope: 'school' | 'region' | 'district' | 'platform'
   schoolUid: string | null
+  districtUid?: string
   role: string
 }
 
@@ -28,6 +29,8 @@ export interface PortalWorkspace {
   bureauBackup?: true
   fundAdmin?: true
   accountAdmin?: true
+  viewer?: true
+  platformAdmin?: true
 }
 
 export class ApiError extends Error {
@@ -43,6 +46,7 @@ export function isRecord(value: unknown): value is Record<string, unknown> {
 function isGrant(value: unknown): value is PortalGrant {
   if (!isRecord(value) || typeof value.role !== 'string') return false
   if (value.scope === 'school') return typeof value.schoolUid === 'string'
+  if (value.scope === 'district') return value.schoolUid === null && typeof value.districtUid === 'string'
   return (value.scope === 'region' || value.scope === 'platform') && value.schoolUid === null
 }
 
@@ -70,7 +74,8 @@ function isWorkspace(value: unknown): value is PortalWorkspace {
     (value.bureauSchools === undefined || value.bureauSchools === true) &&
     (value.bureauBackup === undefined || value.bureauBackup === true) &&
     (value.fundAdmin === undefined || value.fundAdmin === true) &&
-    (value.accountAdmin === undefined || value.accountAdmin === true)
+    (value.accountAdmin === undefined || value.accountAdmin === true) &&
+    (value.viewer === undefined || value.viewer === true) && (value.platformAdmin === undefined || value.platformAdmin === true)
 }
 
 function fetchPlatform(path: string, method: 'GET' | 'POST', body?: object) {

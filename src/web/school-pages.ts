@@ -1,9 +1,9 @@
 // Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
 // (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
-export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment' | 'terms' | 'verification' | 'import' | 'evidence' | 'bindings' | 'mypay'
+export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment' | 'terms' | 'verification' | 'import' | 'evidence' | 'bindings' | 'mypay' | 'accounts' | 'stats'
 
-export type SchoolPageGroup = '人事' | '工资' | '差旅' | '发票'
+export type SchoolPageGroup = '人事' | '工资' | '差旅' | '发票' | '管理'
 
 export interface SchoolPage {
   key: SchoolPageKey
@@ -32,6 +32,11 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_admin', 'school_hr', 'school_finance'] },
   { key: 'invoice', group: '发票', label: '发票登记', description: '登记本校发票，财务处理与终审，上传附件；小程序和工资报账软件里办理的也在这里。', module: 'invoice',
     roles: ['school_finance', 'school_admin', 'school_hr'] },
+  { key: 'stats', group: '人事', label: '统计分析', description: '本校人事信息的 17 张统计报表和自定义透视，可导出 Excel。', module: 'hr',
+    roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },
+  // module '' : not tied to a licensed module, so a school can always manage its own accounts.
+  { key: 'accounts', group: '管理', label: '本校账号', description: '给本校人员建账号、改岗位、重置密码、停用账号。', module: '',
+    roles: ['school_admin'] },
   { key: 'mypay', group: '工资', label: '我的工资', description: '查看学校发布的、属于你本人的工资记录。', module: 'hr',
     roles: ['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'approver'] },
   { key: 'bindings', group: '人事', label: '账号与人员', description: '把登录账号对应到本校人员，对应后本人可在“我的工资”里查看自己的工资。', module: 'hr',
@@ -40,7 +45,7 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_finance', 'school_admin'] },
 ]
 
-export const pageGroups: readonly SchoolPageGroup[] = ['人事', '工资', '差旅', '发票']
+export const pageGroups: readonly SchoolPageGroup[] = ['人事', '工资', '差旅', '发票', '管理']
 
 // The post an account acts in on a page: the first of the page's roles (listed most relevant first) that the account holds.
 export function actingRoleFor(page: SchoolPage, held: readonly string[]): string | undefined {
@@ -48,5 +53,5 @@ export function actingRoleFor(page: SchoolPage, held: readonly string[]): string
 }
 
 export function visibleSchoolPages(roles: readonly string[], modules: readonly string[] | undefined): SchoolPage[] {
-  return schoolPages.filter(page => page.roles.some(role => roles.includes(role)) && (modules === undefined || modules.includes(page.module)))
+  return schoolPages.filter(page => page.roles.some(role => roles.includes(role)) && (modules === undefined || page.module === '' || modules.includes(page.module)))
 }

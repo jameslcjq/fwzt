@@ -14,6 +14,8 @@ import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-sch
 import { createFundAdminRouter, createFundDesktopRouter, createFundPublicRouter } from './fund-routes.js'
 import { createFormFieldRouter } from './form-field-routes.js'
 import { createAccountRouter } from './account-routes.js'
+import { createSchoolAccountRouter, createSchoolStatsRouter } from './school-account-routes.js'
+import { createViewerRouter } from './viewer-routes.js'
 import { createFundService } from '../fund/service.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
@@ -131,6 +133,11 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
   app.use('/api/platform/forms', createFormFieldRouter(db, trustedOrigin, now))
   app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now))
+  // 本校账号: a school administrator manages that school's accounts (migration 027).
+  if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }))
+  if (options.hr === true) app.use('/api/schools/:schoolUid/statistics', createSchoolStatsRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+  // Read-only cross-school views for bureau and district viewers and the administrators.
+  app.use('/api/platform/view', createViewerRouter(db, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {
     app.use('/api/school-report', createDesktopReportRouter(db, desktopBindings ?? [], now, registryAuth))

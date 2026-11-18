@@ -1,0 +1,286 @@
+import { randomBytes, randomUUID } from 'node:crypto'
+import { insertGrants, isRoleForScope, readAccountGrants, type AccountGrant, type GrantScope } from '../auth/accounts.js'
+import { hashNewPassword } from '../auth/legacy-passwords.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+
+// Administration of the region's directory (2026-11-18): schools and their codes, 片区 (districts), and accounts with
+// their posts. Every change writes one row to audit_admin_events (migration 027); no password or hash is ever logged.
+// Who may do what is decided by the caller (HTTP layer) through the `Authority` it passes in.
+
+export class DirectoryError extends Error {
+  constructor(readonly code: 'not_found' | 'conflict' | 'invalid' | 'forbidden', message: string) { super(message) }
+}
+export interface Actor { accountUid: string; name: string }
+
+// What the acting administrator may touch.
+// - platform: everything, including region, district and platform posts.
+// - region:   bureau_admin — schools, districts and school posts; not region/district/platform posts.
+// - school:   school_admin of one school — accounts whose posts are all at that school, and only that school's posts.
+export type Authority = { kind: 'platform' } | { kind: 'region' } | { kind: 'school'; schoolUid: string }
+
+export const editableSchemes = ['finance_code', 'school_id_code', 'bureau_code'] as const
+export type EditableScheme = typeof editableSchemes[number]
+const schoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'teacher', 'approver'] as const
+
+// 20 characters from a 56-symbol alphabet without look-alikes; rejection sampling keeps it uniform.
+const passwordAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+export function initialPassword() {
+  let result = ''
+  while (result.length < 20) {
+    for (const byte of randomBytes(32)) if (byte < 224 && result.length < 20) result += passwordAlphabet[byte % 56]
+  }
+  return result
+}
+
+export function createDirectory(db: PlatformDatabase, now: () => number) {
+  if (!hasPlatformMigration(db, 27)) throw new Error('Directory administration needs migration 027')
+  const log = db.prepare(`INSERT INTO audit_admin_events (target_type, target_uid, action, detail_json, actor_account_uid, actor_name, occurred_at)
+    VALUES (?, ?, ?, ?, ?, ?, ?)`)
+  const record = (type: 'account' | 'school' | 'district', uid: string, action: string, detail: object, actor: Actor) =>
+    log.run(type, uid, action, JSON.stringify(detail), actor.accountUid, actor.name, now())
+  const text = (value: unknown, label: string, max = 100) => {
+    if (typeof value !== 'string' || !value.trim() || value.trim().length > max) throw new DirectoryError('invalid', label + '须为 1 到 ' + max + ' 个字')
+    return value.trim()
+  }
+
+  // ---------------- Schools ----------------
+  function setCodes(schoolUid: string, codes: Partial<Record<EditableScheme, string | null>>) {
+    for (const scheme of editableSchemes) {
+      if (!(scheme in codes)) continue
+      const value = codes[scheme]
+      db.prepare('DELETE FROM org_school_identifiers WHERE school_uid = ? AND scheme = ?').run(schoolUid, scheme)
+      if (value === null || value === undefined || !String(value).trim()) continue
+      const code = String(value).trim()
+      if (code.length > 32) throw new DirectoryError('invalid', '编码不能超过 32 位')
+      const holder = db.prepare<[string, string], string>('SELECT school_uid FROM org_school_identifiers WHERE scheme = ? AND value = ?').pluck().get(scheme, code)
+      if (holder) throw new DirectoryError('conflict', '编码 ' + code + ' 已被另一所学校使用')
+      db.prepare('INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, ?, ?)').run(schoolUid, scheme, code)
+    }
+  }
+  function setDistrict(schoolUid: string, districtUid: string | null) {
+    db.prepare('DELETE FROM org_district_schools WHERE school_uid = ?').run(schoolUid)
+    if (!districtUid) return
+    if (!db.prepare('SELECT 1 FROM org_districts WHERE district_uid = ?').get(districtUid)) throw new DirectoryError('not_found', '片区不存在')
+    db.prepare('INSERT INTO org_district_schools (district_uid, school_uid) VALUES (?, ?)').run(districtUid, schoolUid)
+  }
+  function createSchool(input: { name: unknown; codes?: Partial<Record<EditableScheme, string | null>>; districtUid?: string | null }, actor: Actor) {
+    const name = text(input.name, '学校名称')
+    return db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM org_schools WHERE name = ?').get(name)) throw new DirectoryError('conflict', '已有同名学校：' + name)
+      const schoolUid = randomUUID()
+      db.prepare("INSERT INTO org_schools (school_uid, name, status) VALUES (?, ?, 'active')").run(schoolUid, name)
+      setCodes(schoolUid, input.codes ?? {})
+      setDistrict(schoolUid, input.districtUid ?? null)
+      record('school', schoolUid, 'create', { name, codes: input.codes ?? {}, districtUid: input.districtUid ?? null }, actor)
+      return schoolUid
+    }).immediate()
+  }
+  function updateSchool(schoolUid: string, input: { name?: unknown; status?: unknown; codes?: Partial<Record<EditableScheme, string | null>>; districtUid?: string | null }, actor: Actor) {
+    return db.transaction(() => {
+      const current = db.prepare<[string], { name: string; status: string }>('SELECT name, status FROM org_schools WHERE school_uid = ?').get(schoolUid)
+      if (!current) throw new DirectoryError('not_found', '学校不存在')
+      const changes: Record<string, unknown> = {}
+      if (input.name !== undefined) {
+        const name = text(input.name, '学校名称')
+        if (name !== current.name) {
+          if (db.prepare('SELECT 1 FROM org_schools WHERE name = ? AND school_uid <> ?').get(name, schoolUid)) throw new DirectoryError('conflict', '已有同名学校：' + name)
+          db.prepare('UPDATE org_schools SET name = ?, revision = revision + 1 WHERE school_uid = ?').run(name, schoolUid)
+          changes.name = { from: current.name, to: name }
+        }
+      }
+      if (input.status !== undefined) {
+        if (input.status !== 'active' && input.status !== 'inactive') throw new DirectoryError('invalid', '状态只能是启用或停用')
+        if (current.status === 'unverified') throw new DirectoryError('invalid', '待核实学校请先在“核实”里确认')
+        if (input.status !== current.status) {
+          db.prepare('UPDATE org_schools SET status = ?, revision = revision + 1 WHERE school_uid = ?').run(input.status, schoolUid)
+          changes.status = { from: current.status, to: input.status }
+        }
+      }
+      if (input.codes) { setCodes(schoolUid, input.codes); changes.codes = input.codes }
+      if (input.districtUid !== undefined) { setDistrict(schoolUid, input.districtUid); changes.districtUid = input.districtUid }
+      if (Object.keys(changes).length) record('school', schoolUid, 'update', changes, actor)
+      return changes
+    }).immediate()
+  }
+
+  // ---------------- Districts ----------------
+  function listDistricts() {
+    return db.prepare<[], { districtUid: string; name: string; schools: number; viewers: number }>(`
+      SELECT d.district_uid AS districtUid, d.name,
+             (SELECT count(*) FROM org_district_schools s WHERE s.district_uid = d.district_uid) AS schools,
+             (SELECT count(*) FROM auth_memberships m WHERE m.scope = 'district' AND m.district_uid = d.district_uid) AS viewers
+      FROM org_districts d ORDER BY d.name`).all()
+  }
+  function createDistrict(nameValue: unknown, actor: Actor) {
+    const name = text(nameValue, '片区名称', 50)
+    return db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM org_districts WHERE name = ?').get(name)) throw new DirectoryError('conflict', '已有同名片区：' + name)
+      const districtUid = randomUUID()
+      db.prepare('INSERT INTO org_districts (district_uid, name, created_at) VALUES (?, ?, ?)').run(districtUid, name, now())
+      record('district', districtUid, 'create', { name }, actor)
+      return districtUid
+    }).immediate()
+  }
+  function renameDistrict(districtUid: string, nameValue: unknown, actor: Actor) {
+    const name = text(nameValue, '片区名称', 50)
+    db.transaction(() => {
+      const current = db.prepare<[string], string>('SELECT name FROM org_districts WHERE district_uid = ?').pluck().get(districtUid)
+      if (!current) throw new DirectoryError('not_found', '片区不存在')
+      if (db.prepare('SELECT 1 FROM org_districts WHERE name = ? AND district_uid <> ?').get(name, districtUid)) throw new DirectoryError('conflict', '已有同名片区：' + name)
+      db.prepare('UPDATE org_districts SET name = ? WHERE district_uid = ?').run(name, districtUid)
+      record('district', districtUid, 'rename', { from: current, to: name }, actor)
+    }).immediate()
+  }
+  // A district can be removed only when it holds no school and no viewer, so nothing silently loses its scope.
+  function deleteDistrict(districtUid: string, actor: Actor) {
+    db.transaction(() => {
+      const found = listDistricts().find(item => item.districtUid === districtUid)
+      if (!found) throw new DirectoryError('not_found', '片区不存在')
+      if (found.schools || found.viewers) throw new DirectoryError('conflict', '片区里还有学校或片区浏览账号，请先移出')
+      db.prepare('DELETE FROM org_districts WHERE district_uid = ?').run(districtUid)
+      record('district', districtUid, 'delete', { name: found.name }, actor)
+    }).immediate()
+  }
+  const schoolsOfDistrict = (districtUid: string) => db.prepare<[string], string>('SELECT school_uid FROM org_district_schools WHERE district_uid = ?').pluck().all(districtUid)
+
+  // ---------------- Accounts ----------------
+  function account(accountUid: string) {
+    const row = db.prepare<[string], { accountUid: string; loginName: string; displayName: string; disabled: number; mustChangePassword: number }>(`
+      SELECT account_uid AS accountUid, login_name AS loginName, display_name AS displayName, disabled, must_change_password AS mustChangePassword
+      FROM auth_accounts WHERE account_uid = ?`).get(accountUid)
+    if (!row) throw new DirectoryError('not_found', '账号不存在')
+    return { ...row, disabled: Boolean(row.disabled), mustChangePassword: Boolean(row.mustChangePassword), grants: readAccountGrants(db, accountUid) }
+  }
+  function history(type: 'account' | 'school' | 'district', uid: string) {
+    return db.prepare<[string, string], { action: string; detail: string; actorName: string; occurredAt: number }>(`
+      SELECT action, detail_json AS detail, actor_name AS actorName, occurred_at AS occurredAt FROM audit_admin_events
+      WHERE target_type = ? AND target_uid = ? ORDER BY event_id DESC LIMIT 50`).all(type, uid).map(row => ({ ...row, detail: JSON.parse(row.detail) as unknown }))
+  }
+  // An account the authority may manage at all.
+  function assertManageable(authority: Authority, grants: readonly AccountGrant[]) {
+    if (authority.kind === 'platform') return
+    if (grants.some(grant => grant.scope !== 'school')) throw new DirectoryError('forbidden', '这个账号有教育局或平台岗位，只有平台管理员能修改')
+    if (authority.kind === 'school' && grants.some(grant => grant.schoolUid !== authority.schoolUid)) {
+      throw new DirectoryError('forbidden', '这个账号也在别的学校任职，请联系教育局或平台管理员修改')
+    }
+  }
+  function assertGrantable(authority: Authority, grant: { scope: GrantScope; role: string; schoolUid: string | null; districtUid?: string | null }) {
+    if (!isRoleForScope(grant.scope, grant.role)) throw new DirectoryError('invalid', '岗位与范围不匹配')
+    if (grant.scope === 'school') {
+      if (!grant.schoolUid || !db.prepare('SELECT 1 FROM org_schools WHERE school_uid = ?').get(grant.schoolUid)) throw new DirectoryError('not_found', '学校不存在')
+      if (authority.kind === 'school' && grant.schoolUid !== authority.schoolUid) throw new DirectoryError('forbidden', '只能给本校岗位')
+      return
+    }
+    if (authority.kind !== 'platform') throw new DirectoryError('forbidden', '只有平台管理员能授予教育局、片区或平台岗位')
+    if (grant.scope === 'district' && (!grant.districtUid || !db.prepare('SELECT 1 FROM org_districts WHERE district_uid = ?').get(grant.districtUid))) {
+      throw new DirectoryError('not_found', '片区不存在')
+    }
+  }
+  type GrantInput = { scope: GrantScope; role: string; schoolUid?: string | null; districtUid?: string | null }
+  const normalizeGrants = (grants: readonly GrantInput[]): AccountGrant[] => {
+    const seen = new Set<string>()
+    const result: AccountGrant[] = []
+    for (const grant of grants) {
+      if (!grant || typeof grant !== 'object' || typeof grant.scope !== 'string' || typeof grant.role !== 'string') throw new DirectoryError('invalid', '岗位格式不正确')
+      const normalized: AccountGrant = { scope: grant.scope, role: grant.role, schoolUid: grant.scope === 'school' ? grant.schoolUid ?? null : null,
+        ...(grant.scope === 'district' ? { districtUid: grant.districtUid ?? null } : {}), validFrom: 0, validUntil: null }
+      const key = JSON.stringify([normalized.scope, normalized.schoolUid, normalized.districtUid ?? null, normalized.role])
+      if (!seen.has(key)) { seen.add(key); result.push(normalized) }
+    }
+    return result
+  }
+  const enabledPlatformAdmins = (except: string) => db.prepare<[string], number>(`SELECT count(DISTINCT a.account_uid) FROM auth_accounts a
+    JOIN auth_memberships m ON m.account_uid = a.account_uid AND m.scope = 'platform' AND m.role = 'platform_admin'
+    WHERE a.disabled = 0 AND a.account_uid <> ?`).pluck().get(except) ?? 0
+
+  function createAccount(authority: Authority, input: { loginName: unknown; displayName?: unknown; grants: readonly GrantInput[] }, actor: Actor) {
+    const loginName = typeof input.loginName === 'string' ? input.loginName.trim() : ''
+    if (!/^[A-Za-z0-9._-]{3,64}$/.test(loginName)) throw new DirectoryError('invalid', '登录名为 3 到 64 位字母、数字或 ._-')
+    const displayName = input.displayName === undefined || input.displayName === '' ? loginName : text(input.displayName, '显示名称', 64)
+    const grants = normalizeGrants(input.grants)
+    if (!grants.length) throw new DirectoryError('invalid', '至少选择一个岗位')
+    for (const grant of grants) assertGrantable(authority, grant)
+    const password = initialPassword()
+    return hashNewPassword(password).then(hash => db.transaction(() => {
+      if (db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ?').get(loginName)) throw new DirectoryError('conflict', '登录名已被使用')
+      const accountUid = randomUUID()
+      db.prepare(`INSERT INTO auth_accounts (account_uid, login_name, display_name, password_algorithm, password_hash, disabled, must_change_password)
+        VALUES (?, ?, ?, 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, displayName, hash)
+      db.prepare('INSERT INTO migration_account_id_map (source_system, source_table, source_id, target_uid) VALUES (?, ?, ?, ?)')
+        .run('platform', 'auth_accounts', loginName, accountUid)
+      insertGrants(db, accountUid, grants)
+      record('account', accountUid, 'create', { loginName, displayName, grants: grants.map(({ scope, role, schoolUid, districtUid }) => ({ scope, role, schoolUid, districtUid })) }, actor)
+      return { accountUid, loginName, initialPassword: password }
+    }).immediate())
+  }
+  function updateAccount(authority: Authority, accountUid: string, input: { displayName?: unknown; grants?: readonly GrantInput[] }, actor: Actor) {
+    return db.transaction(() => {
+      const current = account(accountUid)
+      assertManageable(authority, current.grants)
+      const changes: Record<string, unknown> = {}
+      if (input.displayName !== undefined) {
+        const displayName = text(input.displayName, '显示名称', 64)
+        if (displayName !== current.displayName) {
+          db.prepare('UPDATE auth_accounts SET display_name = ? WHERE account_uid = ?').run(displayName, accountUid)
+          changes.displayName = { from: current.displayName, to: displayName }
+        }
+      }
+      if (input.grants) {
+        let grants = normalizeGrants(input.grants)
+        // A school administrator edits only this school's posts; the account's posts elsewhere (there are none, see
+        // assertManageable) are never touched.
+        if (authority.kind === 'school') grants = grants.filter(grant => grant.scope === 'school' && grant.schoolUid === authority.schoolUid)
+        for (const grant of grants) assertGrantable(authority, grant)
+        if (!grants.length) throw new DirectoryError('invalid', '至少保留一个岗位；不再使用的账号请禁用')
+        if (accountUid === actor.accountUid && current.grants.some(grant => grant.role === 'platform_admin') && !grants.some(grant => grant.role === 'platform_admin')) {
+          throw new DirectoryError('forbidden', '不能取消自己的平台管理员岗位')
+        }
+        if (current.grants.some(grant => grant.role === 'platform_admin') && !grants.some(grant => grant.role === 'platform_admin') && !enabledPlatformAdmins(accountUid)) {
+          throw new DirectoryError('forbidden', '这是最后一个平台管理员，不能取消')
+        }
+        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(accountUid)
+        insertGrants(db, accountUid, grants)
+        // Posts changed: sessions in use are ended so the new posts take effect at once.
+        db.prepare('UPDATE auth_accounts SET credential_version = credential_version + 1 WHERE account_uid = ?').run(accountUid)
+        changes.grants = { from: current.grants.map(({ scope, role, schoolUid, districtUid }) => ({ scope, role, schoolUid, districtUid: districtUid ?? null })),
+          to: grants.map(({ scope, role, schoolUid, districtUid }) => ({ scope, role, schoolUid, districtUid: districtUid ?? null })) }
+      }
+      if (Object.keys(changes).length) record('account', accountUid, 'update', changes, actor)
+      return account(accountUid)
+    }).immediate()
+  }
+  async function resetPassword(authority: Authority, accountUid: string, actor: Actor) {
+    const current = account(accountUid)
+    assertManageable(authority, current.grants)
+    if (accountUid === actor.accountUid) throw new DirectoryError('forbidden', '自己的密码请在右上角“修改密码”里改')
+    const password = initialPassword()
+    const hash = await hashNewPassword(password)
+    db.transaction(() => {
+      db.prepare(`UPDATE auth_accounts SET password_algorithm = 'bcrypt', password_hash = ?, must_change_password = 1, credential_version = credential_version + 1
+        WHERE account_uid = ?`).run(hash, accountUid)
+      record('account', accountUid, 'reset_password', {}, actor)
+    }).immediate()
+    return { loginName: current.loginName, initialPassword: password }
+  }
+  function setDisabled(authority: Authority, accountUid: string, disabled: boolean, actor: Actor) {
+    db.transaction(() => {
+      const current = account(accountUid)
+      assertManageable(authority, current.grants)
+      if (disabled && accountUid === actor.accountUid) throw new DirectoryError('forbidden', '不能禁用自己的账号')
+      if (disabled && current.grants.some(grant => grant.role === 'platform_admin') && !enabledPlatformAdmins(accountUid)) {
+        throw new DirectoryError('forbidden', '不能禁用最后一个平台管理员')
+      }
+      if (current.disabled === disabled) return
+      db.prepare('UPDATE auth_accounts SET disabled = ?, credential_version = credential_version + 1 WHERE account_uid = ?').run(Number(disabled), accountUid)
+      record('account', accountUid, disabled ? 'disable' : 'enable', {}, actor)
+    }).immediate()
+  }
+  // Accounts a school administrator sees: everyone holding a post at the school.
+  function accountsOfSchool(schoolUid: string) {
+    return db.prepare<[string], string>("SELECT DISTINCT account_uid FROM auth_memberships WHERE scope = 'school' AND school_uid = ? ").pluck().all(schoolUid).map(account)
+      .sort((a, b) => a.loginName.localeCompare(b.loginName))
+  }
+
+  return { createSchool, updateSchool, listDistricts, createDistrict, renameDistrict, deleteDistrict, schoolsOfDistrict,
+    account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, schoolRoles }
+}

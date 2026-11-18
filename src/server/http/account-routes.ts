@@ -2,7 +2,8 @@ import { randomBytes } from 'node:crypto'
 import express, { type RequestHandler } from 'express'
 import { readSession } from '../auth/sessions.js'
 import { canManageBureauSchools } from '../bureau/school-registry.js'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { createDirectory, DirectoryError, editableSchemes, type Authority } from '../admin/directory.js'
 import { buildAccountImportPreview, importAccounts } from '../auth/account-preview.js'
 import { isRoleForScope, readAccountByLoginName, setAccountDisabled, storeImportedAccount } from '../auth/accounts.js'
 import { hashNewPassword } from '../auth/legacy-passwords.js'
@@ -52,17 +53,17 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
   }
 
   router.get('/', gate, (_request, response) => {
-    const rows = db.prepare<[], { accountUid: string; loginName: string; displayName: string; disabled: number; mustChangePassword: number; schoolUid: string | null; scope: string; role: string }>(`
+    const rows = db.prepare<[], { accountUid: string; loginName: string; displayName: string; disabled: number; mustChangePassword: number; schoolUid: string | null; districtUid: string | null; scope: string; role: string }>(`
       SELECT a.account_uid AS accountUid, a.login_name AS loginName, a.display_name AS displayName,
-             a.disabled, a.must_change_password AS mustChangePassword, m.school_uid AS schoolUid, m.scope, m.role
+             a.disabled, a.must_change_password AS mustChangePassword, m.school_uid AS schoolUid, ${hasPlatformMigration(db, 27) ? 'm.district_uid' : 'NULL'} AS districtUid, m.scope, m.role
       FROM auth_accounts a
       LEFT JOIN auth_memberships m ON m.account_uid = a.account_uid
       ORDER BY a.login_name, m.scope, m.school_uid, m.role`).all()
-    const accounts = new Map<string, { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: { scope: string; schoolUid: string | null; role: string }[] }>()
+    const accounts = new Map<string, { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: { scope: string; schoolUid: string | null; districtUid?: string; role: string }[] }>()
     for (const row of rows) {
       let account = accounts.get(row.accountUid)
       if (!account) { account = { accountUid: row.accountUid, loginName: row.loginName, displayName: row.displayName, disabled: Boolean(row.disabled), mustChangePassword: Boolean(row.mustChangePassword), grants: [] }; accounts.set(row.accountUid, account) }
-      if (row.scope) account.grants.push({ scope: row.scope, schoolUid: row.schoolUid, role: row.role })
+      if (row.scope) account.grants.push({ scope: row.scope, schoolUid: row.schoolUid, ...(row.districtUid ? { districtUid: row.districtUid } : {}), role: row.role })
     }
     response.json({ accounts: [...accounts.values()] })
   })
@@ -109,7 +110,7 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
   })
 
   router.get('/schools', gate, (_request, response) => {
-    response.json({ schools: listPlatformSchools(db), canVerify: response.locals.vendor === true && schoolVerificationAvailable(db) })
+    response.json({ schools: listPlatformSchools(db), canVerify: response.locals.vendor === true && schoolVerificationAvailable(db), platformAdmin: response.locals.vendor === true, canEdit: hasPlatformMigration(db, 27) })
   })
 
   router.get('/schools/:schoolUid/verification-events', gate, (request, response) => {
@@ -166,6 +167,55 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
   router.post('/temporary-password', gate, writeGuard, express.json({ limit: '4kb', inflate: false }), (_request, response) => {
     response.json({ password: randomBytes(18).toString('base64url').replace(/[^A-Za-z0-9]/g, '').slice(0, 16) })
   })
+
+  // ---- 2026-11-18: districts, school information and full account management (migration 027) ----
+  if (hasPlatformMigration(db, 27)) {
+    const directory = createDirectory(db, now)
+    const status = { not_found: 404, conflict: 409, invalid: 400, forbidden: 403 } as const
+    const json = express.json({ limit: '16kb', inflate: false })
+    const actor = (response: Parameters<RequestHandler>[1]) => ({ accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) })
+    const authority = (response: Parameters<RequestHandler>[1]): Authority => response.locals.vendor === true ? { kind: 'platform' } : { kind: 'region' }
+    const handle = (work: (request: Parameters<RequestHandler>[0], response: Parameters<RequestHandler>[1]) => unknown): RequestHandler => async (request, response, next) => {
+      try { response.json(await work(request, response) ?? { ok: true }) } catch (error) {
+        if (error instanceof DirectoryError) response.status(status[error.code]).json({ error: error.code, message: error.message })
+        else next(error)
+      }
+    }
+    const body = (request: Parameters<RequestHandler>[0]) => (request.body ?? {}) as Record<string, unknown>
+    const codesOf = (value: unknown) => {
+      if (value === undefined) return undefined
+      if (!value || typeof value !== 'object') throw new DirectoryError('invalid', '编码格式不正确')
+      return Object.fromEntries(Object.entries(value as Record<string, unknown>).filter(([key]) => (editableSchemes as readonly string[]).includes(key))
+        .map(([key, code]) => [key, code === null || code === '' ? null : String(code)]))
+    }
+    const districtOf = (value: unknown) => value === undefined ? undefined : value === null || value === '' ? null : String(value)
+
+    router.get('/districts', gate, handle(() => ({ districts: directory.listDistricts() })))
+    router.post('/districts', gate, writeGuard, json, handle((request, response) => ({ districtUid: directory.createDistrict(body(request).name, actor(response)) })))
+    router.put('/districts/:districtUid', gate, writeGuard, json, handle((request, response) => directory.renameDistrict(String(request.params.districtUid), body(request).name, actor(response))))
+    router.delete('/districts/:districtUid', gate, writeGuard, handle((request, response) => directory.deleteDistrict(String(request.params.districtUid), actor(response))))
+
+    router.post('/schools', gate, writeGuard, json, handle((request, response) => {
+      const input = body(request)
+      return { schoolUid: directory.createSchool({ name: input.name, codes: codesOf(input.codes), districtUid: districtOf(input.districtUid) }, actor(response)) }
+    }))
+    router.put('/schools/:schoolUid', gate, writeGuard, json, handle((request, response) => {
+      const input = body(request)
+      return { changes: directory.updateSchool(String(request.params.schoolUid), { name: input.name, status: input.status, codes: codesOf(input.codes), districtUid: districtOf(input.districtUid) }, actor(response)) }
+    }))
+    router.get('/schools/:schoolUid/history', gate, handle(request => ({ events: directory.history('school', String(request.params.schoolUid)) })))
+
+    router.post('/new', gate, writeGuard, json, handle((request, response) => {
+      const input = body(request)
+      return directory.createAccount(authority(response), { loginName: input.loginName, displayName: input.displayName, grants: Array.isArray(input.grants) ? input.grants : [] }, actor(response))
+    }))
+    router.get('/:accountUid', gate, handle(request => ({ account: directory.account(String(request.params.accountUid)), history: directory.history('account', String(request.params.accountUid)) })))
+    router.put('/:accountUid', gate, writeGuard, json, handle((request, response) => {
+      const input = body(request)
+      return { account: directory.updateAccount(authority(response), String(request.params.accountUid), { displayName: input.displayName, grants: Array.isArray(input.grants) ? input.grants : undefined }, actor(response)) }
+    }))
+    router.post('/:accountUid/reset-password', gate, writeGuard, handle((request, response) => directory.resetPassword(authority(response), String(request.params.accountUid), actor(response))))
+  }
 
   return router
 }

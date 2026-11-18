@@ -100,6 +100,11 @@ function inspectAccount(db: PlatformDatabase, input: LegacyAccountInput, rowNumb
       continue
     }
     let schoolUid: string | null = null
+    // District grants name a 片区, which a legacy account package cannot carry; they are given in 学校与账号 instead.
+    if ((grant.scope as string) === 'district') {
+      issues.push({ code: 'invalid-grant-scope', grantNumber })
+      continue
+    }
     if (grant.scope === 'school') {
       const source = grant.schoolSource
       schoolUid = validSource(source) ? schoolBySource.get(source.system, source.table, source.id) ?? null : null

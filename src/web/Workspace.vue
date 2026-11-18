@@ -2,6 +2,8 @@
 import { computed, nextTick, ref, watch } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
 import AccountAdmin from './AccountAdmin.vue'
+import SchoolOverview from './SchoolOverview.vue'
+import StatsPage from './StatsPage.vue'
 import DialogHost from './DialogHost.vue'
 import ToastHost from './ToastHost.vue'
 import BureauArchive from './BureauArchive.vue'
@@ -31,6 +33,7 @@ const roleNames: Record<string, string> = {
   school_academic: '教务', school_finance: '财务', teacher: '教师',
   bureau_admin: '教育局报表管理员', bureau_operator: '教育局报表操作员',
   fund_admin: '经费年报管理员', fund_operator: '经费年报操作员', platform_admin: '平台管理员',
+  bureau_viewer: '教育局浏览员', district_viewer: '片区浏览员',
 }
 const roleName = (role: string) => roleNames[role] ?? role
 const contextKey = (grant: PortalGrant) => grant.scope === 'school' ? 'school:' + grant.schoolUid : grant.scope
@@ -38,12 +41,16 @@ const contextKey = (grant: PortalGrant) => grant.scope === 'school' ? 'school:' 
 // ---- Region and platform tools ----
 interface Tool { key: string; label: string; description: string; enabled: boolean }
 const tools = computed<Tool[]>(() => [
+  // The platform administrator's main job is schools and accounts, so it comes first for them.
+  ...(props.data.platformAdmin ? [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }] : []),
+  { key: 'overview', label: '各校概况', description: '各校在册人数、在职退休、编制和账号，可按片区查看。只读。', enabled: props.data.viewer === true },
+  { key: 'stats', label: '统计分析', description: '全县或片区的人事统计报表与自定义透视，可按学校分列、导出。只读。', enabled: props.data.viewer === true },
   { key: 'archive', label: '教育局报表', description: '查阅各校上报的报表、月度统计、财务汇总和监管概览。', enabled: props.data.bureauArchive === true },
   { key: 'collect', label: '监管代填', description: '为单独填报的学校代填报表。', enabled: props.data.bureauCollect === true },
   { key: 'schools', label: '学校与备份管理', description: '维护上报学校、校级密钥和数据备份。', enabled: props.data.bureauSchools === true },
   { key: 'forms', label: '表格与字段', description: '维护登记表和导出表的字段名称。', enabled: props.data.bureauSchools === true },
   { key: 'fund', label: '经费年报采集', description: '管理采集名单、合并关系和填报进度。', enabled: props.data.fundAdmin === true },
-  { key: 'accounts', label: '学校与账号', description: '查看学校、建学校账号、确认待核实学校。', enabled: props.data.accountAdmin === true },
+  ...(props.data.platformAdmin ? [] : [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }]),
 ].filter(tool => tool.enabled))
 
 // ---- School context: from the address when on a school page, otherwise the remembered or first school ----
@@ -168,7 +175,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
             :href="'/w/school/' + encodeURIComponent(school?.uid ?? '') + '/' + page.key" @click.prevent="openSchoolPage(page)">{{ page.label }}</a>
         </template>
         <template v-if="tools.length">
-          <p class="nav-group">地区管理</p>
+          <p class="nav-group">教育局与平台</p>
           <a v-for="tool in tools" :key="tool.key" class="nav-item" :class="{ current: openTool?.key === tool.key }" :aria-current="openTool?.key === tool.key ? 'page' : undefined"
             :href="'/w/tools/' + tool.key" @click.prevent="go({ name: 'tool', tool: tool.key })">{{ tool.label }}</a>
         </template>
@@ -182,6 +189,8 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <FundAdmin v-else-if="openTool?.key === 'fund'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <FormFields v-else-if="openTool?.key === 'forms'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <AccountAdmin v-else-if="openTool?.key === 'accounts'" @close="go({ name: 'home' })" @expired="emit('expired')" />
+        <SchoolOverview v-else-if="openTool?.key === 'overview'" @close="go({ name: 'home' })" @expired="emit('expired')" />
+        <section v-else-if="openTool?.key === 'stats'" class="ui-panel stats-tool"><StatsPage base="/api/platform/view" :multi-school="true" title="统计分析" @close="go({ name: 'home' })" @expired="emit('expired')" /></section>
         <SchoolPageHost v-else-if="openPage && school && actingRole" :key="school.uid + ':' + openPage.key" :school-uid="school.uid" :school-name="school.name"
           :page-key="openPage.key" :read-only="readOnlyPage" :roles="[actingRole]" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <template v-else>
@@ -207,7 +216,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
             </ul>
           </section>
           <section v-if="tools.length" class="home-group" aria-labelledby="group-tools">
-            <h2 id="group-tools">地区管理</h2>
+            <h2 id="group-tools">教育局与平台</h2>
             <ul class="school-page-list">
               <li v-for="tool in tools" :key="tool.key">
                 <button type="button" class="service-card" :disabled="busy" @click="go({ name: 'tool', tool: tool.key })">
@@ -241,6 +250,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
 .nav-item.current { background: var(--ui-brand-soft); color: var(--ui-brand); font-weight: 600; border-left-color: var(--ui-brand); }
 .portal-main { width: auto; margin: 0; min-width: 0; }
 .home-group { margin-top: 18px; }
+.stats-tool { padding: 1rem; }
 .recent-list { display: flex; flex-wrap: wrap; gap: 8px; }
 .recent-chip { border: 1px solid var(--ui-border); background: var(--ui-surface); border-radius: 999px; padding: 6px 14px; font: inherit; cursor: pointer; color: var(--ui-text); }
 .recent-chip:hover { border-color: var(--ui-brand); color: var(--ui-brand); }

@@ -1,20 +1,25 @@
 import { randomUUID } from 'node:crypto'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import type { SchoolSource } from '../schools.js'
 import { legacyPasswordAlgorithm, type PasswordAlgorithm } from './legacy-passwords.js'
 
 export type LegacySource = SchoolSource
-export type GrantScope = 'school' | 'region' | 'platform'
+export type GrantScope = 'school' | 'region' | 'district' | 'platform'
 
 const rolesByScope: Record<GrantScope, readonly string[]> = {
   school: ['school_admin', 'approver', 'school_hr', 'school_academic', 'school_finance', 'teacher'],
-  region: ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator'],
+  // bureau_viewer (migration 027): reads and exports every school's information and statistics, changes nothing.
+  region: ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator', 'bureau_viewer'],
+  // district_viewer (migration 027): the same, limited to the schools of one 片区.
+  district: ['district_viewer'],
   platform: ['platform_admin'],
 }
 
 export interface AccountGrant {
   scope: GrantScope
   schoolUid: string | null
+  // Set only for the district scope (migration 027); null for every other grant.
+  districtUid?: string | null
   role: string
   validFrom: number
   validUntil: number | null
@@ -58,18 +63,21 @@ export function readAccountBySource(db: PlatformDatabase, source: LegacySource):
 }
 
 export function readAccountGrants(db: PlatformDatabase, accountUid: string, asOf?: number): AccountGrant[] {
+  const district = hasPlatformMigration(db, 27) ? 'm.district_uid' : 'NULL'
   const select = `
-    SELECT m.scope, m.school_uid AS schoolUid, m.role, m.valid_from AS validFrom, m.valid_until AS validUntil
+    SELECT m.scope, m.school_uid AS schoolUid, ${district} AS districtUid, m.role, m.valid_from AS validFrom, m.valid_until AS validUntil
     FROM auth_memberships m WHERE m.account_uid = ?
   `
   const order = ' ORDER BY m.scope, m.school_uid, m.role'
-  if (asOf === undefined) return db.prepare<[string], AccountGrant>(select + order).all(accountUid)
-  return db.prepare<[string, number, number], AccountGrant>(select + `
+  // A grant carries districtUid only when it is a district grant, so every other grant keeps its earlier shape.
+  const shape = (rows: AccountGrant[]) => rows.map(({ districtUid, ...grant }) => districtUid ? { ...grant, districtUid } : grant)
+  if (asOf === undefined) return shape(db.prepare<[string], AccountGrant>(select + order).all(accountUid))
+  return shape(db.prepare<[string, number, number], AccountGrant>(select + `
     AND m.valid_from <= ? AND (m.valid_until IS NULL OR m.valid_until > ?)
     AND (m.scope <> 'school' OR EXISTS (
       SELECT 1 FROM org_schools s WHERE s.school_uid = m.school_uid AND s.status <> 'inactive'
     ))
-  ` + order).all(accountUid, asOf, asOf)
+  ` + order).all(accountUid, asOf, asOf))
 }
 
 type ImportedAccount = Omit<AccountCredentials, 'accountUid' | 'credentialVersion'>
@@ -88,14 +96,20 @@ export function storeImportedAccount(
     db.prepare(`
       INSERT INTO migration_account_id_map (source_system, source_table, source_id, target_uid) VALUES (?, ?, ?, ?)
     `).run(source.system, source.table, source.id, accountUid)
-    const insert = db.prepare(`
-      INSERT INTO auth_memberships (account_uid, scope, school_uid, role, valid_from, valid_until)
-      VALUES (?, ?, ?, ?, ?, ?)
-    `)
-    for (const grant of grants) {
-      insert.run(accountUid, grant.scope, grant.schoolUid, grant.role, grant.validFrom, grant.validUntil)
-    }
+    insertGrants(db, accountUid, grants)
   }).immediate()
+}
+
+// Writes grants for one account; the district column exists only from migration 027.
+export function insertGrants(db: PlatformDatabase, accountUid: string, grants: readonly AccountGrant[]) {
+  if (hasPlatformMigration(db, 27)) {
+    const insert = db.prepare('INSERT INTO auth_memberships (account_uid, scope, school_uid, district_uid, role, valid_from, valid_until) VALUES (?, ?, ?, ?, ?, ?, ?)')
+    for (const grant of grants) insert.run(accountUid, grant.scope, grant.schoolUid, grant.districtUid ?? null, grant.role, grant.validFrom, grant.validUntil)
+    return
+  }
+  if (grants.some(grant => grant.scope === 'district')) throw new Error('District grants need migration 027')
+  const insert = db.prepare('INSERT INTO auth_memberships (account_uid, scope, school_uid, role, valid_from, valid_until) VALUES (?, ?, ?, ?, ?, ?)')
+  for (const grant of grants) insert.run(accountUid, grant.scope, grant.schoolUid, grant.role, grant.validFrom, grant.validUntil)
 }
 
 export function replaceAccountCredential(db: PlatformDatabase, accountUid: string, passwordHash: string): void {

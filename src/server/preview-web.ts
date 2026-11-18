@@ -101,6 +101,25 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
         .run('preview-v' + n, 'preview-r' + n, JSON.stringify({ kind, values, status: 'confirmed', datePrecision: 'day', validFrom: '2020-01-01', validTo: null }), '0'.repeat(64))
     }
   }
+  // A fictional 片区 with the first school, a county-wide viewer and a district viewer, and 人事信息 rows for 统计分析.
+  db.prepare("INSERT INTO org_districts (district_uid, name, created_at) VALUES ('preview-east', '示例东片', 0)").run()
+  db.prepare("INSERT INTO org_district_schools (district_uid, school_uid) VALUES ('preview-east', 'preview-primary')").run()
+  importAccounts(db, { regionUid, rows: [{ source: { system: 'preview', table: 'users', id: 'viewer' }, loginName: 'portal-viewer', displayName: '示例教育局浏览员',
+    passwordHash, disabled: false, mustChangePassword, grants: [{ scope: 'region', role: 'bureau_viewer' }] },
+  { source: { system: 'preview', table: 'users', id: 'district' }, loginName: 'portal-district', displayName: '示例片区浏览员', passwordHash, disabled: false, mustChangePassword,
+    grants: [{ scope: 'region', role: 'bureau_viewer' }] }] })
+  // A legacy account package cannot carry district posts, so the district viewer's post is set directly for the preview.
+  db.prepare(`UPDATE auth_memberships SET scope = 'district', district_uid = 'preview-east', role = 'district_viewer'
+    WHERE account_uid = (SELECT account_uid FROM auth_accounts WHERE login_name = 'portal-district')`).run()
+  const hrInfo = [
+    ['preview-primary', '虚构甲老师', '女', '本科', '1990-01-01', '一级教师', '在职'], ['preview-primary', '虚构乙老师', '男', '专科', '1985-06-01', '二级教师', '在职'],
+    ['preview-primary', '虚构丙老师', '男', '本科', '1960-03-01', '高级教师', '退休'], ['preview-secondary', '虚构丁老师', '女', '硕士研究生', '1993-09-01', '一级教师', '在职'],
+    ['preview-secondary', '虚构戊老师', '女', '本科', '1988-11-01', '高级教师', '在职'],
+  ]
+  hrInfo.forEach(([school, name, gender, education, birth, title, status], index) => db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
+    VALUES (?, ?, '人事信息', ?, NULL, ?, 1, 'preview', '2026-11-01')`).run('preview-hr-' + index, school, 'r' + index,
+    JSON.stringify({ 姓名: name, 性别: gender, 最高学历: education, 出生日期: birth, 职称: title, 人员状态: status, 民族: '汉族', 政治面貌: index % 2 ? '中共党员' : '群众', 参加工作时间: '2012-09-01' })))
+
   // A fictional published payroll month and the teacher account tied to 虚构甲老师, for the "我的工资" page.
   const rows = staff.map(([name, identity], index) => ({ identity, name, category: '在职', batch: '第一批', values: { 人员编号: 'P00' + (index + 1), 应发工资: 6200 - index * 300, 实发工资: 5000 - index * 250 } }))
   db.prepare("INSERT INTO payroll_web_publications (uid, school_uid, period, source_hash, data_json, actor_account_uid, created_at) VALUES ('preview-pub', 'preview-primary', '2026-10', ?, ?, NULL, '2026-11-01T02:00:00.000Z')")
@@ -121,7 +140,7 @@ if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) |
 const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 26)
+const db = openPlatformDatabase(':memory:', 27)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 const attachmentDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-attachments-'))

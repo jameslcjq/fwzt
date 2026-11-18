@@ -1,4 +1,5 @@
 import express, { type CookieOptions, type ErrorRequestHandler, type RequestHandler } from 'express'
+import { canViewSchools } from '../admin/overview.js'
 import { changeSessionPassword, readSession, revokeSession, startSession } from '../auth/sessions.js'
 import { canReadBureauArchive } from '../bureau/report-archive.js'
 import { canCollectBureauForms } from '../bureau/public-form-preview.js'
@@ -183,6 +184,8 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       ...(fundAdmin && canManageBureauSchools(workspace.session.grants) ? { fundAdmin: true } : {}),
       ...(bureauBackup && canManageBureauSchools(workspace.session.grants) ? { bureauBackup: true } : {}),
       ...(canManageBureauSchools(workspace.session.grants) ? { accountAdmin: true } : {}),
+      ...(canViewSchools(workspace.session.grants) ? { viewer: true } : {}),
+      ...(workspace.session.grants.some(grant => grant.role === 'platform_admin') ? { platformAdmin: true } : {}),
     })
   })
   router.post('/logout', requireOrigin, (request, response) => {
