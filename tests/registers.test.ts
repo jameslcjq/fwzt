@@ -11,6 +11,7 @@ import type { ProfileRecord } from '../src/server/people/profile-records.js'
 import { deriveRegionKeys } from '../src/server/people/region-keys.js'
 import { exportRegister, parseTeachingLine, readDate, type PersonFile } from '../src/server/people/registers.js'
 import { initializeRegion } from '../src/server/regions.js'
+import { loadStatRows } from '../src/server/stats/service.js'
 import { registerSchool } from '../src/server/schools.js'
 import { request } from './support/http-fixture.js'
 
@@ -177,4 +178,20 @@ test('附件4 updates by school and name: shared names are chosen by hand, writt
   assert.equal(employment.工作性质, '国干', 'the custom field 工作性质 is filled')
   assert.equal(db.prepare<[string], number>("SELECT count(*) FROM hr_records WHERE person_uid = ?").pluck().get(row.candidates[0].personUid), 0, 'the other person of the same name is untouched')
   assert.equal(db.prepare<[], string>("SELECT status FROM hr_registration_batches").pluck().get(), 'applied')
+})
+
+test('statistics read the HR archive first, keep payroll-only fields from the migrated row, and fall back per school', async t => {
+  const { db, upload } = await setup(t)
+  registerSchool(db, { uid: 's2', name: '虚构二校', sources: [school('2')], identifiers: [{ scheme: 'finance_code', value: '100002' }] })
+  const worksheet = (schoolUid: string, n: number, values: Record<string, string>) => db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
+    VALUES (?, ?, '人事信息', ?, NULL, ?, 1, 'tester', 'x')`).run('w' + n, schoolUid, 'r' + n, JSON.stringify(values))
+  worksheet('s1', 1, { 姓名: '虚构甲', 身份证号码: alice, 性别: '男', 薪级: '20级', 人员状态: '在职' })
+  worksheet('s1', 2, { 姓名: '只在迁入数据里', 人员状态: '在职' })
+  worksheet('s2', 3, { 姓名: '虚构二校人', 人员状态: '在职', 性别: '女' })
+  await upload('basicInfo/import-apply', await exportRegister('basicInfo', fictionalPeople(), '虚构学校', 2025, db, () => now), '?mode=initial')
+  const { rows, sources } = loadStatRows(db, ['s1', 's2'])
+  assert.deepEqual(sources, { archiveSchools: 1, worksheetSchools: 1 })
+  assert.deepEqual(rows.map(row => [row.school, row.values.姓名]), [['虚构二校', '虚构二校人'], ['虚构学校', '虚构甲'], ['虚构学校', '虚构乙']], 'the archive is the roll of a school that has one')
+  const first = rows.find(row => row.values.姓名 === '虚构甲')?.values ?? {}
+  assert.deepEqual([first.性别, first.薪级, first.最高学历, first.职称, first.人员状态], ['女', '20级', '本科', '一级教师', '在职'], 'archive values win; 薪级 stays from the migrated row')
 })
