@@ -5,7 +5,6 @@ import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { assessmentGrades } from '../../shared/assessment.js'
 import { AssessmentConflictError, AssessmentFinalizedError, createAssessments, type AssessmentInput } from '../people/assessments.js'
 import { buildAssessmentRegister } from '../people/assessment-register.js'
-import { AssessmentImportError, readAssessmentImport } from '../people/assessment-import.js'
 import { chineseDate, styleRegisterSheet } from '../people/register-style.js'
 import { buildBasicInfoRegister } from '../people/basic-info-register.js'
 import ExcelJS from 'exceljs'
@@ -250,24 +249,6 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const body = request.body as { year?: unknown; finalized?: unknown; reason?: unknown } | null
       if (!body || typeof body !== 'object' || typeof body.finalized !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(assessments.setFinalized(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.finalized, typeof body.reason === 'string' ? body.reason : undefined))
-    })
-    // D-52: read a filled-in 附件 4 (.xlsx, raw request body) and match it to this year's people by name. Nothing is saved;
-    // the page shows the result and applies the chosen rows through POST /assessments.
-    router.post('/assessments/import-preview', gate.requireSchool(assessWriters, 'hr', true), express.raw({ type: () => true, limit: '5mb' }), async (request, response, next) => {
-      try {
-        const year = Number(request.query.year)
-        if (!Buffer.isBuffer(request.body) || !request.body.length) { response.status(400).json({ error: 'invalid_body', message: '请选择考核结果登记表文件' }); return }
-        const basic = db.prepare<[string], string>("SELECT values_json FROM hr_records WHERE person_uid = ? AND kind = 'basic' AND status <> 'voided' ORDER BY revision DESC LIMIT 1").pluck()
-        const hint = (personUid: string) => {
-          const values = JSON.parse(basic.get(personUid) ?? '{}') as Record<string, unknown>
-          return [values.出生日期 ? '出生 ' + String(values.出生日期) : '', values.参加工作时间 ? '参加工作 ' + String(values.参加工作时间) : ''].filter(Boolean).join('，')
-        }
-        const people = assessments.list(access(response).school.schoolUid, year).rows.map(row => ({ personUid: row.personUid, name: row.name, hint: hint(row.personUid) }))
-        response.json({ year, ...(await readAssessmentImport(request.body, people)) })
-      } catch (error) {
-        if (error instanceof AssessmentImportError) { response.status(400).json({ error: 'rejected', message: error.message }); return }
-        next(error)
-      }
     })
     // The bureau's registration form (附件 4): pulled from the records the school already keeps, plus the settled grade.
     router.get('/assessments/register', gate.requireSchool(readers, 'hr'), async (request, response) => {

@@ -2,7 +2,6 @@ import assert from 'node:assert/strict'
 import { pbkdf2Sync, randomBytes } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
 import ExcelJS from 'exceljs'
-import { readAssessmentImport } from '../src/server/people/assessment-import.js'
 import { importAccounts } from '../src/server/auth/account-preview.js'
 import { startSession } from '../src/server/auth/sessions.js'
 import { openPlatformDatabase } from '../src/server/database.js'
@@ -150,51 +149,6 @@ test('the register export has the bureau form shape with the grade filled in', a
   assert.equal(register.columns.length, 21)
   assert.deepEqual([register.rows.length, register.rows[0].name, register.rows[0].grade], [1, '虚构甲', '优秀'])
   assert.equal(register.rows[0].seq, 1)
-})
-
-async function formWorkbook(rows: (string | null)[][]) {
-  const workbook = new ExcelJS.Workbook()
-  const sheet = workbook.addWorksheet('结果表')
-  sheet.addRow(['虚构学校 2024 年度考核结果登记表'])
-  sheet.addRow(['单位（盖公章）：虚构学校'])
-  sheet.addRow(['序号', '姓 名', '性别', '考核等次', '备注'])
-  rows.forEach((row, index) => sheet.addRow([index + 1, ...row]))
-  return Buffer.from(await workbook.xlsx.writeBuffer())
-}
-
-test('D-52: a filled-in form is matched by name; shared names, unknown names, bad or missing grades are reported, nothing is saved', async () => {
-  const people = [{ personUid: 'p1', name: '虚构甲' }, { personUid: 'p2', name: '虚构乙' }, { personUid: 'p3', name: '虚构乙' }, { personUid: 'p4', name: '虚构丁' }]
-  const data = await formWorkbook([['虚构 甲', '男', '优秀', null], ['虚构乙', '女', '合格', null], ['虚构戊', '女', '合格', null], ['虚构丁', '男', '称职', '病假'],
-    ['虚构甲', '男', '合格', null], ['虚构己', '男', null, null]])
-  const result = await readAssessmentImport(data, people)
-  assert.equal(result.sheet, '结果表')
-  assert.deepEqual(result.rows.map(row => [row.rowNumber, row.name, row.grade, row.status, row.personUid, row.candidates.length]), [
-    [4, '虚构甲', '优秀', 'matched', 'p1', 1], [5, '虚构乙', '合格', 'ambiguous', null, 2], [6, '虚构戊', '合格', 'unknown_person', null, 0],
-    [7, '虚构丁', '合格', 'matched', 'p4', 1], [8, '虚构甲', '合格', 'duplicate', null, 1], [9, '虚构己', null, 'no_grade', null, 0],
-  ])
-  assert.equal(result.rows[3].remark, '病假')
-  const bad = await readAssessmentImport(await formWorkbook([['虚构甲', '男', '良好', null]]), people)
-  assert.equal(bad.rows[0].status, 'bad_grade')
-  await assert.rejects(readAssessmentImport(Buffer.from([0xd0, 0xcf, 0x11, 0xe0]), people), /另存为/)
-  const noHeader = new ExcelJS.Workbook()
-  noHeader.addWorksheet('x').addRow(['随便', '内容'])
-  await assert.rejects(readAssessmentImport(Buffer.from(await noHeader.xlsx.writeBuffer()), people), /没有找到/)
-})
-
-test('D-52: the import preview runs for writers only and the matched rows save through the normal rules', async t => {
-  const { app, login, personUid } = await setup(t)
-  const [hr, fin] = await Promise.all([login('hr1'), login('fin1')])
-  const data = await formWorkbook([['虚构甲', '男', '优秀', null], ['虚构乙', '女', '合格', null]])
-  const preview = (headers: Record<string, string>) => request(app, 'POST', base + '/import-preview?year=2024', { ...headers, Origin: origin, 'Content-Type': 'application/octet-stream' }, data)
-  assert.equal((await preview(fin)).status, 403)
-  const result = await preview(hr)
-  assert.equal(result.status, 200)
-  // 虚构乙 is retired, so is not among the people to assess and is reported as unknown.
-  assert.deepEqual(result.body.rows.map((row: { name: string; status: string }) => [row.name, row.status]), [['虚构甲', 'matched'], ['虚构乙', 'unknown_person']])
-  const saved = await request(app, 'POST', base, { ...hr, ...json }, body({ year: 2024, items: [{ personUid: personUid('虚构甲'), grade: '优秀' }] }))
-  assert.equal(saved.status, 200)
-  const listed = await request(app, 'GET', base + '?year=2024', hr)
-  assert.equal(listed.body.rows[0].grade, '优秀')
 })
 
 test('D-52: the exported register is styled for printing and dates the form correctly', async t => {

@@ -4,7 +4,7 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import ToastNotice from './ToastNotice.vue'
 import { askReason, confirmAction } from './dialog'
 import { isRecord } from './api'
-import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api'
+import { describeSchoolError, schoolRequest } from './school-api'
 
 // Annual assessment (年度考核): one grade per person per year. Everyone in the school is assessed except retired staff.
 // Rows start on the school's default grade （新进等未保存者都按此显示）; the operator ticks a batch and sets a grade; only changed rows are sent.
@@ -159,44 +159,6 @@ function showHistory(row: Row) {
   })
 }
 
-// D-52: read a filled-in 附件 4 (.xlsx). Matched rows go into the unsaved edits, so they are reviewed on screen and saved with
-// the normal "保存修改" (which keeps the cap, finalized years and history). Shared names are chosen here; the rest are listed.
-interface ImportRow { rowNumber: number; name: string; grade: string | null; remark: string | null; status: string; personUid: string | null; candidates: { personUid: string; name: string; hint?: string }[] }
-const importRows = ref<ImportRow[] | null>(null)
-const importChoice = reactive<Record<number, string>>({})
-const importInput = ref<HTMLInputElement>()
-const importStatusNames: Record<string, string> = { matched: '已对上', ambiguous: '同名，请选择', unknown_person: '本校应考核人员里没有此人', bad_grade: '等次不认识', no_grade: '没有填等次', duplicate: '表里重复出现' }
-const importProblems = computed(() => importRows.value?.filter(row => row.status !== 'matched' && row.status !== 'ambiguous') ?? [])
-const importAmbiguous = computed(() => importRows.value?.filter(row => row.status === 'ambiguous') ?? [])
-function readImport() {
-  const file = importInput.value?.files?.[0]
-  if (!file) return
-  void run(async () => {
-    const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/assessments/import-preview?year=' + encodeURIComponent(String(year.value)), {
-      method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error', headers: { 'Content-Type': 'application/octet-stream' }, body: file })
-    const data: unknown = response.headers.get('Content-Type')?.startsWith('application/json') ? await response.json() : undefined
-    if (response.status === 401) { emit('expired'); return }
-    if (!response.ok) throw new SchoolApiError(response.status, isRecord(data) && typeof data.error === 'string' ? data.error : 'request_failed', isRecord(data) && typeof data.message === 'string' ? data.message : undefined)
-    if (!isRecord(data) || !Array.isArray(data.rows)) throw new Error('Unexpected import response')
-    importRows.value = data.rows as ImportRow[]
-    for (const key of Object.keys(importChoice)) delete importChoice[Number(key)]
-    let applied = 0
-    for (const row of importRows.value) {
-      if (row.status !== 'matched' || !row.personUid || !row.grade) continue
-      edits[row.personUid] = { grade: row.grade, remark: row.remark ?? edits[row.personUid]?.remark ?? '' }
-      applied += 1
-    }
-    notice.value = '已按登记表填入 ' + applied + ' 人的等次（尚未保存）。请核对后点“保存修改”。'
-    if (importInput.value) importInput.value.value = ''
-  })
-}
-function chooseImport(row: ImportRow) {
-  const personUid = importChoice[row.rowNumber]
-  if (!personUid || !row.grade) return
-  edits[personUid] = { grade: row.grade, remark: row.remark ?? edits[personUid]?.remark ?? '' }
-  notice.value = row.name + '（第 ' + row.rowNumber + ' 行）已填入，尚未保存。'
-}
-
 onMounted(() => { void run(load) })
 </script>
 
@@ -218,29 +180,6 @@ onMounted(() => { void run(load) })
     </form>
     <p v-if="summary" class="hint">应考核 {{ summary.total }} 人（不含退休），已保存等次 {{ summary.graded }} 人，未保存 {{ summary.ungraded }} 人，优秀 {{ summary.excellent }} 人；各等次：{{ Object.entries(summary.byGrade).map(([g, n]) => g + ' ' + n).join('、') }}。未保存的人按默认等次“{{ settings.requiredGrade }}”显示。</p>
     <p v-if="overCap" class="ui-error" role="alert">优秀人数已达上限（{{ settings.excellentCap }} 人），请把多余人员改成其他等次。</p>
-
-    <div v-if="canWrite && !settings.finalized" class="ui-panel batch" aria-labelledby="import-title">
-      <div class="ui-panel-head"><h3 id="import-title">从登记表导入</h3></div>
-      <p class="hint">选择已填好的“考核结果登记表”（.xlsx；旧的 .xls 请先另存为 .xlsx）。系统按姓名对人，只填入页面、不直接保存。</p>
-      <div class="batch-actions">
-        <input ref="importInput" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" aria-label="考核结果登记表文件" :disabled="busy" />
-        <ElButton :disabled="busy" @click="readImport">读取</ElButton>
-      </div>
-      <div v-if="importAmbiguous.length" class="import-list">
-        <p>同名人员，请逐个选择：</p>
-        <div v-for="row in importAmbiguous" :key="row.rowNumber" class="batch-actions">
-          <span>第 {{ row.rowNumber }} 行 {{ row.name }} → {{ row.grade }}</span>
-          <select v-model="importChoice[row.rowNumber]" :aria-label="'第 ' + row.rowNumber + ' 行对应的人员'" :disabled="busy">
-            <option value="">请选择</option>
-            <option v-for="(candidate, index) in row.candidates" :key="candidate.personUid" :value="candidate.personUid">{{ candidate.name }}（{{ candidate.hint || '第 ' + (index + 1) + ' 位，无出生日期' }}）</option>
-          </select>
-          <ElButton size="small" :disabled="busy || !importChoice[row.rowNumber]" @click="chooseImport(row)">填入</ElButton>
-        </div>
-      </div>
-      <ul v-if="importProblems.length" class="import-list">
-        <li v-for="row in importProblems" :key="row.rowNumber">第 {{ row.rowNumber }} 行 {{ row.name }}{{ row.grade ? '（' + row.grade + '）' : '' }}：{{ importStatusNames[row.status] ?? row.status }}</li>
-      </ul>
-    </div>
 
     <div v-if="canWrite" class="ui-panel batch" aria-labelledby="batch-title">
       <div class="ui-panel-head"><h3 id="batch-title">批量改等次</h3></div>
