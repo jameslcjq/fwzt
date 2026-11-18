@@ -42,7 +42,10 @@ export interface ProfileRecordData {
   source: unknown
 }
 
-export function validateRecord(input: unknown): ProfileRecordData {
+// A field the region added to a record kind (migration 028); validated by its own type and options.
+export interface CustomFieldRule { name: string; type: 'text' | 'number' | 'date' | 'select'; options: string[] }
+
+export function validateRecord(input: unknown, customFields: readonly CustomFieldRule[] = []): ProfileRecordData {
   if (!input || typeof input !== 'object') throw new Error('资料类型无效')
   const record = input as Record<string, unknown>
   const kind = record.kind
@@ -55,7 +58,7 @@ export function validateRecord(input: unknown): ProfileRecordData {
 
   const result: Record<string, string | number | null> = {}
   for (const key of Object.keys(values)) {
-    if (!definition.fields.includes(key)) throw new Error('该类资料不允许字段：' + key)
+    if (!definition.fields.includes(key) && !customFields.some(field => field.name === key)) throw new Error('该类资料不允许字段：' + key)
     const value = (values as Record<string, unknown>)[key]
     if (value !== null && typeof value !== 'string' && typeof value !== 'number') throw new Error('字段值无效')
     if (typeof value === 'number' && !Number.isFinite(value)) throw new Error('数值无效')
@@ -64,6 +67,14 @@ export function validateRecord(input: unknown): ProfileRecordData {
   }
   for (const key of ['身份证号码', '证书号码', '证书号']) {
     if (result[key] != null && typeof result[key] !== 'string') throw new Error(key + '必须为文本')
+  }
+  for (const field of customFields) {
+    const value = result[field.name]
+    if (value === undefined || value === null || value === '') continue
+    if (field.type === 'number' && !Number.isFinite(Number(value))) throw new Error(field.name + '须为数字')
+    if (field.type === 'date' && !/^\d{4}(-\d{2}(-\d{2})?)?$/.test(String(value))) throw new Error(field.name + '日期须写成 2024-09-01、2024-09 或 2024')
+    if (field.type === 'select' && !field.options.includes(String(value))) throw new Error(field.name + '选项无效')
+    if (field.type === 'number') result[field.name] = Number(value)
   }
   for (const key of definition.required) {
     if (result[key] === undefined || result[key] === null || result[key] === '') throw new Error('请填写' + key)

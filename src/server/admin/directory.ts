@@ -75,7 +75,7 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
       return schoolUid
     }).immediate()
   }
-  function updateSchool(schoolUid: string, input: { name?: unknown; status?: unknown; codes?: Partial<Record<EditableScheme, string | null>>; districtUid?: string | null }, actor: Actor) {
+  function updateSchool(schoolUid: string, input: { name?: unknown; status?: unknown; codes?: Partial<Record<EditableScheme, string | null>>; districtUid?: string | null; ownership?: unknown }, actor: Actor) {
     return db.transaction(() => {
       const current = db.prepare<[string], { name: string; status: string }>('SELECT name, status FROM org_schools WHERE school_uid = ?').get(schoolUid)
       if (!current) throw new DirectoryError('not_found', '学校不存在')
@@ -95,6 +95,11 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
           db.prepare('UPDATE org_schools SET status = ?, revision = revision + 1 WHERE school_uid = ?').run(input.status, schoolUid)
           changes.status = { from: current.status, to: input.status }
         }
+      }
+      if (input.ownership !== undefined && hasPlatformMigration(db, 28)) {
+        if (input.ownership !== null && input.ownership !== '公办' && input.ownership !== '民办') throw new DirectoryError('invalid', '办学性质只能是公办或民办')
+        db.prepare('UPDATE org_schools SET ownership = ? WHERE school_uid = ?').run(input.ownership, schoolUid)
+        changes.ownership = input.ownership
       }
       if (input.codes) { setCodes(schoolUid, input.codes); changes.codes = input.codes }
       if (input.districtUid !== undefined) { setDistrict(schoolUid, input.districtUid); changes.districtUid = input.districtUid }

@@ -201,7 +201,7 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
     }))
     router.put('/schools/:schoolUid', gate, writeGuard, json, handle((request, response) => {
       const input = body(request)
-      return { changes: directory.updateSchool(String(request.params.schoolUid), { name: input.name, status: input.status, codes: codesOf(input.codes), districtUid: districtOf(input.districtUid) }, actor(response)) }
+      return { changes: directory.updateSchool(String(request.params.schoolUid), { name: input.name, status: input.status, codes: codesOf(input.codes), districtUid: districtOf(input.districtUid), ownership: input.ownership === '' ? null : input.ownership }, actor(response)) }
     }))
     router.get('/schools/:schoolUid/history', gate, handle(request => ({ events: directory.history('school', String(request.params.schoolUid)) })))
 

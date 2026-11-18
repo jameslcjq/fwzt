@@ -1,4 +1,5 @@
 import { mountAttachmentRoutes } from './attachment-routes.js'
+import { createCustomFields } from '../people/custom-fields.js'
 import { BindingError, createPersonBindings } from '../people/person-bindings.js'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
@@ -124,6 +125,11 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/records/:recordUid/attachments', param: 'recordUid',
       ownerType: 'hr_record', module: 'hr', readers, writers: ['school_hr', 'school_admin'] })
   }
+
+  // The region's custom fields (migration 028), so the record form can show them next to the built-in fields.
+  router.get('/custom-fields', gate.requireSchool(readers, 'hr'), (_request, response) => {
+    response.json({ fields: createCustomFields(db, options.now).list().filter(field => field.active).map(({ kind, name, type, options: choices, sortOrder, notes }) => ({ kind, name, type, options: choices, sortOrder, notes })) })
+  })
 
   router.get('/people/:personUid/records', gate.requireSchool(readers, 'hr'), (request, response) => {
     const { school, roles } = access(response)

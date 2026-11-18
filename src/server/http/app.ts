@@ -16,6 +16,7 @@ import { createFormFieldRouter } from './form-field-routes.js'
 import { createAccountRouter } from './account-routes.js'
 import { createSchoolAccountRouter, createSchoolStatsRouter } from './school-account-routes.js'
 import { createViewerRouter } from './viewer-routes.js'
+import { createHrSettingsRouter } from './hr-settings-routes.js'
 import { createFundService } from '../fund/service.js'
 import { createHrRouter } from './hr-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
@@ -138,6 +139,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.hr === true) app.use('/api/schools/:schoolUid/statistics', createSchoolStatsRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
   // Read-only cross-school views for bureau and district viewers and the administrators.
   app.use('/api/platform/view', createViewerRouter(db, now))
+  // 人事设置: custom HR fields, 对照表 and region-wide terms (migration 028).
+  if (!db.readonly && hasMigration.get(28)) app.use('/api/platform/hr-settings', createHrSettingsRouter(db, trustedOrigin, now))
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {
     app.use('/api/school-report', createDesktopReportRouter(db, desktopBindings ?? [], now, registryAuth))

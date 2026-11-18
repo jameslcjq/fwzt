@@ -14,6 +14,8 @@ export interface PlatformSchool {
   // The 片区 the school belongs to (migration 027), or null.
   districtUid?: string | null
   districtName?: string | null
+  // 公办 / 民办 (migration 028), or null.
+  ownership?: string | null
 }
 
 export interface VerificationEvent {
@@ -30,13 +32,14 @@ export const schoolVerificationAvailable = (db: PlatformDatabase) => hasPlatform
 
 export function listPlatformSchools(db: PlatformDatabase): PlatformSchool[] {
   const provisioning = hasPlatformMigration(db, 14)
-  const rows = db.prepare<[], { schoolUid: string; name: string; status: string; codes: string; verification: SchoolVerification | null; districtUid?: string | null; districtName?: string | null }>(`
+  const rows = db.prepare<[], { schoolUid: string; name: string; status: string; codes: string; verification: SchoolVerification | null; districtUid?: string | null; districtName?: string | null; ownership?: string | null }>(`
     SELECT s.school_uid AS schoolUid, s.name, s.status,
            (SELECT json_group_array(json_object('scheme', scheme, 'value', value)) FROM (
               SELECT scheme, value FROM org_school_identifiers WHERE school_uid = s.school_uid ORDER BY scheme, value)) AS codes,
            ${provisioning ? '(SELECT verification FROM school_provisioning WHERE school_uid = s.school_uid)' : 'NULL'} AS verification
            ${hasPlatformMigration(db, 27) ? `, (SELECT d.district_uid FROM org_district_schools x JOIN org_districts d USING (district_uid) WHERE x.school_uid = s.school_uid) AS districtUid,
              (SELECT d.name FROM org_district_schools x JOIN org_districts d USING (district_uid) WHERE x.school_uid = s.school_uid) AS districtName` : ''}
+           ${hasPlatformMigration(db, 28) ? ', s.ownership' : ''}
     FROM org_schools AS s
     ORDER BY s.name, s.school_uid`).all()
   return rows.map(row => ({ ...row, codes: JSON.parse(row.codes) as PlatformSchool['codes'] }))

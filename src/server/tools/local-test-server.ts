@@ -23,7 +23,7 @@ if (!values.folder || !Number.isInteger(port) || port < 1024 || port > 65_535 ||
 const folder = resolve(values.folder)
 const regionUid = 'localtest'
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(join(folder, 'platform.db'), 27)
+const db = openPlatformDatabase(join(folder, 'platform.db'), 28)
 const identityKeys = loadRegionKeys({ regionUid, file: join(folder, 'region.key') })
 const secret = (label: string) => label + '-' + Array.from(crypto.getRandomValues(new Uint8Array(24)), byte => byte.toString(16).padStart(2, '0')).join('')
 // 学校与备份管理 and 教育局报表 are on, so the local test administrator can try school management and the bureau pages.

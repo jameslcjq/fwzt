@@ -3,6 +3,7 @@ import type { PlatformDatabase } from '../database.js'
 import { normalizeIdentityNumber, identityNumberDigest } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import { canonical, hashRecord, validateRecord, type ProfileRecordData } from './profile-rules.js'
+import { createCustomFields } from './custom-fields.js'
 import { createEvidence } from './evidence.js'
 import { createAcademicTerms } from './academic-terms.js'
 
@@ -55,6 +56,8 @@ const overlaps = (a: ProfileRecordData, b: ProfileRecordData) =>
   a.datePrecision === 'day' && b.datePrecision === 'day' && (!a.validTo || (b.validFrom as string) < a.validTo) && (!b.validTo || (a.validFrom as string) < b.validTo)
 
 export function createProfileRecords(db: PlatformDatabase, options: { keys?: PersonKeys } = {}) {
+  // The region's own fields (migration 028) are accepted alongside the built-in ones.
+  const customFields = createCustomFields(db, () => Date.now())
   const person = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
     SELECT p.person_uid, p.name, p.identity_digest FROM people_persons p
     JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL WHERE p.person_uid = ?`)
@@ -76,7 +79,7 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
 
   function write(schoolUid: string, actor: Actor, input: RecordInput, requestUid: string | null, now: number): ProfileRecord {
     const data = validateRecord({ kind: input.kind, values: input.values, attachments: input.attachments, status: input.status, datePrecision: input.datePrecision,
-      validFrom: input.validFrom, validTo: input.validTo, basis: input.basis, source: input.source })
+      validFrom: input.validFrom, validTo: input.validTo, basis: input.basis, source: input.source }, customFields.rulesFor(String(input.kind)))
     if (data.attachments.length) throw new Error('附件功能尚未启用，暂不能关联证明附件')
     if (data.kind === 'teaching') {
       const terms = createAcademicTerms(db, () => Date.now())
