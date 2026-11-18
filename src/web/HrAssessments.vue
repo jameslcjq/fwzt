@@ -125,7 +125,7 @@ async function unfinalize() {
 
 async function download() {
   await run(async () => {
-    const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/assessments/register?year=' + encodeURIComponent(String(year.value)), {
+    const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/registers/assessment/export?year=' + encodeURIComponent(String(year.value)), {
       credentials: 'same-origin', cache: 'no-store', redirect: 'error',
     })
     if (!response.ok) {

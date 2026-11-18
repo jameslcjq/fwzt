@@ -190,8 +190,10 @@ test('statistics read the HR archive first, keep payroll-only fields from the mi
   worksheet('s2', 3, { 姓名: '虚构二校人', 人员状态: '在职', 性别: '女' })
   await upload('basicInfo/import-apply', await exportRegister('basicInfo', fictionalPeople(), '虚构学校', 2025, db, () => now), '?mode=initial')
   const { rows, sources } = loadStatRows(db, ['s1', 's2'])
-  assert.deepEqual(sources, { archiveSchools: 1, worksheetSchools: 1 })
-  assert.deepEqual(rows.map(row => [row.school, row.values.姓名]), [['虚构二校', '虚构二校人'], ['虚构学校', '虚构甲'], ['虚构学校', '虚构乙']], 'the archive is the roll of a school that has one')
+  assert.deepEqual(sources, { archivePeople: 2, migratedPeople: 2 })
+  assert.deepEqual(rows.map(row => [row.school, row.values.姓名]), [['虚构二校', '虚构二校人'], ['虚构学校', '虚构甲'], ['虚构学校', '虚构乙'], ['虚构学校', '只在迁入数据里']],
+    'people in the archive come from it once; people not yet in it come from the migrated rows')
   const first = rows.find(row => row.values.姓名 === '虚构甲')?.values ?? {}
   assert.deepEqual([first.性别, first.薪级, first.最高学历, first.职称, first.人员状态], ['女', '20级', '本科', '一级教师', '在职'], 'archive values win; 薪级 stays from the migrated row')
+  assert.equal(rows.filter(row => row.values.姓名 === '虚构甲').length, 1, 'a person in both is counted once')
 })

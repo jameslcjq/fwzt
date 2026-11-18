@@ -19,7 +19,7 @@ const selected = ref('')
 const mode = ref<'report' | 'pivot'>('report')
 const result = ref<StatReportResult | null>(null)
 const sourceRows = ref(0)
-const sources = ref<{ archiveSchools: number; worksheetSchools: number }>({ archiveSchools: 0, worksheetSchools: 0 })
+const sources = ref<{ archivePeople: number; migratedPeople: number }>({ archivePeople: 0, migratedPeople: 0 })
 const busy = ref(false)
 const error = ref('')
 // Viewer filters.
@@ -62,7 +62,7 @@ async function loadReport() {
   result.value = data.result as unknown as StatReportResult
   sourceRows.value = Number(data.sourceRows ?? 0)
   const from = isRecord(data.sources) ? data.sources : {}
-  sources.value = { archiveSchools: Number(from.archiveSchools ?? 0), worksheetSchools: Number(from.worksheetSchools ?? 0) }
+  sources.value = { archivePeople: Number(from.archivePeople ?? 0), migratedPeople: Number(from.migratedPeople ?? 0) }
 }
 function choose(report: StatReportDef) { selected.value = report.id; mode.value = 'report' }
 watch([selected, districtUid, schoolUid, bySchool], () => { if (mode.value === 'report') void run(loadReport) })
@@ -170,8 +170,8 @@ onMounted(() => {
             <ElButton :disabled="busy || !result" @click="exportReport">导出 Excel</ElButton>
           </div>
           <p v-if="busy" role="status">正在统计…</p>
-          <p v-else-if="result && !sourceRows" class="hint">这些学校还没有人事档案。在“人事档案”里录入或用“登记表导入”导入后就能统计。</p>
-          <p v-if="result && sourceRows && sources.worksheetSchools" class="hint">数据来源：{{ sources.archiveSchools ? sources.archiveSchools + ' 所学校按人事档案，' : '' }}{{ sources.worksheetSchools }} 所学校还没有人事档案，按旧系统迁入的人事信息统计。</p>
+          <p v-else-if="result && !sourceRows" class="hint">这些学校还没有人事档案。在“人事档案”里录入或用“登记表导入导出”导入后就能统计。</p>
+          <p v-if="result && sourceRows && sources.migratedPeople" class="hint">数据来源：{{ sources.archivePeople }} 人按人事档案；{{ sources.migratedPeople }} 人还没有建人事档案，按旧系统迁入的人事信息统计。</p>
           <div v-if="result && sourceRows" class="ui-table-wrap">
             <table class="report-table">
               <thead><tr><th scope="col">项目</th><th v-for="column in result.columns" :key="column.key" scope="col" class="num">{{ column.label }}</th></tr></thead>

@@ -35,6 +35,13 @@ const periodKinds: Partial<Record<RecordKind, [string, string]>> = {
 const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin') || props.roles.includes('school_academic'))
 const canAttach = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
 const academicTerms = ref<{ termUid: string; termName: string; schoolYear: string }[]>([])
+// The region's own fields (人事设置, 2026-11-18) follow the standard ones of their kind.
+interface CustomField { kind: RecordKind; name: string; type: 'text' | 'number' | 'date' | 'select'; options: string[] }
+const customFields = ref<CustomField[]>([])
+const fieldsOf = (kind: RecordKind) => [...definitions[kind].fields, ...customFields.value.filter(field => field.kind === kind).map(field => field.name)]
+const customOf = (kind: RecordKind, name: string) => customFields.value.find(field => field.kind === kind && field.name === name)
+const optionsOf = (kind: RecordKind, name: string) => fieldOptions[name] ?? (customOf(kind, name)?.type === 'select' ? customOf(kind, name)?.options : undefined)
+const isDate = (kind: RecordKind, name: string) => dateFields.includes(name) || customOf(kind, name)?.type === 'date'
 
 const people = ref<Person[]>([])
 const records = ref<Rec[]>([])
@@ -109,7 +116,7 @@ function startEdit(kind: RecordKind, record?: Rec) {
   // A new record gets its id here, so a retried save is recognised by the server instead of creating a second record.
   editing.value = { recordUid: record?.recordUid ?? crypto.randomUUID(), baseRevision: record?.revision ?? 0, kind, record: record ?? null }
   const values: Record<string, string> = {}
-  for (const field of definitions[kind].fields) values[field] = record?.values[field] == null ? '' : String(record.values[field])
+  for (const field of fieldsOf(kind)) values[field] = record?.values[field] == null ? '' : String(record.values[field])
   if (!record && definitions[kind].fields.includes('核实状态')) values.核实状态 = '待核实'
   if (kind === 'basic' && !record && person.value) { values.姓名 = person.value.name; values.身份证号码 = person.value.identity ?? '' }
   Object.assign(form, { values, status: record?.status ?? 'confirmed', validFrom: record?.validFrom ?? '', validTo: record?.validTo ?? '', basis: '' })
@@ -123,12 +130,12 @@ function save() {
     const values: Record<string, string | number> = {}
     for (const [key, value] of Object.entries(form.values)) {
       if (value.trim() === '') continue
-      if (dateFields.includes(key)) {
+      if (isDate(target.kind, key)) {
         // 2012/7/1, 2012.7.1 or 2012年7月1日 are stored as 2012-07-01 (or 2012-07 / 2012 when only that much is known).
         const date = readDate(value)
         if (!date?.value) { error.value = key + '请写成 2024-09-01、2024-09 或 2024 的形式'; return }
         values[key] = date.value
-      } else values[key] = key === '周课时' ? Number(value) : value.trim()
+      } else values[key] = key === '周课时' || customOf(target.kind, key)?.type === 'number' ? Number(value) : value.trim()
     }
     // A kind that is not a period keeps whatever period it already had (imported records may carry one) or none.
     let validFrom = target.record?.validFrom ?? null
@@ -194,6 +201,8 @@ onMounted(() => {
     people.value = data as unknown as Person[]
     const terms = await schoolRequest(props.schoolUid, 'academic-terms').catch(() => [])
     if (Array.isArray(terms)) academicTerms.value = terms.filter(isRecord) as unknown as typeof academicTerms.value
+    const custom = await schoolRequest(props.schoolUid, 'custom-fields').catch(() => null)
+    if (isRecord(custom) && Array.isArray(custom.fields)) customFields.value = custom.fields.filter(isRecord) as unknown as CustomField[]
     await loadRecords()
   })
 })
@@ -213,7 +222,7 @@ onMounted(() => {
         <p class="hint">共 {{ shownPeople.length }} 人<template v-if="shownPeople.length !== people.length">（全校 {{ people.length }} 人）</template></p>
       </div>
       <p v-if="busy && !people.length" role="status">正在读取人员…</p>
-      <GenericTable :columns="peopleColumns" :rows="shownPeople as unknown as Record<string, unknown>[]" :empty="people.length ? '没有符合条件的人员。' : '本校还没有人员。可以用“登记导入”导入学校登记表。'">
+      <GenericTable :columns="peopleColumns" :rows="shownPeople as unknown as Record<string, unknown>[]" :empty="people.length ? '没有符合条件的人员。' : '本校还没有人员。可以用“登记表导入导出”导入教育局的在编教职工基本信息登记表。'">
         <template #actions="{ index }">
           <ElButton size="small" type="primary" plain @click="openPerson(shownPeople[index].personUid)">查看档案</ElButton>
         </template>
@@ -259,17 +268,17 @@ onMounted(() => {
       <form id="record-form" class="record-form" @submit.prevent="save">
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
         <div class="form-grid">
-          <div v-for="field in definitions[editing.kind].fields" :key="field" class="ui-field">
+          <div v-for="field in fieldsOf(editing.kind)" :key="field" class="ui-field">
             <label :for="'f-' + field">{{ field }}<small v-if="definitions[editing.kind].required.includes(field)" class="required">必填</small></label>
             <select v-if="field === '学期编号'" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
               <option value="">请选择</option>
               <option v-for="term in academicTerms" :key="term.termUid" :value="term.termUid">{{ term.schoolYear }} · {{ term.termName }}</option>
             </select>
-            <select v-else-if="fieldOptions[field]" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
+            <select v-else-if="optionsOf(editing.kind, field)" :id="'f-' + field" v-model="form.values[field]" :disabled="busy">
               <option value="">请选择</option>
-              <option v-for="option in fieldOptions[field]" :key="option" :value="option">{{ option }}</option>
+              <option v-for="option in optionsOf(editing.kind, field)" :key="option" :value="option">{{ option }}</option>
             </select>
-            <DateField v-else-if="dateFields.includes(field)" :id="'f-' + field" v-model="form.values[field]" :disabled="busy" placeholder="如 2024-09-01，也可只写年月" />
+            <DateField v-else-if="isDate(editing.kind, field)" :id="'f-' + field" v-model="form.values[field]" :disabled="busy" placeholder="如 2024-09-01，也可只写年月" />
             <ElInput v-else :id="'f-' + field" v-model="form.values[field]" :disabled="busy || (editing.kind === 'basic' && (field === '姓名' || field === '身份证号码') && editing.baseRevision > 0)" />
           </div>
           <template v-if="isPeriod">

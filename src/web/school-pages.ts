@@ -24,7 +24,7 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_academic', 'school_admin', 'school_hr'] },
   { key: 'verification', group: '人事', label: '教师核对', description: '查看档案核对进度，并逐条标记核对状态。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic'] },
-  { key: 'import', group: '人事', label: '登记导入', description: '先预览学校登记表数据，再决定是否导入。', module: 'hr',
+  { key: 'import', group: '人事', label: '登记表导入导出', description: '按教育局格式导出在编教职工登记表、年度考核登记表，或把填好的表导入人事档案。', module: 'hr',
     roles: ['school_hr', 'school_admin'] },
   { key: 'evidence', group: '人事', label: '岗位依据', description: '登记岗位依据编号，并维护审批状态。', module: 'hr',
     roles: ['school_hr', 'school_admin', 'school_academic', 'school_finance'] },

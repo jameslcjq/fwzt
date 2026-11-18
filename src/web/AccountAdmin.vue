@@ -17,7 +17,7 @@ import { roleLabels, type GrantRow } from './roles'
 const emit = defineEmits<{ close: []; expired: [] }>()
 interface Grant { scope: GrantRow['scope']; schoolUid: string | null; districtUid?: string; role: string }
 interface Account { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: Grant[] }
-interface School { schoolUid: string; name: string; status: string; codes: { scheme: string; value: string }[]; verification: 'verified' | 'unverified' | null; districtUid?: string | null; districtName?: string | null }
+interface School { schoolUid: string; name: string; status: string; codes: { scheme: string; value: string }[]; verification: 'verified' | 'unverified' | null; districtUid?: string | null; districtName?: string | null; ownership?: string | null }
 interface District { districtUid: string; name: string; schools: number; viewers: number }
 interface Event { action: string; detail: unknown; actorName: string; occurredAt: number }
 type Tab = 'schools' | 'districts' | 'accounts'
@@ -76,10 +76,10 @@ const schoolDistrict = ref('')
 const shownSchools = computed(() => schools.value.filter(school => (!schoolSearch.value.trim() || school.name.includes(schoolSearch.value.trim()) || school.codes.some(item => item.value.includes(schoolSearch.value.trim())))
   && (!schoolDistrict.value || (schoolDistrict.value === '-' ? !school.districtUid : school.districtUid === schoolDistrict.value))))
 const unverifiedCount = computed(() => schools.value.filter(school => school.verification === 'unverified').length)
-const schoolForm = reactive({ open: false, schoolUid: '', name: '', status: 'active', districtUid: '', codes: { finance_code: '', school_id_code: '', bureau_code: '' } as Record<string, string> })
+const schoolForm = reactive({ open: false, schoolUid: '', name: '', status: 'active', districtUid: '', ownership: '', codes: { finance_code: '', school_id_code: '', bureau_code: '' } as Record<string, string> })
 const schoolHistory = ref<Event[]>([])
 function openSchool(school?: School) {
-  Object.assign(schoolForm, { open: true, schoolUid: school?.schoolUid ?? '', name: school?.name ?? '', status: school?.status ?? 'active', districtUid: school?.districtUid ?? '',
+  Object.assign(schoolForm, { open: true, schoolUid: school?.schoolUid ?? '', name: school?.name ?? '', status: school?.status ?? 'active', districtUid: school?.districtUid ?? '', ownership: school?.ownership ?? '',
     codes: Object.fromEntries(editableSchemes.map(scheme => [scheme, school ? code(school, scheme) : ''])) })
   schoolHistory.value = []
   if (school) void call('schools/' + encodeURIComponent(school.schoolUid) + '/history').then(data => { if (isRecord(data) && Array.isArray(data.events)) schoolHistory.value = data.events as Event[] }).catch(() => undefined)
@@ -92,8 +92,12 @@ async function saveSchool() {
     message: '桌面软件、发票和授权按这些编码找到学校。改错会让学校的上报、发票同步对不上，请确认与学校核对过。', confirm: '确认修改' })) return
   void run(async () => {
     const payload = { name: schoolForm.name, codes, districtUid: schoolForm.districtUid || null, ...(current && current.status !== 'unverified' ? { status: schoolForm.status } : {}) }
-    if (current) await call('schools/' + encodeURIComponent(current.schoolUid), 'PUT', payload)
-    else await call('schools', 'POST', payload)
+    if (current) await call('schools/' + encodeURIComponent(current.schoolUid), 'PUT', { ...payload, ownership: schoolForm.ownership })
+    else {
+      const created = await call('schools', 'POST', payload)
+      // 公办/民办 is kept with the school (2026-11-18); a new school gets it right after it is created.
+      if (schoolForm.ownership && isRecord(created) && typeof created.schoolUid === 'string') await call('schools/' + encodeURIComponent(created.schoolUid), 'PUT', { ownership: schoolForm.ownership })
+    }
     notice.value = current ? '学校信息已保存。' : '学校已新增。'
     schoolForm.open = false
     await load()
@@ -268,6 +272,8 @@ onMounted(() => { void run(load) })
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
         <div class="ui-field"><label for="sf-name">学校名称<small class="required">必填</small></label><ElInput id="sf-name" v-model="schoolForm.name" maxlength="100" /></div>
         <div v-for="scheme in editableSchemes" :key="scheme" class="ui-field"><label :for="'sf-' + scheme">{{ schemeNames[scheme] }}</label><ElInput :id="'sf-' + scheme" v-model="schoolForm.codes[scheme]" maxlength="32" /></div>
+        <div class="ui-field"><label for="sf-ownership">公办、民办</label>
+          <select id="sf-ownership" v-model="schoolForm.ownership"><option value="">未填</option><option value="公办">公办</option><option value="民办">民办</option></select></div>
         <div class="ui-field"><label for="sf-district">片区</label>
           <select id="sf-district" v-model="schoolForm.districtUid"><option value="">不属于任何片区</option><option v-for="item in districts" :key="item.districtUid" :value="item.districtUid">{{ item.name }}</option></select></div>
         <div v-if="schoolForm.schoolUid && schoolForm.status !== 'unverified'" class="ui-field"><label for="sf-status">状态</label>
