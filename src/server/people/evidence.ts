@@ -27,6 +27,10 @@ export function createEvidence(db: PlatformDatabase, now: () => number) {
     const docNumber = input.docNumber.trim()
     if (!docNumber || docNumber.length > 100) throw new Error('依据编号不能为空或超过 100 字')
     if (['title', 'issuedBy', 'issuedDate', 'basis'].some(key => input[key as keyof EvidenceInput] != null && String(input[key as keyof EvidenceInput]).length > 500)) throw new Error('说明过长')
+    const suspectedIdentity = /(?:^|[^\d])\d{17}[\dXx](?!\d)/
+    for (const val of [docNumber, input.title, input.issuedBy, input.issuedDate, input.basis]) {
+      if (typeof val === 'string' && suspectedIdentity.test(val)) throw new Error('依据登记信息中不能包含疑似身份证号码')
+    }
     const stamp = localText(now())
     const uid = 'ev_' + randomUUID()
     const after = { docNumber, title: input.title?.trim() || null, issuedBy: input.issuedBy?.trim() || null, issuedDate: input.issuedDate?.trim() || null, status: 'pending' as EvidenceStatus, revision: 1, basis: input.basis?.trim() || null }

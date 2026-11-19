@@ -1,4 +1,4 @@
-import express from 'express'
+import express, { type ErrorRequestHandler } from 'express'
 import { join, resolve } from 'node:path'
 import type { DesktopReportBinding } from '../bureau/desktop-report.js'
 import type { PublicFormPreviewBinding } from '../bureau/public-form-preview.js'
@@ -19,7 +19,8 @@ import { createViewerRouter } from './viewer-routes.js'
 import { createHrSettingsRouter } from './hr-settings-routes.js'
 import { createRegisterRouter } from './register-routes.js'
 import { createFundService } from '../fund/service.js'
-import { createHrRouter } from './hr-routes.js'
+import { createHrPublicRouter, createHrRouter } from './hr-routes.js'
+import { createTimetableRouter } from './timetable-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
 import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRouter } from './travel-routes.js'
@@ -110,14 +111,21 @@ export function createPlatformApp(options: PlatformAppOptions) {
   const app = express()
   app.disable('x-powered-by')
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
-    bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined }))
+    bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined,
+    licenseEnforcement: options.licenseEnforcement === true }))
   if (bureauArchive) app.use('/api/platform/bureau/archive', createBureauArchiveRouter(db, now, hasDesktopReports, options.bureauSupervision, options.bureauSchools === true || registryAuth))
   const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
   const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes
   if (bureauCollect) app.use('/api/collect', createBureauCollectRouter(db, trustedOrigin, now, reportModes))
   if (options.licenseClaims !== undefined) app.use('/api/platform/license', createLicenseClaimRouter(db, options.licenseClaims, now))
   if (options.hr === true) {
+    if (!db.readonly && hasMigration.get(32)) {
+      app.use('/api/schools/:schoolUid/timetable', createTimetableRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+    }
     app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys, attachmentDir: options.attachmentDir }))
+    if (hasMigration.get(31)) {
+      app.use('/api/public/hr', createHrPublicRouter(db, { now, identityKeys: options.identityKeys, licenseEnforcement: options.licenseEnforcement === true }))
+    }
   }
   if (options.travel === true) {
     app.use('/api/schools/:schoolUid/travel', createTravelRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, attachmentDir: options.attachmentDir }))
@@ -132,9 +140,9 @@ export function createPlatformApp(options: PlatformAppOptions) {
     app.use('/api/platform/fund', createFundAdminRouter(db, now, fund, fundOptions))
   }
   if (options.invoices !== undefined) mountInvoices(app, db, options.invoices, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true })
-  if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now))
+  if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now, options.invoices?.db))
   app.use('/api/platform/forms', createFormFieldRouter(db, trustedOrigin, now))
-  app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now))
+  app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now, options.invoices?.db))
   // 本校账号: a school administrator manages that school's accounts (migration 027).
   if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }))
   // The bureau's registers: export in the bureau layout and import into the HR master file (migration 028).
@@ -155,10 +163,30 @@ export function createPlatformApp(options: PlatformAppOptions) {
     const webDirectory = resolve(options.webDirectory)
     app.use('/assets', express.static(join(webDirectory, 'assets'), { immutable: true, maxAge: '1y', index: false }))
     // '/w/*' are the portal's own page addresses (see src/web/router.ts); they all load the same single-page app.
-    const pages = ['/', '/w/*', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.travel === true ? ['/travel/register'] : []), ...(options.fund !== undefined ? ['/fund/fill'] : [])]
+    const pages = ['/', '/w/*', ...(publicFormPreview === undefined && !registryAuth ? [] : ['/form/:schoolCode']), ...(options.hr === true ? ['/hr/self'] : []), ...(options.travel === true ? ['/travel/register'] : []), ...(options.fund !== undefined ? ['/fund/fill'] : [])]
     app.get(pages, (_request, response) => {
       response.set('Cache-Control', 'no-store').sendFile(join(webDirectory, 'index.html'))
     })
   }
+  const fallbackErrorHandler: ErrorRequestHandler = (error: unknown, _request, response, next) => {
+    if (response.headersSent) { next(error); return }
+    const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
+    const status = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+    if (type === 'entity.parse.failed' || type === 'request.size.invalid' || type === 'request.aborted' || status === 400) {
+      response.status(400).json({ error: 'invalid_body', message: '请求内容格式不正确' })
+      return
+    }
+    if (type === 'entity.too.large' || status === 413) {
+      response.status(413).json({ error: 'body_too_large', message: '提交内容过大' })
+      return
+    }
+    if (type === 'charset.unsupported' || type === 'encoding.unsupported' || status === 415) {
+      response.status(415).json({ error: 'unsupported_media_type', message: '不支持的请求类型' })
+      return
+    }
+    console.error('[platform-error]', error instanceof Error ? error.message : String(error))
+    response.status(500).json({ error: 'internal_error', message: '服务暂不可用，请稍后再试' })
+  }
+  app.use(fallbackErrorHandler)
   return app
 }

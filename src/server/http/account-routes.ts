@@ -26,7 +26,7 @@ function initialPassword() {
 
 // Platform-administrator account management: list accounts, adjust school grants, disable accounts.
 // Reuses the existing account import preview validation; the UI never shows credential material.
-export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string, now: () => number) {
+export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string, now: () => number, invoiceDb?: PlatformDatabase) {
   const router = express.Router()
   const gate: RequestHandler = (request, response, next) => {
     response.set('Cache-Control', 'no-store')
@@ -72,40 +72,82 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
     const disabled = (request.body as { disabled?: unknown } | null)?.disabled
     if (typeof disabled !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
     const target = String(request.params.accountUid)
+    if (disabled && target === response.locals.accountUid) {
+      response.status(409).json({ error: 'self', message: '不能禁用自己的账号' })
+      return
+    }
+    const hasNonSchoolPost = Boolean(db.prepare(
+      "SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope <> 'school'",
+    ).get(target))
+    if (hasNonSchoolPost && response.locals.vendor !== true) {
+      response.status(403).json({ error: 'vendor_only', message: '这个账号有教育局、片区或平台岗位，只有平台管理员能启用或禁用' })
+      return
+    }
     if (disabled) {
-      // D-56: an administrator cannot lock themselves out, and the last enabled platform administrator is never disabled
-      // (with the self check this only matters if a disabled administrator still held a session; kept as a second guard).
-      if (target === response.locals.accountUid) { response.status(409).json({ error: 'self', message: '不能禁用自己的账号' }); return }
-      const isPlatformAdmin = (uid: string) => Boolean(db.prepare(
-        "SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'platform' AND role = 'platform_admin'").get(uid))
-      if (isPlatformAdmin(target)) {
-        if (response.locals.vendor !== true) { response.status(403).json({ error: 'vendor_only', message: '只有平台管理员能禁用平台管理员' }); return }
+      const isPlatformAdmin = Boolean(db.prepare(
+        "SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'platform' AND role = 'platform_admin'",
+      ).get(target))
+      if (isPlatformAdmin) {
         const others = db.prepare<[string], { n: number }>(`SELECT count(DISTINCT a.account_uid) AS n FROM auth_accounts a
           JOIN auth_memberships m ON m.account_uid = a.account_uid AND m.scope = 'platform' AND m.role = 'platform_admin'
           WHERE a.disabled = 0 AND a.account_uid <> ?`).get(target)?.n ?? 0
         if (others === 0) { response.status(409).json({ error: 'last_platform_admin', message: '不能禁用最后一个平台管理员' }); return }
       }
     }
-    response.json({ ok: setAccountDisabled(db, target, disabled) })
+    const ok = setAccountDisabled(db, target, disabled)
+    if (ok && hasPlatformMigration(db, 27)) {
+      db.prepare(`INSERT INTO audit_admin_events (target_type, target_uid, action, detail_json, actor_account_uid, actor_name, occurred_at)
+        VALUES ('account', ?, ?, '{}', ?, ?, ?)`).run(
+        target,
+        disabled ? 'disable' : 'enable',
+        String(response.locals.accountUid),
+        String(response.locals.accountName),
+        now(),
+      )
+    }
+    response.json({ ok })
   })
 
-  router.get('/preview', gate, (request, response) => {
+  router.get('/preview', gate, vendorOnly, (request, response) => {
     const region = readRegion(db)
-    const rows = JSON.parse(String(request.query.rows ?? '[]')) as unknown as Parameters<typeof buildAccountImportPreview>[1]['rows']
+    let rows: unknown
+    try { rows = JSON.parse(String(request.query.rows ?? '[]')) } catch { response.status(400).json({ error: 'invalid_body' }); return }
     if (!region || !Array.isArray(rows) || rows.length === 0) { response.status(400).json({ error: 'invalid_body' }); return }
-    response.json(buildAccountImportPreview(db, { regionUid: region.uid, rows }))
+    response.json(buildAccountImportPreview(db, { regionUid: region.uid, rows: rows as Parameters<typeof buildAccountImportPreview>[1]['rows'] }))
   })
 
-  router.post('/import', gate, writeGuard, express.json({ limit: '1mb', inflate: false }), (request, response) => {
+  router.post('/import', gate, vendorOnly, writeGuard, express.json({ limit: '1mb', inflate: false }), (request, response, next) => {
     const region = readRegion(db)
     const rows = (request.body as { rows?: unknown } | null)?.rows
     if (!region || !Array.isArray(rows) || rows.length === 0) { response.status(400).json({ error: 'invalid_body' }); return }
     try {
-      const preview = buildAccountImportPreview(db, { regionUid: region.uid, rows: rows as Parameters<typeof buildAccountImportPreview>[1]['rows'] })
+      const typedRows = rows as Parameters<typeof importAccounts>[1]['rows']
+      const preview = buildAccountImportPreview(db, { regionUid: region.uid, rows: typedRows })
       if (preview.records.some(record => record.status === 'needs-review')) { response.status(409).json({ error: 'conflict', message: '账号预览需要先核对' }); return }
-      response.json(importAccounts(db, { regionUid: region.uid, rows: rows as Parameters<typeof importAccounts>[1]['rows'] }))
+      const imported = importAccounts(db, { regionUid: region.uid, rows: typedRows })
+      if (hasPlatformMigration(db, 27)) {
+        const log = db.prepare(`INSERT INTO audit_admin_events (target_type, target_uid, action, detail_json, actor_account_uid, actor_name, occurred_at)
+          VALUES ('account', ?, 'import', ?, ?, ?, ?)`)
+        for (const item of typedRows) {
+          const account = readAccountByLoginName(db, item.loginName)
+          if (account) {
+            log.run(
+              account.accountUid,
+              JSON.stringify({ loginName: account.loginName, displayName: account.displayName, grants: item.grants }),
+              String(response.locals.accountUid),
+              String(response.locals.accountName),
+              now(),
+            )
+          }
+        }
+      }
+      response.json(imported)
     } catch (error) {
-      response.status(400).json({ error: 'rejected', message: error instanceof Error ? error.message : '账号导入不正确' })
+      if (error instanceof Error && (/[一-龥]/.test(error.message) || /invalid|region|source|login|password|grant/i.test(error.message))) {
+        response.status(400).json({ error: 'rejected', message: error.message })
+        return
+      }
+      next(error)
     }
   })
 
@@ -170,7 +212,7 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
 
   // ---- 2026-11-18: districts, school information and full account management (migration 027) ----
   if (hasPlatformMigration(db, 27)) {
-    const directory = createDirectory(db, now)
+    const directory = createDirectory(db, now, invoiceDb)
     const status = { not_found: 404, conflict: 409, invalid: 400, forbidden: 403 } as const
     const json = express.json({ limit: '16kb', inflate: false })
     const actor = (response: Parameters<RequestHandler>[1]) => ({ accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) })

@@ -78,9 +78,9 @@ test('registering, reading, updating and deleting follow the school roles and ke
   assert.deepEqual([first.body.applicationNo, first.body.seq, first.body.status, first.body.sourceChannel, first.body.unitName, first.body.totalAmount], [prefix + '0001', 1, 'registered', 'web', '虚构学校1', 520.5])
   assert.equal(first.body.lines.length, 1)
   assert.deepEqual(first.body.logs.map((log: { step_name: string; decision: string }) => [log.step_name, log.decision]), [['登记', 'register']])
-  const second = await request(app, 'POST', base + '/applications', { ...hr, ...json }, body(payload({ applicant_name: '另一位' })))
+  const second = await request(app, 'POST', base + '/applications', { ...fin, ...json }, body(payload({ applicant_name: '另一位' })))
   assert.deepEqual([second.body.applicationNo, second.body.seq], [prefix + '0002', 2])
-  assert.equal((await request(app, 'POST', base + '/applications', { ...fin, ...json }, body(payload()))).status, 403)
+  assert.equal((await request(app, 'POST', base + '/applications', { ...hr, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...teacher, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...other, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...admin, Origin: 'https://x.invalid', 'Content-Type': 'application/json' }, body(payload()))).status, 403)
@@ -149,6 +149,8 @@ test('public QR registration needs the school slug, forces the school name, is r
   advance(61_000)
   assert.equal((await post({}, '10.0.0.2')).status, 200)
   advance(400 * day)
+  const expiredInfo = await request(app, 'GET', '/api/public/travel/school?s=' + qr)
+  assert.deepEqual([expiredInfo.status, expiredInfo.body.error], [403, 'school_unavailable'])
   const expired = await post({}, '10.0.0.4')
   assert.deepEqual([expired.status, expired.body.error], [403, 'school_unavailable'])
 })
@@ -181,4 +183,23 @@ test('the desktop integration lists with legacy field names, needs the token, an
   const spare = openPlatformDatabase(':memory:', 15)
   assert.throws(() => createPlatformApp({ db: spare, trustedOrigin: origin, sessionTtlMs: 1000, travelIntegrationToken: 'short' }), /at least 24/)
   spare.close()
+})
+
+test('P2-17: school with two active finance_code identifiers emits one integration row and allows delete by either code', async t => {
+  const { db, app, login } = await setup(t)
+  const admin = await login('admin1')
+  // Add a second active finance_code identifier for s1
+  db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES ('s1', 'finance_code', '100099')").run()
+  const created = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
+  assert.equal(created.status, 201)
+
+  const auth = { Authorization: 'Bearer ' + token }
+  const listed = await request(app, 'GET', '/api/integration/applications', auth)
+  assert.equal(listed.status, 200)
+  assert.equal(listed.body.data.applications.length, 1, 'must not emit duplicate rows for multi-finance_code school')
+  assert.equal(listed.body.data.applications[0].school_code, '100001')
+
+  // Deleting via the secondary active finance_code also succeeds
+  const deleted = await request(app, 'DELETE', '/api/integration/applications/1?school_code=100099', auth)
+  assert.equal(deleted.status, 200, JSON.stringify(deleted.body))
 })

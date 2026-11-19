@@ -78,11 +78,16 @@ const shownSchools = computed(() => schools.value.filter(school => (!schoolSearc
 const unverifiedCount = computed(() => schools.value.filter(school => school.verification === 'unverified').length)
 const schoolForm = reactive({ open: false, schoolUid: '', name: '', status: 'active', districtUid: '', ownership: '', codes: { finance_code: '', school_id_code: '', bureau_code: '' } as Record<string, string> })
 const schoolHistory = ref<Event[]>([])
+let schoolHistorySeq = 0
 function openSchool(school?: School) {
+  const seq = ++schoolHistorySeq
   Object.assign(schoolForm, { open: true, schoolUid: school?.schoolUid ?? '', name: school?.name ?? '', status: school?.status ?? 'active', districtUid: school?.districtUid ?? '', ownership: school?.ownership ?? '',
     codes: Object.fromEntries(editableSchemes.map(scheme => [scheme, school ? code(school, scheme) : ''])) })
   schoolHistory.value = []
-  if (school) void call('schools/' + encodeURIComponent(school.schoolUid) + '/history').then(data => { if (isRecord(data) && Array.isArray(data.events)) schoolHistory.value = data.events as Event[] }).catch(() => undefined)
+  if (school) void call('schools/' + encodeURIComponent(school.schoolUid) + '/history').then(data => {
+    if (seq !== schoolHistorySeq || !schoolForm.open || schoolForm.schoolUid !== school.schoolUid) return
+    if (isRecord(data) && Array.isArray(data.events)) schoolHistory.value = data.events as Event[]
+  }).catch(() => undefined)
 }
 async function saveSchool() {
   const current = schools.value.find(item => item.schoolUid === schoolForm.schoolUid)
@@ -95,8 +100,18 @@ async function saveSchool() {
     if (current) await call('schools/' + encodeURIComponent(current.schoolUid), 'PUT', { ...payload, ownership: schoolForm.ownership })
     else {
       const created = await call('schools', 'POST', payload)
-      // 公办/民办 is kept with the school (2026-11-18); a new school gets it right after it is created.
-      if (schoolForm.ownership && isRecord(created) && typeof created.schoolUid === 'string') await call('schools/' + encodeURIComponent(created.schoolUid), 'PUT', { ownership: schoolForm.ownership })
+      // 公办/民办 is kept with the school (2026-11-18); record created schoolUid right away so a step-2 failure retry edits instead of duplicating.
+      if (isRecord(created) && typeof created.schoolUid === 'string') {
+        schoolForm.schoolUid = created.schoolUid
+        if (schoolForm.ownership) {
+          try {
+            await call('schools/' + encodeURIComponent(created.schoolUid), 'PUT', { ownership: schoolForm.ownership })
+          } catch (err) {
+            await load().catch(() => undefined)
+            throw err
+          }
+        }
+      }
     }
     notice.value = current ? '学校信息已保存。' : '学校已新增。'
     schoolForm.open = false
@@ -140,12 +155,18 @@ const shownAccounts = computed(() => {
 })
 const editing = ref<{ account: Account | null; loginName: string; displayName: string; grants: GrantRow[]; history: Event[] } | null>(null)
 const pickSchools = computed(() => schools.value.filter(school => school.status !== 'inactive').map(({ schoolUid, name }) => ({ schoolUid, name })))
+let accountHistorySeq = 0
 function newAccount() {
+  accountHistorySeq += 1
   editing.value = { account: null, loginName: '', displayName: '', grants: [{ scope: 'school', role: 'school_admin', schoolUid: pickSchools.value[0]?.schoolUid ?? null }], history: [] }
 }
 function openAccount(account: Account) {
+  const seq = ++accountHistorySeq
   editing.value = { account, loginName: account.loginName, displayName: account.displayName, grants: account.grants.map(grant => ({ scope: grant.scope, role: grant.role, schoolUid: grant.schoolUid, districtUid: grant.districtUid ?? null })), history: [] }
-  void call(encodeURIComponent(account.accountUid)).then(data => { if (editing.value && isRecord(data) && Array.isArray(data.history)) editing.value.history = data.history as Event[] }).catch(() => undefined)
+  void call(encodeURIComponent(account.accountUid)).then(data => {
+    if (seq !== accountHistorySeq || editing.value?.account?.accountUid !== account.accountUid) return
+    if (isRecord(data) && Array.isArray(data.history)) editing.value.history = data.history as Event[]
+  }).catch(() => undefined)
 }
 const managedByPlatform = (account: Account | null) => Boolean(account && !platformAdmin.value && account.grants.some(grant => grant.scope !== 'school'))
 function saveAccount() {
@@ -227,7 +248,7 @@ onMounted(() => { void run(load) })
       <!-- 片区 -->
       <section v-else-if="tab === 'districts'" class="tab-body">
         <p class="hint">片区是县内的一组学校。学校在“学校”里编辑时选择所属片区；“片区浏览员”账号只能看本片区学校的概况和统计。</p>
-        <form class="filter-bar" @submit.prevent="addDistrict">
+        <form v-if="canEdit" class="filter-bar" @submit.prevent="addDistrict">
           <div class="ui-field"><label for="district-name">新片区名称</label><ElInput id="district-name" v-model="districtName2" maxlength="50" placeholder="例如：东片" /></div>
           <ElButton type="primary" native-type="submit" :disabled="busy || !districtName2.trim()">新建片区</ElButton>
         </form>
@@ -238,8 +259,8 @@ onMounted(() => { void run(load) })
               <th scope="row">{{ district.name }}</th><td>{{ district.schools }}</td><td>{{ district.viewers }}</td>
               <td class="row-actions">
                 <ElButton size="small" text type="primary" @click="showDistrictSchools(district)">看学校</ElButton>
-                <ElButton size="small" text :disabled="busy" @click="renameDistrict(district)">改名</ElButton>
-                <ElButton size="small" text :disabled="busy || district.schools > 0 || district.viewers > 0" @click="removeDistrict(district)">删除</ElButton>
+                <ElButton v-if="canEdit" size="small" text :disabled="busy" @click="renameDistrict(district)">改名</ElButton>
+                <ElButton v-if="canEdit" size="small" text :disabled="busy || district.schools > 0 || district.viewers > 0" @click="removeDistrict(district)">删除</ElButton>
               </td>
             </tr>
             <tr v-if="!districts.length"><td colspan="4">还没有片区。在上面输入名称新建。</td></tr>

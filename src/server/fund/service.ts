@@ -49,9 +49,27 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
   // ---- roster
   const byName = db.prepare<[number, string], FundSchool>('SELECT * FROM fund_schools WHERE year = ? AND unit_name = ?')
   const byUid = db.prepare<[string], FundSchool>('SELECT * FROM fund_schools WHERE uid = ?')
+  const orgByCode = db.prepare<[string], string>(
+    "SELECT DISTINCT i.school_uid FROM org_school_identifiers i JOIN org_schools s ON s.school_uid = i.school_uid WHERE i.value = ? AND s.status <> 'inactive'",
+  ).pluck()
+  const orgByName = db.prepare<[string], string>(
+    "SELECT school_uid FROM org_schools WHERE REPLACE(name, ' ', '') = ? AND status <> 'inactive'",
+  ).pluck()
+  function resolvePlatformSchoolUid(entry: RosterEntry, name: string): string | null {
+    if (entry.schoolUid) return entry.schoolUid
+    const code = typeof entry.schoolCode === 'string' ? entry.schoolCode.trim() : ''
+    if (code) {
+      const byCode = orgByCode.all(code)
+      if (byCode.length === 1) return byCode[0]!
+    }
+    const byCompactName = orgByName.all(compactName(name))
+    if (byCompactName.length === 1) return byCompactName[0]!
+    return null
+  }
   function upsert(year: number, entry: RosterEntry, options: { allowCreate: boolean; allowReactivate: boolean }): FundSchool | null {
     const name = String(entry.unitName ?? '').trim()
     if (!name) throw new Error('学校名称不能为空')
+    const resolvedSchoolUid = resolvePlatformSchoolUid(entry, name)
     const merge = Object.hasOwn(entry, 'mergeCenter') ? (entry.mergeCenter ? String(entry.mergeCenter).trim() || null : null) : undefined
     const staff = Number.isFinite(Number(entry.staffCount)) && Number(entry.staffCount) > 0 ? Math.round(Number(entry.staffCount)) : null
     const existing = byName.get(year, name)
@@ -61,13 +79,13 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
       const enabled = entry.collectEnabled !== undefined ? Number(entry.collectEnabled) : nextMerge ? 1 : existing.collect_enabled
       db.prepare('UPDATE fund_schools SET school_code = COALESCE(?, school_code), stage = COALESCE(?, stage), merge_center = ?, is_center = ?, contact = ?, staff_count = COALESCE(?, staff_count), collect_enabled = ?, collect_scope = ?, school_uid = COALESCE(?, school_uid)'
         + (options.allowReactivate ? ', active = 1' : '') + ' WHERE uid = ?')
-        .run(entry.schoolCode ?? null, entry.stage ?? null, nextMerge, merge === undefined ? existing.is_center : Number(Boolean(entry.isCenter)), entry.contact || null, staff, enabled, entry.collectScope ?? existing.collect_scope, entry.schoolUid ?? null, existing.uid)
+        .run(entry.schoolCode ?? null, entry.stage ?? null, nextMerge, merge === undefined ? existing.is_center : Number(Boolean(entry.isCenter)), entry.contact || null, staff, enabled, entry.collectScope ?? existing.collect_scope, resolvedSchoolUid, existing.uid)
       return byUid.get(existing.uid) ?? null
     }
     if (!options.allowCreate) return null
     const uid = 'fund_' + randomUUID()
     db.prepare('INSERT INTO fund_schools (uid, year, unit_name, fill_code, school_uid, school_code, stage, merge_center, is_center, contact, staff_count, active, collect_enabled, collect_scope, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?)')
-      .run(uid, year, name, newFillCode(), entry.schoolUid ?? null, entry.schoolCode ?? null, entry.stage ?? null, merge ?? null, Number(Boolean(entry.isCenter)), entry.contact || null, staff,
+      .run(uid, year, name, newFillCode(), resolvedSchoolUid, entry.schoolCode ?? null, entry.stage ?? null, merge ?? null, Number(Boolean(entry.isCenter)), entry.contact || null, staff,
         entry.collectEnabled !== undefined ? Number(entry.collectEnabled) : merge ? 1 : 0, entry.collectScope ?? 'full', stamp())
     return byUid.get(uid) ?? null
   }

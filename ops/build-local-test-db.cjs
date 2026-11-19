@@ -5,7 +5,7 @@
 // The folder contains real personal data and password hashes: keep it outside any repository.
 const path = require('path'); const Database = require('better-sqlite3'); const fs = require('fs'), os = require('os')
 const dist = path.join(__dirname, '..', 'dist', 'src', 'server') + path.sep
-const { openPlatformDatabase } = require(dist + 'database.js')
+const { latestMigrationVersion, openPlatformDatabase } = require(dist + 'database.js')
 const { initializeRegion } = require(dist + 'regions.js')
 const { registerSchool } = require(dist + 'schools.js')
 const { importAccounts } = require(dist + 'auth/account-preview.js')
@@ -24,7 +24,7 @@ const open = file => new Database(file, { readonly: true, fileMustExist: true })
 const travel = open(pick('travel-')), lic = open(pick('license-')), hr = open(pick('hr-collab'))
 for (const name of fs.readdirSync(out)) if (name.startsWith('platform.db')) fs.rmSync(path.join(out, name))
 const regionUid = 'localtest'
-const db = openPlatformDatabase(path.join(out, 'platform.db'), 24)
+const db = openPlatformDatabase(path.join(out, 'platform.db'), latestMigrationVersion)
 initializeRegion(db, { uid: regionUid, name: '本地测试地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
 
 // D-49 (2026-11-17): schools that are not real schools are left out of the migration, together with every row that belongs to them.
@@ -45,9 +45,12 @@ const addGrant = (userId, schoolId, role) => {
   if (!list.some(x => x.role === role && x.schoolSource.id === String(schoolId))) list.push({ scope: 'school', schoolSource: { system: 'travel', table: 'schools', id: String(schoolId) }, role })
   grantsOf.set(userId, list)
 }
-for (const g of travel.prepare('select user_id, school_id, role from user_schools').all()) addGrant(g.user_id, g.school_id, g.role)
-const defaultRole = { admin: 'school_admin', finance: 'school_finance', hr: 'school_hr' }
-for (const g of travel.prepare('select user_id, school_id, account_role from school_default_accounts').all()) addGrant(g.user_id, g.school_id, defaultRole[g.account_role])
+const legacyRoleMap = { hr_collab: 'school_hr', admin: 'school_admin', finance: 'school_finance', hr: 'school_hr' }
+for (const g of travel.prepare('select user_id, school_id, role from user_schools').all()) addGrant(g.user_id, g.school_id, legacyRoleMap[g.role] ?? g.role)
+const defaultRole = { admin: 'school_admin', finance: 'school_finance', hr: 'school_hr', hr_collab: 'school_hr' }
+for (const g of travel.prepare('select user_id, school_id, account_role from school_default_accounts').all()) {
+  if (defaultRole[g.account_role]) addGrant(g.user_id, g.school_id, defaultRole[g.account_role])
+}
 const keptUsers = travel.prepare('select * from users').all().filter(u => u.role === 'superadmin' || grantsOf.has(u.id))
 console.log('accounts kept', keptUsers.length, 'left out (only belonged to excluded schools)', travel.prepare('select count(*) n from users').get().n - keptUsers.length)
 importAccounts(db, { regionUid, rows: keptUsers.map(u => ({

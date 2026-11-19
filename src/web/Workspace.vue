@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, nextTick, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
 import AccountAdmin from './AccountAdmin.vue'
 import HrSettings from './HrSettings.vue'
@@ -45,13 +45,12 @@ const tools = computed<Tool[]>(() => [
   // The platform administrator's main job is schools and accounts, so it comes first for them.
   ...(props.data.platformAdmin ? [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }] : []),
   // 人事设置 (2026-11-18): custom HR fields, 对照表 and the county's terms, for the platform and county administrators.
-  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、全县学期。', enabled: props.data.accountAdmin === true },
-  { key: 'overview', label: '各校概况', description: '各校在册人数、在职退休、编制和账号，可按片区查看。只读。', enabled: props.data.viewer === true },
+  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义、全县学期。', enabled: props.data.accountAdmin === true },
+  { key: 'overview', label: '各校概况', description: '各校人数、编制、档案完整率与全县缺漏汇总明细，可按片区查看和导出。只读。', enabled: props.data.viewer === true },
   { key: 'stats', label: '统计分析', description: '全县或片区的人事统计报表与自定义透视，可按学校分列、导出。只读。', enabled: props.data.viewer === true },
   { key: 'archive', label: '教育局报表', description: '查阅各校上报的报表、月度统计、财务汇总和监管概览。', enabled: props.data.bureauArchive === true },
   { key: 'collect', label: '监管代填', description: '为单独填报的学校代填报表。', enabled: props.data.bureauCollect === true },
   { key: 'schools', label: '学校与备份管理', description: '维护上报学校、校级密钥和数据备份。', enabled: props.data.bureauSchools === true },
-  { key: 'forms', label: '表格与字段', description: '维护登记表和导出表的字段名称。', enabled: props.data.bureauSchools === true },
   { key: 'fund', label: '经费年报采集', description: '管理采集名单、合并关系和填报进度。', enabled: props.data.fundAdmin === true },
   ...(props.data.platformAdmin ? [] : [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }]),
 ].filter(tool => tool.enabled))
@@ -70,11 +69,41 @@ const school = computed(() => {
 watch(school, value => { if (value) { remembered.value = value.uid; window.localStorage.setItem(storageKey.value, value.uid) } }, { immediate: true })
 const heldRoles = computed(() => props.data.session.grants.filter(grant => grant.scope === 'school' && grant.schoolUid === school.value?.uid).map(grant => grant.role))
 const shownModules = computed(() => school.value?.modules === undefined ? undefined : [...school.value.modules, ...(school.value.expiredModules ?? [])])
-const pages = computed(() => school.value ? visibleSchoolPages(heldRoles.value, shownModules.value) : [])
+const schoolInitialized = ref(false)
+let initStatusSeq = 0
+async function refreshInitStatus() {
+  const seq = ++initStatusSeq
+  const uid = school.value?.uid
+  if (!uid || (!heldRoles.value.includes('school_hr') && !heldRoles.value.includes('school_admin'))) {
+    schoolInitialized.value = false
+    return
+  }
+  try {
+    const res = await fetch('/api/schools/' + encodeURIComponent(uid) + '/registers/status', { credentials: 'same-origin', cache: 'no-store' })
+    if (seq !== initStatusSeq) return
+    if (res.ok) {
+      const data = await res.json() as { initialized?: boolean }
+      if (seq !== initStatusSeq) return
+      schoolInitialized.value = Boolean(data?.initialized)
+    }
+  } catch { /* ignore */ }
+}
+watch(school, () => { void refreshInitStatus() }, { immediate: true })
+const onInitUpdated = () => { void refreshInitStatus() }
+onMounted(() => window.addEventListener('hr-init-updated', onInitUpdated))
+onUnmounted(() => window.removeEventListener('hr-init-updated', onInitUpdated))
+
+const allAllowedPages = computed(() => school.value ? visibleSchoolPages(heldRoles.value, shownModules.value) : [])
+// Once the school has completed the 3-table onboarding (initialized = true), hide the 初始化 menu item automatically.
+const pages = computed(() => allAllowedPages.value.filter(page => !(page.key === 'import' && schoolInitialized.value)))
 const grouped = computed(() => pageGroups.map(group => ({ group, pages: pages.value.filter(page => page.group === group) })).filter(entry => entry.pages.length))
 
 // ---- What is open ----
-const openPage = computed<SchoolPage | undefined>(() => { const r = route.value; return r.name === 'school' ? pages.value.find(page => page.key === r.page as SchoolPageKey) : undefined })
+const openPage = computed<SchoolPage | undefined>(() => {
+  const r = route.value
+  if (r.name !== 'school') return undefined
+  return pages.value.find(page => page.key === r.page as SchoolPageKey)
+})
 const openTool = computed(() => { const r = route.value; return r.name === 'tool' ? tools.value.find(tool => tool.key === r.tool) : undefined })
 const actingRole = computed(() => openPage.value ? actingRoleFor(openPage.value, heldRoles.value) : undefined)
 const readOnlyPage = computed(() => Boolean(openPage.value && school.value?.expiredModules?.includes(openPage.value.module)))
@@ -196,7 +225,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <SchoolOverview v-else-if="openTool?.key === 'overview'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <section v-else-if="openTool?.key === 'stats'" class="ui-panel stats-tool"><StatsPage base="/api/platform/view" :multi-school="true" title="统计分析" @close="go({ name: 'home' })" @expired="emit('expired')" /></section>
         <SchoolPageHost v-else-if="openPage && school && actingRole" :key="school.uid + ':' + openPage.key" :school-uid="school.uid" :school-name="school.name"
-          :page-key="openPage.key" :read-only="readOnlyPage" :roles="[actingRole]" @close="go({ name: 'home' })" @expired="emit('expired')" />
+          :page-key="openPage.key" :read-only="readOnlyPage" :roles="heldRoles" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <template v-else>
           <div class="ui-page-head">
             <h1>{{ school ? school.name : '首页' }}</h1>

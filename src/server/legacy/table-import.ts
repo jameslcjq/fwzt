@@ -46,7 +46,7 @@ export type IssueCode = 'missing-required' | 'invalid-value' | 'unknown-school' 
 export interface RowReport { table: string; sourceId: string; status: 'ready' | 'existing' | 'needs-review'; issues: IssueCode[]; reasons: string[] }
 export interface ImportReport { regionUid: string; inserted: number; existing: number; duplicateRows: number; rows: RowReport[] }
 
-const identityText = /\d{17}[\dXx]/
+const identityText = /(?:^|[^\d])\d{17}[\dXx](?!\d)/
 const canonical = (value: unknown): unknown => Array.isArray(value) ? value.map(canonical)
   : value && typeof value === 'object' ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical((value as Record<string, unknown>)[key])])) : value
 const hashRow = (row: unknown) => createHash('sha256').update(JSON.stringify(canonical(row))).digest('hex')

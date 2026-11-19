@@ -145,8 +145,8 @@ function startEdit(school: School) {
 
 function saveEdit(code: string) {
   act('学校信息已保存。', async () => {
-    await request(path(code), 'PUT', { school_name: edit.school_name, contact_name: edit.contact_name || undefined,
-      contact_phone: edit.contact_phone || undefined, report_mode: edit.report_mode })
+    await request(path(code), 'PUT', { school_name: edit.school_name, contact_name: edit.contact_name.trim() || null,
+      contact_phone: edit.contact_phone.trim() || null, report_mode: edit.report_mode })
     editing.value = null
   })
 }

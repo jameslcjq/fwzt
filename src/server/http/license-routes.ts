@@ -25,7 +25,7 @@ export function createLicenseClaimRouter(db: PlatformDatabase, trusted: TrustedK
     } catch (error) {
       if (error instanceof ClaimRejected) {
         // A repeated delivery is not a failure for the sender: tell it the claim is already in place.
-        response.status(error.reason === 'duplicate' ? 200 : error.reason === 'stale' ? 409 : 400).json({ error: error.reason })
+        response.status(error.reason === 'duplicate' ? 200 : (error.reason === 'stale' || error.reason === 'school-conflict') ? 409 : 400).json({ error: error.reason })
         return
       }
       throw error

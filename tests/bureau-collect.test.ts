@@ -108,3 +108,39 @@ test('collect saves shared web form versions while protecting disabled, software
   assert.equal(db.prepare('SELECT count(*) FROM bureau_form_report_versions').pluck().get(), 1)
   assert.equal((await request(app, 'DELETE', path, { ...json, ...admin })).status, 404)
 })
+
+test('P1-16: /api/collect rejects bureau-disabled, trashed and unverified schools', async t => {
+  const db = openPlatformDatabase(':memory:', 25)
+  t.after(() => db.close())
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'bureau_code' })
+  registerSchool(db, { uid: 'ok', name: '虚构正常校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000001' }] })
+  registerSchool(db, { uid: 'off', name: '虚构停报校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000002' }] })
+  registerSchool(db, { uid: 'trash', name: '虚构回收站校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000003' }] })
+  registerSchool(db, { uid: 'unver', name: '虚构未核实校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000004' }] })
+  db.prepare(`INSERT INTO bureau_school_registry (school_uid, report_mode, status, previous_status, deleted_at, key_digest, key_version, registered_at)
+    VALUES ('ok', 'form', 'active', NULL, NULL, ?, 1, ?),
+           ('off', 'form', 'disabled', NULL, NULL, ?, 1, ?),
+           ('trash', 'form', 'deleted', 'active', ?, ?, 1, ?),
+           ('unver', 'form', 'active', NULL, NULL, ?, 1, ?)`).run(
+    desktopReportDigest('k-ok'), now,
+    desktopReportDigest('k-off'), now,
+    now, desktopReportDigest('k-trash'), now,
+    desktopReportDigest('k-unver'), now,
+  )
+  db.prepare(`INSERT INTO school_provisioning (school_uid, verification, created_at) VALUES ('unver', 'unverified', ?)`).run(now)
+  const pw = randomBytes(16).toString('hex')
+  const sl = randomBytes(16).toString('hex')
+  const ph = sl + ':' + pbkdf2Sync(pw, sl, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [{ source: { system: 'fixture', table: 'users', id: 'a' }, loginName: 'admin', displayName: 'admin', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'region', role: 'bureau_admin' }] }] })
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 60_000, now: () => now, bureauCollect: true, bureauSchools: true })
+  const sess = await startSession(db, 'admin', pw, now, 60_000)
+  const admin = { Cookie: '__Host-platform_session=' + sess!.token }
+
+  const listed = await request(app, 'GET', list, admin)
+  assert.equal(listed.status, 200)
+  assert.deepEqual(listed.body.map((s: { school_code: string }) => s.school_code), ['000001'])
+  for (const code of ['000002', '000003', '000004']) {
+    assert.equal((await request(app, 'GET', `${base}/${code}/2026-10`, admin)).status, 404)
+    assert.equal((await request(app, 'PUT', `${base}/${code}/2026-10`, { ...json, ...admin }, JSON.stringify(report))).status, 404)
+  }
+})

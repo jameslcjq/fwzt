@@ -185,3 +185,15 @@ test('expense report schools map to platform schools by name and submissions fol
   const duplicate = pkg({ spec: spec(fundSpecs, 'fund_schools'), rows: [{ ...school1, id: 9, fill_code: 'fc-1' }] })
   assert.deepEqual(issues(previewTableImport(db, duplicate)), ['rejected'])
 })
+
+test('P1-14: 19-digit bank card and 20-digit invoice numbers are not false-flagged as identity-in-text, while real 18-digit IDs are', t => {
+  const { db } = setup(t)
+  const safe = pkg({ spec: spec(travelSpecs, 'travel_applications'), rows: [
+    application(10, { remark: '收款卡号6222000000000000001 发票号26322000000012345678' }),
+  ] })
+  assert.deepEqual(issues(previewTableImport(db, safe)), [])
+  const leaky = pkg({ spec: spec(travelSpecs, 'travel_applications'), rows: [
+    application(11, { remark: '含身份证' + alice + '信息' }),
+  ] })
+  assert.deepEqual(issues(previewTableImport(db, leaky)), ['identity-in-text'])
+})

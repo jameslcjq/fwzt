@@ -1,6 +1,6 @@
 import { randomBytes, randomUUID } from 'node:crypto'
 import type { AccountGrant } from '../auth/accounts.js'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { desktopReportDigest } from './desktop-report.js'
 import type { ReportModeLookup } from './supervision-rules.js'
 
@@ -83,7 +83,7 @@ function newKey() {
   return randomBytes(24).toString('hex')
 }
 
-export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => number) {
+export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => number, invoiceDb?: PlatformDatabase) {
   const byCode = db.prepare<[string], { schoolUid: string }>(
     "SELECT school_uid AS schoolUid FROM org_school_identifiers WHERE scheme = 'bureau_code' AND value = ?")
   const rowByUid = db.prepare<[string], RegistryRow>(selectRow + ' WHERE r.school_uid = ?')
@@ -104,7 +104,15 @@ export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => numb
     audit.run(row.schoolUid, row.schoolCode, action, actor, now(), JSON.stringify(detail))
   }
 
+  function hasOtherPlatformBusiness(schoolUid: string): boolean {
+    if (hasPlatformMigration(db, 2) && db.prepare("SELECT 1 FROM auth_memberships WHERE scope = 'school' AND school_uid = ? LIMIT 1").get(schoolUid)) return true
+    if (hasPlatformMigration(db, 7) && db.prepare('SELECT 1 FROM people_school_affiliations WHERE school_uid = ? LIMIT 1').get(schoolUid)) return true
+    if (hasPlatformMigration(db, 14) && db.prepare('SELECT 1 FROM school_modules WHERE school_uid = ? LIMIT 1').get(schoolUid)) return true
+    return false
+  }
+
   function syncOrgStatus(schoolUid: string, status: RegistryStatus) {
+    if (status !== 'active' && hasOtherPlatformBusiness(schoolUid)) return
     db.prepare(`UPDATE org_schools SET status = ?, revision = revision + 1
       WHERE school_uid = ? AND status IN ('active', 'inactive') AND status <> ?`)
       .run(status === 'active' ? 'active' : 'inactive', schoolUid, status === 'active' ? 'active' : 'inactive')
@@ -184,14 +192,31 @@ export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => numb
           return { ok: false, failure: 'report_mode_locked' }
         }
         const next = {
-          name: patch.schoolName ?? row.schoolName, contactName: patch.contactName ?? row.contactName,
-          contactPhone: patch.contactPhone ?? row.contactPhone, reportMode: patch.reportMode ?? row.reportMode,
+          name: patch.schoolName ?? row.schoolName,
+          contactName: patch.contactName !== undefined ? patch.contactName : row.contactName,
+          contactPhone: patch.contactPhone !== undefined ? patch.contactPhone : row.contactPhone,
+          reportMode: patch.reportMode ?? row.reportMode,
           status: patch.status ?? row.status,
         }
         const changed = next.name !== row.schoolName || next.contactName !== row.contactName ||
           next.contactPhone !== row.contactPhone || next.reportMode !== row.reportMode
         if (next.name !== row.schoolName) {
           db.prepare('UPDATE org_schools SET name = ?, revision = revision + 1 WHERE school_uid = ?').run(next.name, row.schoolUid)
+          if (hasPlatformMigration(db, 13)) {
+            const linkedFund = db.prepare<[string], { uid: string; year: number }>('SELECT uid, year FROM fund_schools WHERE school_uid = ?').all(row.schoolUid)
+            for (const f of linkedFund) {
+              const clash = db.prepare<[number, string, string], number>('SELECT 1 FROM fund_schools WHERE year = ? AND unit_name = ? AND uid <> ?').get(f.year, next.name, f.uid)
+              if (!clash) db.prepare('UPDATE fund_schools SET unit_name = ? WHERE uid = ?').run(next.name, f.uid)
+            }
+          }
+          const invDb = invoiceDb ?? db
+          const hasFpglUnits = Boolean(invDb.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fpgl_units'").get())
+          if (hasFpglUnits) {
+            const finCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck().get(row.schoolUid)
+            if (finCode) {
+              invDb.prepare("UPDATE fpgl_units SET name = ?, updated_at = ? WHERE code = ? AND status = 'active'").run(next.name, new Date(now()).toISOString(), finCode)
+            }
+          }
         }
         db.prepare('UPDATE bureau_school_registry SET contact_name = ?, contact_phone = ?, report_mode = ?, status = ? WHERE school_uid = ?')
           .run(next.contactName, next.contactPhone, next.reportMode, next.status, row.schoolUid)
@@ -279,9 +304,11 @@ export function createRegistryLookup(db: PlatformDatabase) {
     WHERE i.scheme = 'bureau_code' AND i.value = ?`)
   const registered = db.prepare<[string], { one: number }>('SELECT 1 AS one FROM bureau_school_registry WHERE school_uid = ?')
   const mode = db.prepare<[string], { reportMode: RegistryReportMode }>('SELECT report_mode AS reportMode FROM bureau_school_registry WHERE school_uid = ?')
+  const ownsCode = db.prepare<[string, string], { one: number }>("SELECT 1 AS one FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'bureau_code' AND value = ?")
   return {
     byDigest: (digest: string) => byDigest.get(digest),
     byCode: (code: string) => byCode.get(code),
+    hasCode: (schoolUid: string, code: string) => ownsCode.get(schoolUid, code) !== undefined,
     isRegistered: (schoolUid: string) => registered.get(schoolUid) !== undefined,
     reportMode: (schoolUid: string) => mode.get(schoolUid)?.reportMode,
   }

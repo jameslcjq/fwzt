@@ -10,11 +10,11 @@ import TravelForm, { type TravelPayload } from './TravelForm.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => props.roles.includes('school_admin') || props.roles.includes('school_hr'))
-const isAdmin = computed(() => props.roles.includes('school_admin'))
+const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_admin') || props.roles.includes('school_finance')))
+const isAdmin = computed(() => !props.readOnly && props.roles.includes('school_admin'))
 const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const columns: Column[] = [
   { key: 'applicationNo', label: '登记编号' }, { key: 'applicantName', label: '出差人' }, { key: 'department', label: '部门' },

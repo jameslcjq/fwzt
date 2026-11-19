@@ -2,6 +2,7 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
 import DateField from './DateField.vue'
+import FormFields from './FormFields.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
@@ -14,7 +15,7 @@ import { definitions, type RecordKind } from '../shared/profile-fields'
 //   工资报账 desktop's lookup-seeds.json (Q7).
 // - 学期: one 学年 + 学期 created for every school at once, so register imports can file 任教安排 (Q6).
 const emit = defineEmits<{ close: []; expired: [] }>()
-type Tab = 'fields' | 'lookups' | 'terms'
+type Tab = 'fields' | 'lookups' | 'terms' | 'forms'
 const tab = ref<Tab>('fields')
 const busy = ref(false)
 const error = ref('')
@@ -146,7 +147,7 @@ function createTerm() {
       <p v-if="error && !fieldForm.open && !editor.open" class="ui-error" role="alert">{{ error }}</p>
       <ToastNotice v-model="notice" />
       <div class="tabs" role="tablist" aria-label="设置内容">
-        <button v-for="[key, label] in ([['fields', '自定义字段（' + fields.length + '）'], ['lookups', '对照表（' + tables.length + '）'], ['terms', '学期']] as [Tab, string][])" :key="key"
+        <button v-for="[key, label] in ([['fields', '自定义字段（' + fields.length + '）'], ['lookups', '对照表（' + tables.length + '）'], ['forms', '表格列定义']] as [Tab, string][])" :key="key"
           type="button" role="tab" :aria-selected="tab === key" :class="{ active: tab === key }" @click="tab = key">{{ label }}</button>
       </div>
 
@@ -195,7 +196,7 @@ function createTerm() {
         </table></div>
       </section>
 
-      <section v-else class="tab-body">
+      <section v-else-if="tab === 'terms'" class="tab-body">
         <p class="hint">在这里设的学期会同时建到全县 {{ schoolCount }} 所学校。导入登记表里的任教班级和课时要先有学期，没有学期时任教这一列不导入。已经有同名学期的学校不重复建立。</p>
         <form class="term-form" @submit.prevent="createTerm">
           <div class="ui-field"><label for="term-year">学年<small class="required">必填</small></label><ElInput id="term-year" v-model="termForm.schoolYear" placeholder="2025-2026" maxlength="9" /></div>
@@ -213,6 +214,10 @@ function createTerm() {
             <tr v-if="!terms.length"><td colspan="4" class="hint">还没有学期。</td></tr>
           </tbody>
         </table></div>
+      </section>
+
+      <section v-else class="tab-body">
+        <FormFields @close="emit('close')" @expired="emit('expired')" />
       </section>
     </div>
 

@@ -216,6 +216,12 @@ test('统计分析: viewers get their schools split by school, drill-down hides 
     values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }], filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true }
   const pivoted = await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(pivot))
   assert.equal(pivoted.status, 200, JSON.stringify(pivoted.body))
+  const pivotRows = pivoted.body.rows as Record<string, unknown>[]
+  const sbRows = pivotRows.filter(row => row['学校'] === '虚构学校b')
+  assert.ok(sbRows.length > 0, 'school b appears in pivot')
+  const countAlias = (pivoted.body.valueAliases as string[])[0]
+  const sbTotal = sbRows.reduce((sum, row) => sum + Number(row[countAlias] ?? 0), 0)
+  assert.equal(sbTotal, 1, 'pivot excludes the retired person in s-b')
   const leaky = { ...pivot, rows: [{ worksheetId: 'hr-info', fieldName: '身份证号码' }] }
   assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(leaky))).status, 400)
   const exported = await request(app, 'GET', '/api/platform/view/stats/by-education/export', vendor)
@@ -226,4 +232,93 @@ test('统计分析: viewers get their schools split by school, drill-down hides 
   const own = await request(hrApp, 'GET', '/api/schools/s-a/statistics/stats/by-gender', cookie(await login('hr-a')))
   assert.deepEqual([own.status, own.body.sourceRows], [200, 2])
   assert.equal((await request(hrApp, 'GET', '/api/schools/s-b/statistics/stats/by-gender', cookie(await login('hr-a')))).status, 403)
+
+  // Decision 2: a school without a finance_code can still access its HR endpoints (no 404 school_not_found).
+  db.prepare("DELETE FROM org_school_identifiers WHERE school_uid = 's-a' AND scheme = 'finance_code'").run()
+  const peopleWithoutCode = await request(hrApp, 'GET', '/api/schools/s-a/people', cookie(await login('hr-a')))
+  assert.equal(peopleWithoutCode.status, 200)
+})
+
+test('P1-13: stats strips alias sensitive fields (证件号码/工资卡号), deduplicates transferred legacy rows, and ignores blank archive IDs', async t => {
+  const { db, app, login } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const movedId = '11010119900101004X'
+  const legacyOnlyId = '110101199001010015'
+  // Legacy worksheet rows in s-a (with alias sensitive fields 证件号码 and 工资卡号) and s-b
+  db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
+    VALUES ('leg-a1', 's-a', '人事信息', 'r1', NULL, ?, 1, 'fixture', '2026-11-18'),
+           ('leg-b1', 's-b', '人事信息', 'r2', NULL, ?, 1, 'fixture', '2026-11-18')`).run(
+    JSON.stringify({ 人员状态: '在职', 姓名: '虚构调走', 证件号码: movedId, 工资卡号: '6222000000000000001', 性别: '男' }),
+    JSON.stringify({ 人员状态: '在职', 姓名: '虚构旧表', 证件号码: legacyOnlyId, 性别: '女' }),
+  )
+  // Active hr_records in s-b for the moved teacher (same ID as leg-a1) + a person in s-a with blank ID
+  db.prepare(`INSERT INTO people_persons (person_uid, identity_digest, identity_cipher, name, revision, created_at)
+    VALUES ('p-moved', ?, 'v1.cipher', '虚构调走', 1, 1),
+           ('p-blank', ?, 'v1.cipher', '虚构空证', 1, 1)`).run('a'.repeat(64), 'b'.repeat(64))
+  db.prepare(`INSERT INTO people_school_affiliations (person_uid, school_uid, valid_from, valid_until) VALUES ('p-moved', 's-b', 1, NULL), ('p-blank', 's-a', 1, NULL)`).run()
+  db.prepare(`INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, valid_from, valid_to, values_json, attachments_json, basis)
+    VALUES ('rec-m-b', 'p-moved', 's-b', 'basic', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '迁移'),
+           ('rec-m-e', 'p-moved', 's-b', 'employment', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '迁移'),
+           ('rec-bl-b', 'p-blank', 's-a', 'basic', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '建档'),
+           ('rec-bl-e', 'p-blank', 's-a', 'employment', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '建档')`).run(
+    JSON.stringify({ 姓名: '虚构调走', 身份证号码: movedId, 性别: '男' }),
+    JSON.stringify({ 人员状态: '在职' }),
+    JSON.stringify({ 姓名: '虚构空证', 身份证号码: '', 性别: '男' }),
+    JSON.stringify({ 人员状态: '在职' }),
+  )
+
+  const list = await request(app, 'GET', '/api/platform/view/stats', vendor)
+  assert.equal(list.status, 200)
+  assert.equal(list.body.pivotFields.includes('证件号码'), false)
+  assert.equal(list.body.pivotFields.includes('工资卡号'), false)
+  const badPivot = {
+    name: 'leak', primaryWorksheetId: 'hr-info', joins: [],
+    rows: [{ worksheetId: 'hr-info', fieldName: '工资卡号' }],
+    columns: [], values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }],
+    filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true,
+  }
+  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(badPivot))).status, 400)
+
+  // Total across s-a and s-b: p-moved (once, NOT twice), p-blank, and leg-b1 (NOT suppressed by blank ID) = 3 people
+  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender', vendor)
+  assert.equal(gender.status, 200)
+  assert.equal(gender.body.sourceRows, 3)
+})
+
+test('P3-1 & P3-3: viewer overview, stats and completeness exclude unverified and inactive schools, and resetPassword re-checks manageability', async t => {
+  const { db, app, login, uid } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const adminA = cookie(await login('admin-a'))
+  // Mark s-b as unverified via school_provisioning and s-c as inactive
+  db.prepare(`INSERT INTO school_provisioning (school_uid, verification, created_at) VALUES ('s-b', 'unverified', 1)`).run()
+  db.prepare("UPDATE org_schools SET status = 'inactive' WHERE school_uid = 's-c'").run()
+  // Seed one active person in each of s-a, s-b, s-c
+  for (const [idx, sUid] of [['1', 's-a'], ['2', 's-b'], ['3', 's-c']] as const) {
+    const pUid = 'p-vis-' + idx
+    db.prepare(`INSERT INTO people_persons (person_uid, identity_digest, identity_cipher, name, revision, created_at) VALUES (?, ?, 'v1.c', ?, 1, 1)`)
+      .run(pUid, idx.repeat(64), '虚构人员' + idx)
+    db.prepare('INSERT INTO people_school_affiliations (person_uid, school_uid, valid_from, valid_until) VALUES (?, ?, 1, NULL)').run(pUid, sUid)
+    db.prepare(`INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, valid_from, valid_to, values_json, attachments_json, basis)
+      VALUES (?, ?, ?, 'basic', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '建档'),
+             (?, ?, ?, 'employment', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '建档')`)
+      .run('rb-' + idx, pUid, sUid, JSON.stringify({ 姓名: '虚构人员' + idx, 性别: '女' }), 're-' + idx, pUid, sUid, JSON.stringify({ 人员状态: '在职' }))
+  }
+
+  const overview = await request(app, 'GET', '/api/platform/view/overview', vendor)
+  assert.equal(overview.status, 200)
+  assert.deepEqual(overview.body.schools.map((s: { schoolUid: string }) => s.schoolUid), ['s-a'])
+
+  const stats = await request(app, 'GET', '/api/platform/view/stats/by-gender', vendor)
+  assert.equal(stats.status, 200)
+  assert.equal(stats.body.sourceRows, 1)
+
+  const comp = await request(app, 'GET', '/api/platform/view/completeness', vendor)
+  assert.equal(comp.status, 200)
+  assert.deepEqual(comp.body.bySchool.map((s: { schoolUid: string }) => s.schoolUid), ['s-a'])
+
+  // School admin of s-a cannot reset password of multi-school account 'both', while vendor can reset 'hr-a'
+  assert.equal((await request(app, 'POST', '/api/schools/s-a/accounts/' + uid('both') + '/reset-password', { ...adminA, Origin: origin })).status, 403)
+  const resetOk = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...vendor, Origin: origin })
+  assert.equal(resetOk.status, 200)
+  assert.equal(typeof resetOk.body.initialPassword, 'string')
 })

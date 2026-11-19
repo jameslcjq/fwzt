@@ -36,7 +36,7 @@ export function createPublicFormPreviewRouter(db: PlatformDatabase, bindings: re
     response.json({ school_code: school.schoolCode, school_name: school.schoolName, collection_type: 'simplified_report' })
   })
   function authorize(request: Request, response: Response) {
-    const school = preview.authenticate(request.get('X-API-Key'))
+    const school = preview.authenticate(request.get('X-API-Key'), request.params.schoolCode)
     if (!school) response.status(401).json({ error: '请核对学校填报密钥。' })
     else if (school.schoolCode !== request.params.schoolCode) response.status(403).json({ error: '该密钥不适用于此学校。' })
     else if (request.params.month.length !== 7 || !/^\d{4}-(0[1-9]|1[0-2])$/.test(request.params.month)) {

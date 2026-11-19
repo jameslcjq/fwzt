@@ -158,3 +158,78 @@ test('an administrator cannot disable their own account, and only the vendor may
   assert.equal((await disable(bureau, 'teacher', false)).status, 200)
 })
 
+test('only platform_admin may call /accounts/import or /accounts/preview, malformed preview returns 400, and imports are audited', async t => {
+  const db27 = openPlatformDatabase(':memory:', 27)
+  t.after(() => db27.close())
+  initializeRegion(db27, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db27, { uid: 'listed', name: '虚构名单学校', sources: [{ system: 'fixture', table: 'schools', id: 'listed' }], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  importAccounts(db27, { regionUid, rows: ([
+    ['vendor', { scope: 'platform', role: 'platform_admin' }],
+    ['bureau', { scope: 'region', role: 'bureau_admin' }],
+  ] as const).map(([name, grant]) => ({ source: { system: 'fixture', table: 'users', id: name }, loginName: name, displayName: '虚构' + name,
+    passwordHash, disabled: false, mustChangePassword: false, grants: [grant] })) })
+  const app27 = createPlatformApp({ db: db27, trustedOrigin: origin, sessionTtlMs: 60 * 60_000, now: () => now })
+  const signIn = async (name: string) => {
+    const s = await startSession(db27, name, password, now, 60 * 60_000)
+    assert.ok(s)
+    return { Cookie: '__Host-platform_session=' + s.token }
+  }
+  const [vendor, bureau] = await Promise.all([signIn('vendor'), signIn('bureau')])
+  const payload = JSON.stringify({ rows: [{
+    source: { system: 'fixture', table: 'users', id: 'new-vendor' },
+    loginName: 'new-vendor', displayName: '虚构新超管', passwordHash, disabled: false, mustChangePassword: false,
+    grants: [{ scope: 'platform', role: 'platform_admin' }],
+  }] })
+
+  assert.equal((await request(app27, 'GET', '/api/platform/accounts/preview?rows=[]', bureau)).status, 403)
+  assert.equal((await request(app27, 'POST', '/api/platform/accounts/import', { ...bureau, ...write }, payload)).status, 403)
+  assert.equal(db27.prepare<[], number>("SELECT count(*) FROM auth_accounts WHERE login_name = 'new-vendor'").pluck().get(), 0)
+
+  assert.equal((await request(app27, 'GET', '/api/platform/accounts/preview?rows=%7B', vendor)).status, 400)
+  const imported = await request(app27, 'POST', '/api/platform/accounts/import', { ...vendor, ...write }, payload)
+  assert.equal(imported.status, 200, JSON.stringify(imported.body))
+  const events = db27.prepare<[], { action: string; detail_json: string }>("SELECT action, detail_json FROM audit_admin_events WHERE target_type = 'account' AND action = 'import'").all()
+  assert.equal(events.length, 1)
+  assert.equal(events[0].detail_json.includes(passwordHash), false, 'audit log never records password hashes')
+})
+
+test('P1-1: bureau_admin cannot enable/disable non-school accounts, and disable/enable writes audit_admin_events', async t => {
+  const db27 = openPlatformDatabase(':memory:', 27)
+  t.after(() => db27.close())
+  initializeRegion(db27, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db27, { uid: 'listed', name: '虚构名单学校', sources: [{ system: 'fixture', table: 'schools', id: 'listed' }], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  importAccounts(db27, { regionUid, rows: [
+    { source: { system: 'fixture', table: 'users', id: 'vendor' }, loginName: 'vendor', displayName: '虚构vendor', passwordHash, disabled: false, mustChangePassword: false,
+      grants: [{ scope: 'platform', role: 'platform_admin' }] },
+    { source: { system: 'fixture', table: 'users', id: 'vendor2' }, loginName: 'vendor2', displayName: '虚构vendor2', passwordHash, disabled: true, mustChangePassword: false,
+      grants: [{ scope: 'platform', role: 'platform_admin' }] },
+    { source: { system: 'fixture', table: 'users', id: 'bureau' }, loginName: 'bureau', displayName: '虚构bureau', passwordHash, disabled: false, mustChangePassword: false,
+      grants: [{ scope: 'region', role: 'bureau_admin' }] },
+    { source: { system: 'fixture', table: 'users', id: 'viewer' }, loginName: 'viewer', displayName: '虚构viewer', passwordHash, disabled: false, mustChangePassword: false,
+      grants: [{ scope: 'region', role: 'bureau_viewer' }] },
+    { source: { system: 'fixture', table: 'users', id: 'teacher' }, loginName: 'teacher', displayName: '虚构teacher', passwordHash, disabled: false, mustChangePassword: false,
+      grants: [{ scope: 'school', schoolSource: { system: 'fixture', table: 'schools', id: 'listed' }, role: 'teacher' }] },
+  ] })
+  const app27 = createPlatformApp({ db: db27, trustedOrigin: origin, sessionTtlMs: 60 * 60_000, now: () => now })
+  const signIn = async (name: string) => {
+    const s = await startSession(db27, name, password, now, 60 * 60_000)
+    assert.ok(s)
+    return { Cookie: '__Host-platform_session=' + s.token }
+  }
+  const [vendor, bureau] = await Promise.all([signIn('vendor'), signIn('bureau')])
+  const uid = (name: string) => db27.prepare<[string], string>('SELECT account_uid FROM auth_accounts WHERE login_name = ?').pluck().get(name) as string
+  const toggle = (headers: Record<string, string>, name: string, disabled: boolean) =>
+    request(app27, 'PUT', '/api/platform/accounts/' + uid(name) + '/disabled', { ...headers, ...write }, JSON.stringify({ disabled }))
+
+  // bureau_admin cannot re-enable a disabled platform_admin or disable a region viewer
+  assert.equal((await toggle(bureau, 'vendor2', false)).status, 403)
+  assert.equal((await toggle(bureau, 'viewer', true)).status, 403)
+  // platform_admin can toggle non-school accounts, bureau_admin can toggle school-only accounts, and both are audited
+  assert.equal((await toggle(vendor, 'vendor2', false)).status, 200)
+  assert.equal((await toggle(vendor, 'viewer', true)).status, 200)
+  assert.equal((await toggle(bureau, 'teacher', true)).status, 200)
+  assert.equal((await toggle(bureau, 'teacher', false)).status, 200)
+  const actions = db27.prepare<[], { action: string }>("SELECT action FROM audit_admin_events WHERE target_type = 'account' AND action IN ('disable', 'enable') ORDER BY event_id").all().map(r => r.action)
+  assert.deepEqual(actions, ['enable', 'disable', 'disable', 'enable'])
+})
+

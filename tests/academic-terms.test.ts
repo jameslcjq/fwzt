@@ -42,7 +42,7 @@ async function setup(t: TestContext) {
 
 test('a term can be created, deduplicated, disabled and used only inside the same school', async t => {
   const { app, login, personUid } = await setup(t)
-  const [acad, admin, fin] = await Promise.all([login('acad1'), login('admin1'), login('fin1')])
+  const [acad, admin, fin, acad2] = await Promise.all([login('acad1'), login('admin1'), login('fin1'), login('acad2')])
   const base = '/api/schools/s1/academic-terms'
   const create = (headers: Record<string, string>, payload: unknown) => request(app, 'POST', base, { ...headers, ...json }, body(payload))
   assert.equal((await create(fin, { termName: '2026秋', schoolYear: '2026' })).status, 403)
@@ -50,6 +50,13 @@ test('a term can be created, deduplicated, disabled and used only inside the sam
   assert.deepEqual([created.status, created.body.active], [201, true])
   assert.equal((await create(acad, { termName: '2026秋', schoolYear: '2026' })).body.message, '这个学期名称已存在')
   assert.equal((await create(acad, { termName: '坏学期', schoolYear: '2026', startDate: '2027-01-02', endDate: '2027-01-01' })).body.message, '学期结束日期必须晚于开始日期')
+
+  // Cross-school IDOR: school s2 cannot toggle school s1's term
+  const crossToggle = await request(app, 'PUT', '/api/schools/s2/academic-terms/' + created.body.termUid + '/active', { ...acad2, ...json }, body({ active: false }))
+  assert.equal(crossToggle.status, 400)
+  const s1Terms = (await request(app, 'GET', base, fin)).body as { termUid: string; active: boolean; isCurrent?: boolean }[]
+  assert.equal(s1Terms.find(item => item.termUid === created.body.termUid)?.active, true)
+  assert.equal(s1Terms.find(item => item.termUid === created.body.termUid)?.isCurrent, true)
 
   const record = (term: string) => ({ kind: 'teaching', personUid: personUid(), baseRevision: 0, values: { 学期编号: term, 任教学校: '虚构学校一', 年级: '一年级', 班级: '1班', 学科: '语文', 周课时: 12, 是否班主任: '是', 核实状态: '已核实' }, status: 'confirmed', datePrecision: 'day', validFrom: '2026-09-01', validTo: '2027-01-15', basis: '虚构依据' })
   const write = (headers: Record<string, string>, input: object) => request(app, 'POST', '/api/schools/s1/records', { ...headers, ...json }, body(input))

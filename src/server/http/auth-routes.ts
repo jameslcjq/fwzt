@@ -17,6 +17,7 @@ interface AuthRouterOptions {
   bureauSchools?: boolean
   bureauBackup?: boolean
   fundAdmin?: boolean
+  licenseEnforcement?: boolean
 }
 
 const sessionCookieName = '__Host-platform_session'
@@ -80,7 +81,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   }
 }
 
-export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin }: AuthRouterOptions) {
+export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin, licenseEnforcement = false }: AuthRouterOptions) {
   const router = express.Router()
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'no-store')
@@ -104,10 +105,40 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
     next()
   }
 
+  const hits = new Map<string, number[]>()
+  let lastPrune = 0
+  const allowRate = (key: string, limit: number, windowMs: number) => {
+    const t = now()
+    if (hits.size >= 4096 || (hits.size > 256 && t - lastPrune >= 60_000)) {
+      for (const [k, stamps] of hits) {
+        const alive = stamps.filter(stamp => t - stamp < windowMs)
+        if (alive.length) hits.set(k, alive)
+        else hits.delete(k)
+      }
+      lastPrune = t
+    }
+    const recent = (hits.get(key) ?? []).filter(stamp => t - stamp < windowMs)
+    if (recent.length >= limit) { hits.set(key, recent); return false }
+    if (!hits.has(key) && hits.size >= 4096) {
+      const oldest = hits.keys().next().value
+      if (oldest !== undefined) hits.delete(oldest)
+    }
+    hits.set(key, [...recent, t])
+    return true
+  }
+  const clientIpOf = (request: Parameters<RequestHandler>[0]) =>
+    request.get('X-Forwarded-For')?.split(',')[0].trim() || request.socket.remoteAddress || 'unknown'
+
   const login: RequestHandler = (request, response, next) => {
     const input = credentials(request.body)
     if (!input) {
       response.status(400).json({ error: 'invalid_body' })
+      return
+    }
+    const ip = clientIpOf(request)
+    const userKey = input.username.trim().toLowerCase()
+    if (!allowRate('login:ip:' + ip, 20, 60_000) || !allowRate('login:user:' + userKey, 10, 60_000)) {
+      response.status(429).json({ error: 'too_many_requests', message: '登录尝试过于频繁，请稍后再试' })
       return
     }
     void startSession(db, input.username, input.password, now(), sessionTtlMs).then(handle => {
@@ -142,6 +173,10 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       response.status(400).json({ error: 'invalid_body' })
       return
     }
+    if (!allowRate('pwd:ip:' + clientIpOf(request), 10, 60_000)) {
+      response.status(429).json({ error: 'too_many_requests', message: '操作过于频繁，请稍后再试' })
+      return
+    }
     void changeSessionPassword(db, token, input.currentPassword, input.newPassword, now).then(result => {
       if (result === 'changed') {
         response.clearCookie(sessionCookieName, sessionCookieOptions)
@@ -166,7 +201,7 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
     const workspace = db.transaction(() => {
       const session = token ? readSession(db, token, now()) : null
       if (!session || session.state === 'password-change-required') return { session }
-      return { session, context: readWorkspace(db, session.grants, now()) }
+      return { session, context: readWorkspace(db, session.grants, now(), licenseEnforcement) }
     })()
     if (!workspace.session) {
       response.status(401).json({ error: 'invalid_session' })

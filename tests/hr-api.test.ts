@@ -175,3 +175,108 @@ test('the claim entry authenticates by signature only and reports why a claim is
   assert.equal((await post('{"a":'.padEnd(20_000, ' '))).status, 413)
   assert.equal((await post('{bad')).status, 400)
 })
+
+test('P1-3 & P1-4: expired HR allows stats-pivot POST, workspace reflects licenseEnforcement, and payroll strictly validates 6-digit finance_code', async t => {
+  const { app, login, claim, advance } = await setup(t, { enforcement: true })
+  const fin2 = await login('fin2')
+  // Unlicensed school gets explicit empty modules array when licenseEnforcement is on
+  const wsUnlicensed = await request(app, 'GET', '/api/platform/auth/workspace', fin2)
+  assert.deepEqual(wsUnlicensed.body.schools[0].modules, [])
+
+  // Open s1 then advance past expiry + 30-day grace
+  assert.equal((await request(app, 'POST', '/api/platform/license/claims', json, claim())).status, 200)
+  advance(61 * day)
+  const hr1 = await login('hr1')
+  const pivotSpec = {
+    name: '按人员状态', primaryWorksheetId: 'hr-info', joins: [],
+    rows: [{ worksheetId: 'hr-info', fieldName: '人员状态' }], columns: [],
+    values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }],
+    filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true,
+  }
+  const pivotRes = await request(app, 'POST', path('statistics/stats-pivot'), { ...hr1, ...json }, body(pivotSpec))
+  assert.equal(pivotRes.status, 200, JSON.stringify(pivotRes.body))
+  assert.equal((await request(app, 'POST', path('payroll/preview'), { ...(await login('fin1')), ...json }, body({ package: publication() }))).body.error, 'module_expired')
+
+  // When licenseEnforcement is false, workspace omits modules & expiredModules; payroll reads strictly finance_code (not preferredSchoolScheme)
+  const db2 = openPlatformDatabase(':memory:', 14)
+  t.after(() => db2.close())
+  initializeRegion(db2, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'school_id_code' })
+  registerSchool(db2, { uid: 's1', name: '虚构学校1', sources: [school('1')], identifiers: [{ scheme: 'school_id_code', value: 'SCH-01' }, { scheme: 'finance_code', value: '100001' }] })
+  registerSchool(db2, { uid: 's-bad', name: '虚构非法编码校', sources: [school('bad')], identifiers: [{ scheme: 'school_id_code', value: 'SCH-BAD' }, { scheme: 'finance_code', value: 'ABC12' }] })
+  const pw = randomBytes(16).toString('hex')
+  const sl = randomBytes(16).toString('hex')
+  const ph = sl + ':' + pbkdf2Sync(pw, sl, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db2, { regionUid, rows: [
+    { source: { system: 'travel', table: 'users', id: 'f1' }, loginName: 'f1', displayName: 'f1', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('1'), role: 'school_finance' }] },
+    { source: { system: 'travel', table: 'users', id: 'fb' }, loginName: 'fb', displayName: 'fb', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('bad'), role: 'school_finance' }] },
+  ] })
+  const now2 = Date.parse('2026-11-17T00:00:00Z')
+  const app2 = createPlatformApp({ db: db2, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => now2, hr: true, licenseEnforcement: false })
+  const login2 = async (name: string) => ({ Cookie: '__Host-platform_session=' + (await startSession(db2, name, pw, now2, 3650 * day))!.token })
+  const wsOff = await request(app2, 'GET', '/api/platform/auth/workspace', await login2('f1'))
+  assert.equal('modules' in wsOff.body.schools[0], false)
+  assert.equal('expiredModules' in wsOff.body.schools[0], false)
+  // s1 works with 6-digit finance_code even though preferredSchoolScheme is school_code
+  assert.equal((await request(app2, 'POST', path('payroll/preview', 's1'), { ...(await login2('f1')), ...json }, body({ package: publication() }))).status, 200)
+  // s-bad has a non-6-digit finance_code -> rejected with 400
+  const badSnap = await request(app2, 'POST', path('payroll/personnel-snapshot', 's-bad'), { ...(await login2('fb')), ...json }, body({ period: '2026-10' }))
+  assert.equal(badSnap.status, 400)
+})
+
+test('P3-1 & P3-2: missing finance_code returns 400 on payroll, and expired read-only GETs perform zero lazy DB writes', async t => {
+  const { latestMigrationVersion } = await import('../src/server/database.js')
+  const { default: Database } = await import('better-sqlite3')
+  const { mkdtempSync, rmSync } = await import('node:fs')
+  const { tmpdir } = await import('node:os')
+  const { join } = await import('node:path')
+
+  const db = openPlatformDatabase(':memory:', latestMigrationVersion)
+  const invoiceDb = new Database(':memory:')
+  const attDir = mkdtempSync(join(tmpdir(), 'p3-ro-inv-'))
+  t.after(() => { db.close(); invoiceDb.close(); rmSync(attDir, { recursive: true, force: true }) })
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db, { uid: 's-ro', name: '虚构到期校', sources: [school('ro')], identifiers: [{ scheme: 'finance_code', value: '100088' }] })
+  registerSchool(db, { uid: 's-nofc', name: '无财政码学校', sources: [school('nofc')], identifiers: [{ scheme: 'school_id_code', value: 'SCH-NOFC' }] })
+  const pw = randomBytes(16).toString('hex')
+  const sl = randomBytes(16).toString('hex')
+  const ph = sl + ':' + pbkdf2Sync(pw, sl, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [
+    { source: { system: 'travel', table: 'users', id: 'ro-adm' }, loginName: 'ro-adm', displayName: 'ro-adm', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('ro'), role: 'school_admin' }] },
+    { source: { system: 'travel', table: 'users', id: 'nofc-fin' }, loginName: 'nofc-fin', displayName: 'nofc-fin', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('nofc'), role: 'school_finance' }] },
+  ] })
+  const nowMs = Date.parse('2026-11-20T00:00:00Z')
+  // Grant s-ro expired modules (expired 60 days ago -> past 30-day grace -> readOnly) and s-nofc active hr
+  db.prepare(`INSERT INTO license_claims (claim_uid, global_school_id, sequence, key_id, payload_json, signature, applied_at) VALUES ('cl-ro', 'GS-RO', 1, 'k1', '{}', 'sig', ?), ('cl-nf', 'GS-NF', 1, 'k1', '{}', 'sig', ?)`).run(nowMs, nowMs)
+  for (const mod of ['hr', 'travel', 'invoice']) {
+    db.prepare('INSERT INTO school_modules (school_uid, module, valid_from, valid_until, claim_uid) VALUES (?, ?, 0, ?, ?)').run('s-ro', mod, nowMs - 60 * day, 'cl-ro')
+  }
+  db.prepare("INSERT INTO school_modules (school_uid, module, valid_from, valid_until, claim_uid) VALUES ('s-nofc', 'hr', 0, ?, 'cl-nf')").run(nowMs + 365 * day)
+
+  const app = createPlatformApp({
+    db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => nowMs, hr: true, travel: true, licenseEnforcement: true,
+    invoices: { db: invoiceDb as never, sessionSecret: 's'.repeat(40), desktopToken: 'd'.repeat(32), webBridgeSecret: 'w'.repeat(40), attachmentDir: attDir },
+  })
+  const login = async (name: string) => ({ Cookie: '__Host-platform_session=' + (await startSession(db, name, pw, nowMs, 3650 * day))!.token })
+  const [roAdm, nofcFin] = await Promise.all([login('ro-adm'), login('nofc-fin')])
+
+  // P3-1: school without finance_code gets 400 on payroll snapshot and preview
+  const nofcSnap = await request(app, 'POST', path('payroll/personnel-snapshot', 's-nofc'), { ...nofcFin, ...json }, body({ period: '2026-10' }))
+  assert.equal(nofcSnap.status, 400)
+  assert.match(String(nofcSnap.body.message ?? ''), /财政编码/)
+  const nofcPrev = await request(app, 'POST', path('payroll/preview', 's-nofc'), { ...nofcFin, ...json }, body({ package: publication() }))
+  assert.equal(nofcPrev.status, 400)
+  assert.match(String(nofcPrev.body.message ?? ''), /财政编码/)
+
+  // P3-2: expired read-only GETs succeed (or return empty) WITHOUT inserting lazy default rows into SQLite
+  assert.equal((await request(app, 'GET', path('academic-terms', 's-ro'), roAdm)).status, 200)
+  assert.equal((await request(app, 'GET', path('assessments?year=2025', 's-ro'), roAdm)).status, 200)
+  assert.equal((await request(app, 'GET', path('timetable', 's-ro'), roAdm)).status, 200)
+  assert.equal((await request(app, 'GET', path('travel/settings', 's-ro'), roAdm)).status, 200)
+  await request(app, 'GET', '/api/fpgl/web/context', { ...roAdm, 'X-School-Uid': 's-ro' })
+
+  assert.equal(db.prepare<[], number>("SELECT count(*) FROM acad_terms WHERE school_uid = 's-ro'").pluck().get(), 0)
+  assert.equal(db.prepare<[], number>("SELECT count(*) FROM hr_assessment_settings WHERE school_uid = 's-ro'").pluck().get(), 0)
+  assert.equal(db.prepare<[], number>("SELECT count(*) FROM acad_timetable_configs WHERE school_uid = 's-ro'").pluck().get(), 0)
+  assert.equal(db.prepare<[], number>("SELECT count(*) FROM travel_school_settings WHERE school_uid = 's-ro'").pluck().get(), 0)
+  assert.equal(invoiceDb.prepare<[], number>("SELECT count(*) FROM fpgl_units WHERE code = '100088'").pluck().get(), 0)
+})

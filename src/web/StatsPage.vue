@@ -49,15 +49,25 @@ async function get(path: string) {
   if (!response.ok) throw new Error(isRecord(data) && typeof data.message === 'string' ? data.message : response.status === 403 ? '当前岗位不能查看统计。' : '暂时无法统计，请稍后再试。')
   return data
 }
+let activeRuns = 0
 async function run(action: () => Promise<void>) {
+  activeRuns += 1
   busy.value = true
   error.value = ''
-  try { await action() } catch (failure) { if (!(failure instanceof Error && failure.message === 'expired')) error.value = failure instanceof Error ? failure.message : '暂时无法统计。' } finally { busy.value = false }
+  try { await action() } catch (failure) { if (!(failure instanceof Error && failure.message === 'expired')) error.value = failure instanceof Error ? failure.message : '暂时无法统计。' } finally {
+    activeRuns -= 1
+    if (activeRuns <= 0) { activeRuns = 0; busy.value = false }
+  }
 }
+let reportSeq = 0
+let drillSeq = 0
 async function loadReport() {
   if (!selected.value) return
+  const seq = ++reportSeq
+  drillSeq += 1
   const splitting = props.multiSchool && bySchool.value && current.value?.category === '自由统计'
   const data = await get('/stats/' + encodeURIComponent(selected.value) + query(splitting ? { bySchool: '1' } : {}))
+  if (seq !== reportSeq) return
   if (!isRecord(data) || !isRecord(data.result)) throw new Error('统计结果读取失败')
   result.value = data.result as unknown as StatReportResult
   sourceRows.value = Number(data.sourceRows ?? 0)
@@ -65,8 +75,8 @@ async function loadReport() {
   sources.value = { archivePeople: Number(from.archivePeople ?? 0), migratedPeople: Number(from.migratedPeople ?? 0) }
 }
 function choose(report: StatReportDef) { selected.value = report.id; mode.value = 'report' }
-watch([selected, districtUid, schoolUid, bySchool], () => { if (mode.value === 'report') void run(loadReport) })
 watch(districtUid, () => { if (schoolUid.value && !shownSchools.value.some(school => school.schoolUid === schoolUid.value)) schoolUid.value = '' })
+watch([selected, districtUid, schoolUid, bySchool], () => { if (mode.value === 'report') void run(loadReport) })
 
 // ---- Drill-down ----
 const drill = ref<{ title: string; fields: string[]; people: Record<string, unknown>[] } | null>(null)
@@ -74,8 +84,10 @@ function openDrill(row: StatReportRow, columnKey: string) {
   if (row.isSectionHeader) return
   const value = row.values[columnKey]
   if (typeof value !== 'number' || value <= 0) return
+  const seq = ++drillSeq
   void run(async () => {
     const data = await get('/stats/' + encodeURIComponent(selected.value) + '/drill' + query({ row: row.key, column: columnKey }))
+    if (seq !== drillSeq) return
     if (!isRecord(data) || !Array.isArray(data.people) || !Array.isArray(data.fields)) throw new Error('名单读取失败')
     const column = result.value?.columns.find(item => item.key === columnKey)?.label ?? ''
     drill.value = { title: row.label + (column ? ' · ' + column : '') + '（' + data.people.length + ' 人）', fields: data.fields as string[], people: data.people as Record<string, unknown>[] }

@@ -108,15 +108,25 @@ export function buildUnreportedSchoolsXlsx(db: PlatformDatabase, month: string, 
     const { schools } = readBureauStatusMatrix(reader, months, view)
     const missing = schools.filter(school => school.statusHistory.at(-1)?.status === 'none')
     const latest = latestReceipts(reader, missing.map(school => school.schoolUid), view)
+    const contacts = new Map<string, { contactName: string; contactPhone: string }>()
+    if (missing.length && reader.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'bureau_school_registry'").get()) {
+      for (const row of reader.prepare<[string], { schoolUid: string; contactName: string | null; contactPhone: string | null }>(`
+        SELECT r.school_uid AS schoolUid, r.contact_name AS contactName, r.contact_phone AS contactPhone
+        FROM bureau_school_registry r JOIN json_each(?) AS s ON r.school_uid = s.value
+      `).all(JSON.stringify(missing.map(school => school.schoolUid)))) {
+        contacts.set(row.schoolUid, { contactName: row.contactName ?? '', contactPhone: row.contactPhone ?? '' })
+      }
+    }
     return missing.map(school => {
       let consecutive = 0
       for (let i = school.statusHistory.length - 1; i >= 0 && school.statusHistory[i].status === 'none'; i--) consecutive++
       const recent = latest.get(school.schoolUid)
       const mode = schoolReportModes.get(school.schoolUid)
+      const contact = contacts.get(school.schoolUid)
       return {
         月份: month, 学校编码: school.schoolCodes.join('、'), 学校名称: school.schoolName,
         上报方式: mode ? modeLabels[mode] : '', 当前状态: view === 'current' ? '未上报' : '未见归档', 连续未上报月数: consecutive,
-        联系人: '', 联系电话: '', 最近上报月份: recent?.month ?? '', 最近上报时间: recent?.receivedAt ?? '',
+        联系人: contact?.contactName ?? '', 联系电话: contact?.contactPhone ?? '', 最近上报月份: recent?.month ?? '', 最近上报时间: recent?.receivedAt ?? '',
       }
     })
   })())

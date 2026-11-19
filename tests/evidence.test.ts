@@ -59,4 +59,7 @@ test('evidence must be registered and approved before it can be used by an appoi
   assert.equal((await request(app, 'PUT', base + '/evidence/sub-1/status', { ...hr, ...json }, body({ status: 'voided' }))).body.status, 'voided')
   assert.equal((await request(app, 'POST', base + '/records', { ...hr, ...json }, body(record({ 依据编号: 'sub-1' })))).body.message, '依据编号须先在“依据编号登记”中登记并审批')
   assert.equal((await request(app, 'GET', base + '/evidence', fin)).body.length, 1)
+
+  // P1-11: evidence rejects suspected 18-digit ID numbers
+  assert.equal((await request(app, 'POST', base + '/evidence', { ...hr, ...json }, body({ docNumber: 'sub-id', title: '11010119900101004X通知' }))).status, 400)
 })

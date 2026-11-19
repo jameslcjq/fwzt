@@ -74,3 +74,41 @@ test('the endpoint is region-admin only and validates fields, sources and new fo
   const created = await request(app, 'POST', '/api/platform/forms/new', { ...bureau, ...json }, body({ form: 'custom', label: '自定义表', columns: [{ id: 'x', title: '甲', from: '姓名' }] }))
   assert.equal(created.status, 400)
 })
+
+test('custom fields from migration 028 are accepted as form field sources', async t => {
+  const db = openPlatformDatabase(':memory:', 29)
+  t.after(() => db.close())
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  const password = randomBytes(24).toString('hex')
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [
+    { source: { system: 'travel', table: 'users', id: 'a' }, loginName: 'bureau', displayName: 'bureau', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'region' as const, role: 'bureau_admin' as const }] },
+  ] })
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => Date.parse('2026-11-17T04:00:00Z') })
+  const session = await startSession(db, 'bureau', password, Date.parse('2026-11-17T04:00:00Z'), 3650 * day)
+  assert.ok(session)
+  const bureau = { Cookie: '__Host-platform_session=' + session.token }
+  const saved = await request(app, 'PUT', '/api/platform/forms/basicInfo', { ...bureau, ...json }, body({ entries: [
+    { id: 'workNatureCol', title: '工作性质', from: 'employment.工作性质', type: 'text', sortOrder: 500, active: true },
+  ] }))
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  // P2-18: form field mutation is audited to immutable core_lookup_events
+  const events = db.prepare<[], string>("SELECT action FROM core_lookup_events WHERE table_uid = 'form_field:basicInfo'").pluck().all()
+  assert.deepEqual(events, ['save'])
+})
+
+test('P1-10: custom columns without sortOrder save cleanly, and hiding or reordering built-in columns persists', async t => {
+  const { app, login } = await setup(t)
+  const bureau = await login('bureau')
+  const saved = await request(app, 'PUT', '/api/platform/forms/assessment', { ...bureau, ...json }, body({ entries: [
+    { id: 'customNoOrder', title: '无序自定义列', from: '备注', type: 'text' },
+    { id: 'name', title: '姓名', from: '姓名', type: 'text', active: false, sortOrder: 5 },
+  ] }))
+  assert.equal(saved.status, 200, JSON.stringify(saved.body))
+  const listed = (await request(app, 'GET', '/api/platform/forms/assessment', bureau)).body.columns as { id: string; active: boolean; sortOrder: number; overridden: boolean }[]
+  const custom = listed.find(c => c.id === 'customNoOrder')
+  const nameCol = listed.find(c => c.id === 'name')
+  assert.ok(custom && custom.sortOrder >= 0)
+  assert.deepEqual([nameCol?.active, nameCol?.sortOrder, nameCol?.overridden], [false, 5, true])
+})

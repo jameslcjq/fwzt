@@ -7,7 +7,7 @@ import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api
 
 // HR or the administrator ties each school account to the person it belongs to, so that person can read their own
 // payroll under "我的工资". One person per account; every change is kept in a log the school cannot edit.
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 interface Binding { accountUid: string; loginName: string; displayName: string; personUid: string | null; personName: string | null }
 interface Person { personUid: string; name: string }
@@ -41,6 +41,7 @@ const load = () => run(async () => {
   people.value = (persons as unknown as Person[]).map(({ personUid, name }) => ({ personUid, name }))
 })
 function save(row: Binding) {
+  if (props.readOnly) return
   const personUid = choice.value[row.accountUid] || null
   void run(async () => {
     accept(await schoolRequest(props.schoolUid, 'person-bindings/' + encodeURIComponent(row.accountUid), { method: 'PUT', body: { personUid } }))
@@ -62,7 +63,7 @@ onMounted(load)
         <tr v-for="row in bindings" :key="row.accountUid">
           <th scope="row">{{ row.loginName }}</th><td>{{ row.displayName }}</td>
           <td>
-            <select v-model="choice[row.accountUid]" :aria-label="row.loginName + ' 对应的人员'" :disabled="busy">
+            <select v-model="choice[row.accountUid]" :aria-label="row.loginName + ' 对应的人员'" :disabled="busy || readOnly">
               <option value="">（不对应）</option>
               <option v-for="person in people" :key="person.personUid" :value="person.personUid"
                 :disabled="takenBy.has(person.personUid) && takenBy.get(person.personUid) !== row.loginName">
@@ -70,7 +71,7 @@ onMounted(load)
               </option>
             </select>
           </td>
-          <td><ElButton size="small" :disabled="busy || (choice[row.accountUid] || null) === row.personUid" @click="save(row)">保存</ElButton></td>
+          <td><ElButton v-if="!readOnly" size="small" :disabled="busy || (choice[row.accountUid] || null) === row.personUid" @click="save(row)">保存</ElButton><span v-else class="hint">只读</span></td>
         </tr>
         <tr v-if="!bindings.length"><td colspan="4">本校还没有账号。</td></tr>
       </tbody>

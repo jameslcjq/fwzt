@@ -3,7 +3,7 @@ import { pbkdf2Sync, randomBytes } from 'node:crypto'
 import { test, type TestContext } from 'node:test'
 import { importAccounts } from '../src/server/auth/account-preview.js'
 import { startSession } from '../src/server/auth/sessions.js'
-import { openPlatformDatabase } from '../src/server/database.js'
+import { latestMigrationVersion, openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
 import { importPeople } from '../src/server/people/person-import.js'
 import { hashRecord } from '../src/server/people/profile-rules.js'
@@ -189,4 +189,160 @@ test('the basic record accepts a Putonghua level from the closed list and refuse
   assert.equal(basic({ 普通话等级: '二级甲等' }).values.普通话等级, '二级甲等')
   assert.equal(basic({}).values.普通话等级, undefined)
   assert.throws(() => basic({ 普通话等级: '二甲' }), /普通话等级选项无效/)
+})
+
+test('HR or school admin can correct a person name or identity number with a reason and full audit history', async t => {
+  const { db, app, login, person, rec, write } = await setup(t)
+  const [hr, fin] = await Promise.all(['hr1', 'fin1'].map(login))
+  const uid = person('虚构甲')
+  assert.equal((await write(hr, rec('basic', uid, { 姓名: '虚构甲', 身份证号码: alice, 备注: '含证件号 110101199001010015 的文本' }))).body.message, '备注中不能包含疑似身份证号码')
+  const created = await write(hr, rec('basic', uid, { 姓名: '虚构甲', 身份证号码: alice, 性别: '男' }))
+  assert.equal(created.status, 200)
+
+  const newIdentity = '110101199202020022'
+  // Finance cannot correct identity.
+  assert.equal((await request(app, 'POST', `/api/schools/s1/people/${uid}/identity`, { ...fin, ...json }, body({ name: '虚构甲更名', identity: newIdentity, reason: '核对身份证原件' }))).status, 403)
+  // Missing reason is refused.
+  assert.equal((await request(app, 'POST', `/api/schools/s1/people/${uid}/identity`, { ...hr, ...json }, body({ name: '虚构甲更名', identity: newIdentity, reason: '  ' }))).status, 400)
+  // Duplicate identity number already held by 虚构乙 is refused with 409.
+  assert.equal((await request(app, 'POST', `/api/schools/s1/people/${uid}/identity`, { ...hr, ...json }, body({ name: '虚构甲更名', identity: bob, reason: '误填他人号码' }))).status, 409)
+
+  const corrected = await request(app, 'POST', `/api/schools/s1/people/${uid}/identity`, { ...hr, ...json }, body({ name: '虚构甲更名', identity: newIdentity, reason: '核对身份证原件更正' }))
+  assert.equal(corrected.status, 200, JSON.stringify(corrected.body))
+  assert.deepEqual([corrected.body.name, corrected.body.identity], ['虚构甲更名', newIdentity])
+
+  const versions = await request(app, 'GET', `/api/schools/s1/records/${created.body.recordUid}/versions`, hr)
+  assert.equal(versions.body.length, 2)
+  assert.equal(versions.body[1].after.values.姓名, '虚构甲更名')
+  assert.equal(versions.body[1].after.values.身份证号码, newIdentity)
+  const events = db.prepare<[string], { action: string; detail: string }>('SELECT action, detail FROM people_events WHERE person_uid = ? ORDER BY occurred_at DESC').all(uid)
+  assert.equal(events[0]?.action, 'correct_identity')
+  assert.equal(events[0]?.detail.includes(newIdentity), false, 'people_events never stores plaintext identity numbers')
+})
+
+test('adding a newer confirmed employment or appointment record auto-truncates the older open-ended record, and transfer-out releases school affiliation', async t => {
+  const { db, app, login, person, rec, write } = await setup(t)
+  const hr1 = await login('hr1')
+  const uid = person('虚构甲')
+
+  const firstEmp = await write(hr1, rec('employment', uid, employment('在职'), { validFrom: '2020-09-01', validTo: null }))
+  assert.equal(firstEmp.status, 200)
+  const secondEmp = await write(hr1, rec('employment', uid, employment('退休'), { validFrom: '2025-03-01', validTo: null }))
+  assert.equal(secondEmp.status, 200)
+
+  const allEmp = ((await request(app, 'GET', `/api/schools/s1/people/${uid}/records`, hr1)).body as { recordUid: string; kind: string; validFrom: string; validTo: string | null }[])
+    .filter(r => r.kind === 'employment')
+  const closedOld = allEmp.find(r => r.recordUid === firstEmp.body.recordUid)
+  assert.equal(closedOld?.validTo, '2025-03-01', 'previous open-ended employment record is auto-truncated to the new record start date')
+
+  // Explicit transfer-out closes the person's active affiliation in s1
+  const bobUid = person('虚构乙')
+  const transferred = await request(app, 'POST', `/api/schools/s1/people/${bobUid}/transfer-out`, { ...hr1, ...json }, body({ reason: '调往虚构学校2' }))
+  assert.equal(transferred.status, 200)
+  const activeAff = db.prepare<[string, string], number>('SELECT count(*) FROM people_school_affiliations WHERE person_uid = ? AND school_uid = ? AND valid_until IS NULL').pluck().get(bobUid, 's1')
+  assert.equal(activeAff, 0, 'school affiliation in s1 is closed upon transfer-out')
+})
+
+test('migration 035 scopes basic uniqueness per school so a transferred teacher can hold basic records at the new school', async t => {
+  const db = openPlatformDatabase(':memory:', latestMigrationVersion)
+  t.after(() => db.close())
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  for (const [id, code] of [['1', '100001'], ['2', '100002']]) registerSchool(db, { uid: 's' + id, name: '虚构学校' + id, sources: [school(id)], identifiers: [{ scheme: 'finance_code', value: code }] })
+  const password = randomBytes(24).toString('hex')
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, {
+    regionUid,
+    rows: (['1', '2'] as const).map(id => ({
+      source: { system: 'travel', table: 'users', id: 'hr' + id },
+      loginName: 'hr' + id,
+      displayName: 'hr' + id,
+      passwordHash,
+      disabled: false,
+      mustChangePassword: false,
+      grants: [{ scope: 'school' as const, schoolSource: school(id), role: 'school_hr' as const }],
+    })),
+  })
+  const keys = deriveRegionKeys(randomBytes(32), regionUid)
+  importPeople(db, { regionUid, rows: [{ source: { system: 'hr', table: 'hr_people', id: 'a1' }, schoolSource: school('1'), identity: alice, name: '虚构甲' }] }, keys, 1, 'tester')
+  const uid = db.prepare<[], string>("SELECT person_uid FROM people_persons WHERE name = '虚构甲'").pluck().get() as string
+  const current = Date.parse('2026-11-19T00:00:00Z')
+  const day = 86_400_000
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => current, hr: true, identityKeys: keys })
+  const login = async (name: string) => {
+    const session = await startSession(db, name, password, current, 3650 * day)
+    assert.ok(session)
+    return { Cookie: '__Host-platform_session=' + session.token }
+  }
+  const [hr1, hr2] = await Promise.all([login('hr1'), login('hr2')])
+  const basicPayload = { kind: 'basic', personUid: uid, baseRevision: 0, values: { 姓名: '虚构甲', 身份证号码: alice, 性别: '女' }, status: 'confirmed', datePrecision: 'unknown', validFrom: null, validTo: null, basis: '建档' }
+
+  const s1Created = await request(app, 'POST', '/api/schools/s1/records', { ...hr1, ...json }, body(basicPayload))
+  assert.equal(s1Created.status, 200, JSON.stringify(s1Created.body))
+  const transferred = await request(app, 'POST', `/api/schools/s1/people/${uid}/transfer-out`, { ...hr1, ...json }, body({ reason: '跨校调动' }))
+  assert.equal(transferred.status, 200, JSON.stringify(transferred.body))
+
+  importPeople(db, { regionUid, rows: [{ source: { system: 'hr', table: 'hr_people', id: 'a2' }, schoolSource: school('2'), identity: alice, name: '虚构甲' }] }, keys, 2, 'tester')
+
+  const s2Created = await request(app, 'POST', '/api/schools/s2/records', { ...hr2, ...json }, body(basicPayload))
+  assert.equal(s2Created.status, 200, JSON.stringify(s2Created.body))
+  const s2Dup = await request(app, 'POST', '/api/schools/s2/records', { ...hr2, ...json }, body(basicPayload))
+  assert.deepEqual([s2Dup.status, s2Dup.body.message], [400, '基本资料只能维护一份'])
+  const count = db.prepare<[string], number>("SELECT count(*) FROM hr_records WHERE person_uid = ? AND kind = 'basic'").pluck().get(uid)
+  assert.equal(count, 2, 'both s1 historical basic and s2 new basic coexist')
+})
+
+test('P1-7 & P1-11: transfer-out appends a new employment record (preserving historical payroll snapshot), and source/non-education 证书号 reject suspected IDs', async t => {
+  const { db, app, login, person, rec, write } = await setup(t)
+  const hr1 = await login('hr1')
+  const fin1 = await login('fin1')
+  const uid = person('虚构甲')
+  assert.equal((await write(hr1, rec('basic', uid, { 姓名: '虚构甲', 身份证号码: alice }))).status, 200)
+  const origEmp = await write(hr1, rec('employment', uid, employment('在职'), { validFrom: '2020-09-01', validTo: null }))
+  assert.equal(origEmp.status, 200)
+
+  // P1-11: source_json and non-education 证书号 reject suspected 18-digit IDs
+  assert.equal((await write(hr1, rec('title', uid, { 专业技术资格名称: '一级教师', 级别: '中级', 证书号: alice }))).status, 400)
+  assert.equal((await write(hr1, rec('title', uid, { 专业技术资格名称: '一级教师', 级别: '中级' }, { source: { note: '含' + alice } }))).status, 400)
+
+  // P1-7: transfer-out on 2026-11-17 truncates the 2020-09-01 在职 record instead of overwriting it in-place
+  const transferred = await request(app, 'POST', `/api/schools/s1/people/${uid}/transfer-out`, { ...hr1, ...json }, body({ reason: '调往外校' }))
+  assert.equal(transferred.status, 200)
+  const emps = db.prepare<[string], { record_uid: string; valid_from: string; valid_to: string | null; values_json: string }>(
+    "SELECT record_uid, valid_from, valid_to, values_json FROM hr_records WHERE school_uid = 's1' AND person_uid = ? AND kind = 'employment' ORDER BY valid_from").all(uid)
+  assert.equal(emps.length, 2)
+  assert.equal(JSON.parse(emps[0].values_json).人员状态, '在职')
+  assert.equal(emps[0].valid_from, '2020-09-01')
+  assert.equal(emps[0].valid_to, '2026-11-17')
+  assert.equal(JSON.parse(emps[1].values_json).人员状态, '调出')
+  assert.equal(emps[1].valid_from, '2026-11-17')
+  assert.equal(emps[1].valid_to, null)
+
+  // Historical payroll snapshot for 2026-10 still sees 虚构甲 as 在职!
+  const snap = await request(app, 'POST', '/api/schools/s1/payroll/personnel-snapshot', { ...fin1, ...json }, body({ period: '2026-10' }))
+  assert.equal(snap.status, 200)
+  const snapRow = (snap.body.rows as { name: string; status: string }[]).find(r => r.name === '虚构甲')
+  assert.equal(snapRow?.status, '在职')
+})
+
+test('P2-11: closed historical backfill does not truncate ongoing employment, and auto-truncation preserves original basis', async t => {
+  const { db, app, login, person, rec, write } = await setup(t)
+  const hr1 = await login('hr1')
+  const uid = person('虚构甲')
+
+  const openRec = await write(hr1, rec('employment', uid, employment('在职'), { validFrom: '2020-09-01', validTo: null, basis: '原始入职依据' }))
+  assert.equal(openRec.status, 200)
+
+  // Adding a closed historical period (validTo != null) overlapping an open-ended record must NOT silently truncate the open-ended record
+  const backfill = await write(hr1, rec('employment', uid, employment('借调'), { validFrom: '2022-09-01', validTo: '2023-08-31', basis: '历史借调补录' }))
+  assert.equal(backfill.status, 400)
+  const openAfterBackfill = db.prepare<[string], { valid_to: string | null; basis: string }>('SELECT valid_to, basis FROM hr_records WHERE record_uid = ?').get(openRec.body.recordUid)
+  assert.deepEqual(openAfterBackfill, { valid_to: null, basis: '原始入职依据' })
+
+  // Adding a newer open-ended record auto-truncates the older open-ended record while preserving its original basis
+  const newerOpen = await write(hr1, rec('employment', uid, employment('退休'), { validFrom: '2026-09-01', validTo: null, basis: '退休批复' }))
+  assert.equal(newerOpen.status, 200)
+  const truncated = db.prepare<[string], { valid_to: string | null; basis: string }>('SELECT valid_to, basis FROM hr_records WHERE record_uid = ?').get(openRec.body.recordUid)
+  assert.equal(truncated?.valid_to, '2026-09-01')
+  assert.match(truncated?.basis ?? '', /原始入职依据/)
 })

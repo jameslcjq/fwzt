@@ -28,16 +28,24 @@ import { schoolVerificationAuditMigration } from './migrations/025-school-verifi
 import { bindingsAndAttachmentsMigration } from './migrations/026-bindings-and-attachments.js'
 import { districtsAndAdminMigration } from './migrations/027-districts-and-admin.js'
 import { customFieldsAndLookupsMigration } from './migrations/028-custom-fields-and-lookups.js'
+import { fixesAndGuardsMigration } from './migrations/029-fixes-and-guards.js'
+import { standardReferenceLookupsMigration } from './migrations/030-standard-reference-lookups.js'
+import { hrSelfServiceMigration } from './migrations/031-hr-self-service.js'
+import { academicTimetableMigration } from './migrations/032-academic-timetable.js'
+import { hrCompletenessConfigMigration } from './migrations/033-hr-completeness-config.js'
+import { subjectSpecialtiesMigration } from './migrations/034-subject-specialties.js'
+import { crossSchoolHrAndAssessmentsMigration } from './migrations/035-cross-school-hr-and-assessments.js'
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28
-const migrations = [
+type MigrationSpec = { version: number; name: string; sql: string; disableForeignKeys?: boolean }
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35
+const migrations = ([
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
   peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
-  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration,
-].map(migration => ({
+  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration, fixesAndGuardsMigration, standardReferenceLookupsMigration, hrSelfServiceMigration, academicTimetableMigration, hrCompletenessConfigMigration, subjectSpecialtiesMigration, crossSchoolHrAndAssessmentsMigration,
+] as readonly MigrationSpec[]).map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),
 }))
@@ -47,7 +55,7 @@ export function hasPlatformMigration(db: PlatformDatabase, version: MigrationVer
 }
 
 function applyMigrations(db: PlatformDatabase, minimumVersion: MigrationVersion): void {
-  db.transaction(() => {
+  const pending = db.transaction(() => {
     const hasHistory = db.prepare(
       "SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'migration_schema_migrations'",
     ).get()
@@ -73,12 +81,39 @@ function applyMigrations(db: PlatformDatabase, minimumVersion: MigrationVersion)
       }
     }
 
-    for (const migration of migrations.slice(applied.length, minimumVersion)) {
-      db.exec(migration.sql)
-      db.prepare('INSERT INTO migration_schema_migrations (version, name, checksum) VALUES (?, ?, ?)')
-        .run(migration.version, migration.name, migration.checksum)
+    const toApply = migrations.slice(applied.length, minimumVersion)
+    if (!toApply.some(migration => migration.disableForeignKeys)) {
+      for (const migration of toApply) {
+        db.exec(migration.sql)
+        db.prepare('INSERT INTO migration_schema_migrations (version, name, checksum) VALUES (?, ?, ?)')
+          .run(migration.version, migration.name, migration.checksum)
+      }
+      return []
     }
+    return toApply
   }).immediate()
+
+  // SQLite ignores PRAGMA foreign_keys changes inside a transaction, so a migration that rebuilds a referenced table
+  // must disable foreign keys outside the transaction, run inside an immediate transaction, and pass foreign_key_check
+  // before committing.
+  for (const migration of pending) {
+    if (migration.disableForeignKeys) db.pragma('foreign_keys = OFF')
+    try {
+      db.transaction(() => {
+        db.exec(migration.sql)
+        if (migration.disableForeignKeys) {
+          const violations = db.pragma('foreign_key_check') as unknown[]
+          if (violations.length > 0) {
+            throw new Error('Foreign key check failed after migration ' + migration.version)
+          }
+        }
+        db.prepare('INSERT INTO migration_schema_migrations (version, name, checksum) VALUES (?, ?, ?)')
+          .run(migration.version, migration.name, migration.checksum)
+      }).immediate()
+    } finally {
+      if (migration.disableForeignKeys) db.pragma('foreign_keys = ON')
+    }
+  }
 }
 
 export const latestMigrationVersion = migrations.length as MigrationVersion

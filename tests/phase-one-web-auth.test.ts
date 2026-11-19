@@ -381,3 +381,39 @@ test('the portal reopens a fictional WAL database with the same workspace and pe
     verified.close()
   }
 })
+
+test('P2-5 & P2-6: login endpoint rate-limits repeated attempts and malformed JSON returns bounded JSON without stack trace', async t => {
+  const { app } = setup(t)
+  // Malformed JSON returns 400 JSON without HTML stack trace
+  const badJson = await request(app, 'POST', base + '/login', jsonHeaders, '{broken')
+  assert.equal(badJson.status, 400)
+  assert.equal(typeof badJson.body, 'object')
+  assert.equal(JSON.stringify(badJson.body).includes('SyntaxError'), false)
+  assert.equal(JSON.stringify(badJson.body).includes('node_modules'), false)
+
+  // Rate limit triggers 429 after 10 attempts for the same username from one IP
+  let lastStatus = 0
+  for (let i = 0; i < 12; i += 1) {
+    const attempt = await request(app, 'POST', base + '/login', { ...jsonHeaders, 'X-Forwarded-For': '198.51.100.12' }, JSON.stringify({ username: 'rate-limit-user', password: 'wrong-password-12345' }))
+    lastStatus = attempt.status
+    if (lastStatus === 429) break
+  }
+  assert.equal(lastStatus, 429)
+})
+
+test('P3-8: pruneAuthSessions removes expired and old revoked sessions while keeping active and recently-revoked ones', async t => {
+  const { pruneAuthSessions, revokeSession, startSession } = await import('../src/server/auth/sessions.js')
+  const { db } = setup(t)
+  const day = 86_400_000
+  const sExpired = await startSession(db, 'fictional-user', password, initialTime, 10_000)
+  const sOldRevoked = await startSession(db, 'fictional-user', password, initialTime, 30 * day)
+  const sRecentRevoked = await startSession(db, 'fictional-user', password, initialTime, 30 * day)
+  const sActive = await startSession(db, 'fictional-user', password, initialTime, 30 * day)
+  assert.ok(sExpired && sOldRevoked && sRecentRevoked && sActive)
+  assert.equal(revokeSession(db, sOldRevoked.token, initialTime + 1000), true)
+  assert.equal(revokeSession(db, sRecentRevoked.token, initialTime + 9 * day), true)
+
+  const removed = pruneAuthSessions(db, initialTime + 10 * day, 7 * day)
+  assert.equal(removed, 2, 'expired + >7d-old revoked sessions pruned')
+  assert.equal(db.prepare<[], number>('SELECT count(*) FROM auth_sessions').pluck().get(), 2, 'active + recently-revoked sessions preserved')
+})

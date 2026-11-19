@@ -209,6 +209,18 @@ test('backups use VACUUM INTO, include rows still in the WAL, prune old copies a
   assert.ok(existsSync(dbFile))
   assert.throws(() => createBackupService(db, { directory: join(directory, 'live'), intervalHours: 24, retention: 2, now: () => now }), /live database/)
   assert.throws(() => createBackupService(db, { directory: backupDirectory, intervalHours: 0, retention: 2, now: () => now }), /Invalid/)
+
+  // Extra database (invoice.db) is backed up via VACUUM INTO and pruned with the same retention.
+  const invoiceFile = join(directory, 'live', 'invoice.sqlite')
+  const invoiceDb = new Database(invoiceFile)
+  try {
+    invoiceDb.exec('CREATE TABLE fpgl_units (id TEXT PRIMARY KEY); INSERT INTO fpgl_units VALUES (\'u1\');')
+    const withExtra = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 2, now: () => Date.now(), extraDatabases: [{ name: 'invoice', db: invoiceDb as never }] })
+    for (let n = 0; n < 3; n += 1) withExtra.runNow('manual')
+    assert.equal(withExtra.extraFiles('invoice').length, 2)
+  } finally {
+    invoiceDb.close()
+  }
 })
 
 test('the workspace advertises school management and backups only to bureau administrators', async t => {
@@ -225,4 +237,74 @@ test('the workspace advertises school management and backups only to bureau admi
   const off = (await request(createPlatformApp(options), 'GET', '/api/platform/auth/workspace', admin)).body
   assert.deepEqual([off.bureauSchools, off.bureauBackup], [undefined, undefined])
   assert.equal((await request(createPlatformApp({ ...options, bureauBackup: backup }), 'GET', '/api/platform/bureau/schools', admin)).status, 404)
+})
+
+test('P2-7, P2-15 & P2-22(1): backup cleans up partial failure & reports extra_databases, contacts clear to null, rename syncs fund/invoice, and multi-bureau_code alias works', async t => {
+  // 1. P2-7: partial backup failure removes primary file so runIfDue retries immediately, and status() lists extra_databases
+  const directory = mkdtempSync(join(tmpdir(), 'platform-backup-p2-'))
+  const dbFile = join(directory, 'live', 'platform.sqlite')
+  const backupDirectory = join(directory, 'copies')
+  mkdirSync(join(directory, 'live'))
+  const db = openPlatformDatabase(dbFile, 27)
+  const invoiceDb = new Database(':memory:')
+  t.after(() => { if (db.open) db.close(); if (invoiceDb.open) invoiceDb.close(); rmSync(directory, { recursive: true, force: true }) })
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'bureau_code' })
+  const password = randomBytes(24).toString('hex')
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [{ source: { system: 'fixture', table: 'users', id: 'admin' }, loginName: 'admin', displayName: 'admin', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'region', role: 'bureau_admin' }] }] })
+  const adminSess = await startSession(db, 'admin', password, now, 60000)
+  const admin = { Cookie: '__Host-platform_session=' + adminSess!.token }
+
+  const app = createPlatformApp({
+    db,
+    trustedOrigin: origin,
+    sessionTtlMs: 60000,
+    now: () => now,
+    bureauSchools: true,
+    bureauRegistryAuth: true,
+    invoices: { db: invoiceDb as never, sessionSecret: 's'.repeat(40), desktopToken: 'd'.repeat(32), webBridgeSecret: 'w'.repeat(40), attachmentDir: join(directory, 'att') },
+  })
+  invoiceDb.prepare("INSERT INTO fpgl_units (id, code, name, status, created_at, updated_at) VALUES ('unt_700001', '700001', '虚构新学校', 'active', '2026-11-15', '2026-11-15')").run()
+
+  const failingExtra = new Database(':memory:')
+  failingExtra.close() // closed handle forces VACUUM INTO failure
+  const failingBackup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 2, now: () => now, extraDatabases: [{ name: 'invoice', db: failingExtra as never }] })
+  assert.throws(() => failingBackup.runNow('manual'))
+  assert.equal(readdirSync(backupDirectory).length, 0, 'primary backup file cleaned up when extra DB fails')
+
+  const okBackup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 2, now: () => now, extraDatabases: [{ name: 'invoice', db: invoiceDb as never }] })
+  assert.ok(okBackup.runIfDue('scheduled'))
+  const status = okBackup.status()
+  assert.equal(status.extra_databases?.find(item => item.name === 'invoice')?.file_count, 1)
+
+  // 2. P2-15 & P2-22(1): contact clearing to null, rename syncing fund_schools & fpgl_units, and multi-bureau_code desktop/public auth
+  const created = await request(app, 'POST', base, { ...admin, ...json }, body({ school_code: '700001', school_name: '虚构新学校', finance_code: '700001', contact_name: '虚构甲', contact_phone: '13800000000', report_mode: 'api' }))
+  assert.equal(created.status, 201)
+  const apiKey = created.body.api_key as string
+  const schoolUid = db.prepare<[], string>("SELECT school_uid FROM org_school_identifiers WHERE scheme = 'bureau_code' AND value = '700001'").pluck().get()!
+  db.prepare("INSERT INTO fund_schools (uid, year, unit_name, fill_code, school_uid, stage, is_center, active, collect_enabled, collect_scope, created_at) VALUES ('fs-700001', 2025, '虚构新学校', 'fc-700001', ?, '小学', 0, 1, 1, 'full', '2026-11-15')").run(schoolUid)
+  // Add a second active bureau_code alias for the same school
+  db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, 'bureau_code', '700001-ALIAS')").run(schoolUid)
+
+  // Clear contact_name & contact_phone with "" and null, and rename school
+  const updated = await request(app, 'PUT', base + '/700001', { ...admin, ...json }, body({ school_name: '虚构改名校', contact_name: '', contact_phone: null }))
+  assert.equal(updated.status, 200)
+  assert.deepEqual(db.prepare<[string], { name: string; contact_name: string | null; contact_phone: string | null }>('SELECT s.name, r.contact_name, r.contact_phone FROM org_schools s JOIN bureau_school_registry r ON r.school_uid = s.school_uid WHERE s.school_uid = ?').get(schoolUid), { name: '虚构改名校', contact_name: null, contact_phone: null })
+  assert.equal(db.prepare<[string], string>('SELECT unit_name FROM fund_schools WHERE school_uid = ?').pluck().get(schoolUid), '虚构改名校')
+  assert.equal(invoiceDb.prepare<[], string>("SELECT name FROM fpgl_units WHERE code = '700001'").pluck().get(), '虚构改名校')
+
+  // Desktop report using secondary bureau_code alias succeeds (not 403)
+  const reportRes = await request(app, 'POST', '/api/school-report', { 'X-API-Key': apiKey, 'Content-Type': 'application/json' }, body({
+    school_code: '700001-ALIAS', school_name: '虚构改名校', month: '2026-10', period_status: 'closed',
+    submitted_at: new Date(now).toISOString(), expense_detail: {}, income_expense: {}, meal_fee: {}, balance_sheet: [],
+  }))
+  assert.equal(reportRes.status, 200, JSON.stringify(reportRes.body))
+  // Second school in form mode verifies public form using secondary bureau_code alias succeeds (not 403)
+  const formSchool = await request(app, 'POST', base, { ...admin, ...json }, body({ school_code: '700002', school_name: '虚构填报校', report_mode: 'form' }))
+  assert.equal(formSchool.status, 201)
+  const formUid = db.prepare<[], string>("SELECT school_uid FROM org_school_identifiers WHERE scheme = 'bureau_code' AND value = '700002'").pluck().get()!
+  db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, 'bureau_code', '700002-ALIAS')").run(formUid)
+  const pubRes = await request(app, 'GET', '/api/public-form/700002-ALIAS/2026-09', { 'X-API-Key': formSchool.body.api_key as string })
+  assert.equal(pubRes.status, 200, JSON.stringify(pubRes.body))
 })

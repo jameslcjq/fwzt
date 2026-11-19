@@ -5,14 +5,14 @@ import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const rows = ref<{ recordUid: string; personUid: string; kind: string; revision: number; status: string; verified: string }[]>([])
 const summary = ref<{ total: number; verified: number; pending: number } | null>(null)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
-const canWrite = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
+const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_hr') || props.roles.includes('school_admin')))
 const basis = ref('')
 
 async function run(action: () => Promise<void>) {

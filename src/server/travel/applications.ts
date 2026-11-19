@@ -132,9 +132,10 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
   }
 
   // Public registration by QR code. The slug is random (not derived from the school code) and kept in the school settings.
-  function qrSlug(schoolUid: string, regenerate = false): string {
+  function qrSlug(schoolUid: string, regenerate = false, readOnly = false): string {
     const found = db.prepare<[string], string>("SELECT value FROM travel_school_settings WHERE school_uid = ? AND key = 'qr_slug'").pluck().get(schoolUid)
     if (found && !regenerate) return found
+    if (readOnly && !regenerate) return ''
     const slug = randomBytes(8).toString('hex')
     db.prepare(`INSERT INTO travel_school_settings (uid, school_uid, key, value) VALUES (?, ?, 'qr_slug', ?) ON CONFLICT (school_uid, key) DO UPDATE SET value = excluded.value`)
       .run(randomUUID(), schoolUid, slug)
@@ -149,13 +150,15 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     const params: string[] = []
     const statuses = query.status ? query.status.split(',').map(item => item.trim()).filter(Boolean) : []
     if (statuses.length) { clauses.push(`a.status IN (${statuses.map(() => '?').join(',')})`); params.push(...statuses) }
-    if (query.schoolCode) { clauses.push("i.value = ?"); params.push(query.schoolCode) }
+    if (query.schoolCode) { clauses.push("EXISTS (SELECT 1 FROM org_school_identifiers i WHERE i.school_uid = a.school_uid AND i.scheme = 'finance_code' AND i.value = ?)"); params.push(query.schoolCode) }
     if (query.month) { clauses.push('EXISTS (SELECT 1 FROM travel_trip_lines tl WHERE tl.application_uid = a.uid AND substr(tl.travel_date, 1, 7) = ?)'); params.push(query.month) }
     if (query.keyword) { clauses.push('(a.application_no LIKE ? OR a.applicant_name LIKE ? OR a.unit_name LIKE ?)'); const kw = `%${query.keyword}%`; params.push(kw, kw, kw) }
     const rows = db.prepare<string[], AppRow & { school_code: string | null; school_name: string | null }>(`
-      SELECT a.*, i.value AS school_code, o.name AS school_name FROM travel_applications a
+      SELECT a.*,
+        (SELECT i.value FROM org_school_identifiers i WHERE i.school_uid = a.school_uid AND i.scheme = 'finance_code' ORDER BY i.value LIMIT 1) AS school_code,
+        o.name AS school_name
+      FROM travel_applications a
       LEFT JOIN org_schools o ON o.school_uid = a.school_uid
-      LEFT JOIN org_school_identifiers i ON i.school_uid = a.school_uid AND i.scheme = 'finance_code'
       WHERE ${clauses.join(' AND ')} ORDER BY a.created_at DESC, a.seq DESC`).all(...params)
     const settingsBySchool: Record<string, TravelSettings> = {}
     const applications = rows.map(row => {
@@ -168,10 +171,12 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
 
   function integrationDelete(seq: number, schoolCode: string) {
     if (!schoolCode) throw new Error('缺少 school_code，无法确认删除范围')
-    const row = db.prepare<[number], AppRow & { school_code: string | null }>(`SELECT a.*, i.value AS school_code FROM travel_applications a
-      LEFT JOIN org_school_identifiers i ON i.school_uid = a.school_uid AND i.scheme = 'finance_code' WHERE a.seq = ?`).get(seq)
+    const row = db.prepare<[number], AppRow>('SELECT * FROM travel_applications WHERE seq = ?').get(seq)
     if (!row || row.deleted_at) throw new Error('差旅登记不存在或已删除')
-    if ((row.school_code ?? '') !== schoolCode) throw new Error('该差旅登记不属于本校，不能删除')
+    const ownsCode = row.school_uid
+      ? Boolean(db.prepare<[string, string], number>("SELECT 1 FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' AND value = ?").get(row.school_uid, schoolCode))
+      : false
+    if (!ownsCode) throw new Error('该差旅登记不属于本校，不能删除')
     const stamp = localText(now())
     db.prepare('UPDATE travel_applications SET deleted_at = ?, updated_at = ? WHERE uid = ?').run(stamp, stamp, row.uid)
     return { id: row.seq, application_no: row.application_no, applicant_name: row.applicant_name, unit_name: row.unit_name, total_amount: row.total_amount, deleted_at: stamp }

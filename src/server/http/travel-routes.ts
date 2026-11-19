@@ -21,6 +21,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
 }
 
 const staff = ['school_admin', 'school_hr', 'school_finance']
+const writers = ['school_admin', 'school_finance']
 const access = (response: Response) => response.locals.access as SchoolAccess
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 const query = (request: Request, key: string) => typeof request.query[key] === 'string' ? request.query[key] as string : undefined
@@ -31,7 +32,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   const travel = createTravelApplications(db, options.now)
   if (hasPlatformMigration(db, 26)) {
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/applications/:uid/attachments', param: 'uid',
-      ownerType: 'travel_application', module: 'travel', readers: staff, writers: ['school_admin', 'school_hr'] })
+      ownerType: 'travel_application', module: 'travel', readers: staff, writers })
   }
   const json = [(request: Request, response: Response, next: () => void) => {
     if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
@@ -46,25 +47,25 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     const found = travel.detail(access(response).school.schoolUid, String(request.params.uid))
     if (found) response.json(found); else notFound(response)
   })
-  router.post('/applications', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), ...json, (request, response) => {
+  router.post('/applications', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     const { school, accountUid } = access(response)
     response.status(201).json(travel.create(school.schoolUid, accountUid, body, 'web'))
   })
-  router.put('/applications/:uid', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), ...json, (request, response) => {
+  router.put('/applications/:uid', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     const saved = travel.update(access(response).school.schoolUid, String(request.params.uid), body)
     if (saved) response.json(saved); else notFound(response)
   })
-  router.delete('/applications/:uid', gate.requireSchool(['school_admin', 'school_hr'], 'travel', true), (request, response) => {
+  router.delete('/applications/:uid', gate.requireSchool(writers, 'travel', true), (request, response) => {
     if (travel.remove(access(response).school.schoolUid, String(request.params.uid))) response.json({ success: true }); else notFound(response)
   })
 
   router.get('/settings', gate.requireSchool(staff, 'travel'), (_request, response) => {
-    const { school } = access(response)
-    response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid) })
+    const { school, readOnly } = access(response)
+    response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid, false, readOnly) })
   })
   router.put('/settings', gate.requireSchool(['school_admin'], 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
@@ -78,15 +79,33 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   return router
 }
 
-// A small in-memory limiter. Behind a proxy every client shares one socket address, so the first forwarded address is
-// used for the per-client limit; the global limit does not depend on it.
-function limiter(now: () => number) {
-  const hits = new Map<string, number[]>()
+// A bounded in-memory limiter: prunes expired buckets and caps key count so forged traffic cannot leak memory or
+// exhaust a county-wide bucket for unrelated schools.
+function limiter(now: () => number, maxKeys = 4096) {
+  const hits = new Map<string, { stamps: number[]; windowMs: number }>()
+  let lastPrune = 0
+  const prune = (time: number) => {
+    for (const [k, entry] of hits) {
+      const alive = entry.stamps.filter(stamp => time - stamp < entry.windowMs)
+      if (alive.length) entry.stamps = alive
+      else hits.delete(k)
+    }
+    lastPrune = time
+  }
   return (key: string, limit: number, windowMs: number) => {
     const time = now()
-    const recent = (hits.get(key) ?? []).filter(stamp => time - stamp < windowMs)
-    if (recent.length >= limit) { hits.set(key, recent); return false }
-    hits.set(key, [...recent, time])
+    if (hits.size >= maxKeys || (hits.size > 256 && time - lastPrune >= 60_000)) prune(time)
+    const existing = hits.get(key)
+    const recent = (existing?.stamps ?? []).filter(stamp => time - stamp < windowMs)
+    if (recent.length >= limit) {
+      hits.set(key, { stamps: recent, windowMs })
+      return false
+    }
+    if (!existing && hits.size >= maxKeys) {
+      const oldest = hits.keys().next().value
+      if (oldest !== undefined) hits.delete(oldest)
+    }
+    hits.set(key, { stamps: [...recent, time], windowMs })
     return true
   }
 }
@@ -96,24 +115,27 @@ export function createTravelPublicRouter(db: PlatformDatabase, options: { now: (
   const travel = createTravelApplications(db, options.now)
   const allow = limiter(options.now)
   const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
-  const eligible = (schoolUid: string) => !options.licenseEnforcement || !hasLicensing() || activeModules(db, schoolUid, options.now(), licenseGraceMs).includes('travel')
+  const activeSchoolName = db.prepare<[string], string>("SELECT name FROM org_schools WHERE school_uid = ? AND status = 'active'").pluck()
+  const eligible = (schoolUid: string) => Boolean(activeSchoolName.get(schoolUid)) && (!options.licenseEnforcement || !hasLicensing() || activeModules(db, schoolUid, options.now(), licenseGraceMs).includes('travel'))
 
   router.get('/school', (request, response) => {
     response.set('Cache-Control', 'no-store')
     const uid = travel.schoolBySlug(query(request, 's') ?? '')
-    const name = uid ? db.prepare<[string], string>('SELECT name FROM org_schools WHERE school_uid = ?').pluck().get(uid) : undefined
+    const name = uid ? activeSchoolName.get(uid) : undefined
     if (!uid || !name) { response.status(404).json({ error: 'school_not_found' }); return }
+    if (!eligible(uid)) { response.status(403).json({ error: 'school_unavailable', message: '该学校未开通或授权已过期，暂不能提交差旅登记' }); return }
     response.json({ school_name: name })
   })
   router.post('/applications', express.json({ limit: '256kb', inflate: false }), (request, response) => {
     response.set('Cache-Control', 'no-store')
     const forwarded = request.get('X-Forwarded-For')?.split(',')[0].trim()
     const client = forwarded || request.socket.remoteAddress || 'unknown'
-    if (!allow('pub:' + client, 10, 60_000) || !allow('pub:all', 120, 60_000)) { response.status(429).json({ error: 'too_many_requests', message: '提交过于频繁，请稍后再试' }); return }
+    if (!allow('pub:ip:' + client, 10, 60_000)) { response.status(429).json({ error: 'too_many_requests', message: '提交过于频繁，请稍后再试' }); return }
     const body = object(request.body)
     const slug = typeof body?.school_slug === 'string' ? body.school_slug : ''
     const uid = body && travel.schoolBySlug(slug)
     if (!body || !uid || !eligible(uid)) { response.status(403).json({ error: 'school_unavailable', message: '该学校未开通或授权已过期，暂不能提交差旅登记' }); return }
+    if (!allow('pub:school:' + uid, 120, 60_000)) { response.status(429).json({ error: 'too_many_requests', message: '本校提交过于频繁，请稍后再试' }); return }
     response.json(travel.create(uid, null, body, 'qr'))
   })
   router.use(handleError)

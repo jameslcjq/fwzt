@@ -35,13 +35,31 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   }
   const body = (request: Request) => (request.body ?? {}) as Record<string, unknown>
 
+  const logSettingEvent = (target: string, action: string, detail: Record<string, unknown>, actorName: string) => {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'core_lookup_events'").get()) return
+    db.prepare('INSERT INTO core_lookup_events (table_uid, action, detail_json, actor_name, occurred_at) VALUES (?, ?, ?, ?, ?)')
+      .run(target, action, JSON.stringify(detail), actorName, now())
+  }
+
   router.get('/custom-fields', handle(() => ({ fields: fields.list() })))
   router.post('/custom-fields', json, handle((request, response) => {
     const input = body(request)
-    return fields.create({ kind: input.kind, name: input.name, type: input.type, options: input.options, notes: input.notes, sortOrder: input.sortOrder }, actor(response))
+    const created = fields.create({ kind: input.kind, name: input.name, type: input.type, options: input.options, notes: input.notes, sortOrder: input.sortOrder }, actor(response))
+    logSettingEvent('custom_field:' + created.fieldUid, 'create', { kind: created.kind, name: created.name, type: created.type }, actor(response))
+    return created
   }))
-  router.put('/custom-fields/:uid', json, handle((request, response) => fields.update(String(request.params.uid), body(request), actor(response))))
-  router.delete('/custom-fields/:uid', handle(request => fields.remove(String(request.params.uid))))
+  router.put('/custom-fields/:uid', json, handle((request, response) => {
+    const uid = String(request.params.uid)
+    const updated = fields.update(uid, body(request), actor(response))
+    logSettingEvent('custom_field:' + uid, 'update', { kind: updated.kind, name: updated.name, active: updated.active }, actor(response))
+    return updated
+  }))
+  router.delete('/custom-fields/:uid', handle((request, response) => {
+    const uid = String(request.params.uid)
+    const result = fields.remove(uid)
+    logSettingEvent('custom_field:' + uid, 'delete', {}, actor(response))
+    return result
+  }))
 
   router.get('/lookups', handle(() => ({ tables: lookups.tables() })))
   router.get('/lookups/:uid', handle(request => {

@@ -13,7 +13,8 @@ export class BindingError extends Error {
 }
 
 export function createPersonBindings(db: PlatformDatabase, now: () => number) {
-  // Accounts holding any post at the school, with their current binding.
+  // Accounts holding any post at the school, plus any disabled or departed account that still holds a binding here so HR
+  // can view and unbind stale links instead of being deadlocked.
   function list(schoolUid: string): BindingRow[] {
     return db.prepare<[string, string], BindingRow>(`
       SELECT a.account_uid AS accountUid, a.login_name AS loginName, a.display_name AS displayName,
@@ -21,23 +22,29 @@ export function createPersonBindings(db: PlatformDatabase, now: () => number) {
       FROM auth_accounts a
       LEFT JOIN auth_person_bindings b ON b.account_uid = a.account_uid AND b.school_uid = ?
       LEFT JOIN people_persons p ON p.person_uid = b.person_uid
-      WHERE a.disabled = 0 AND EXISTS (SELECT 1 FROM auth_memberships m WHERE m.account_uid = a.account_uid AND m.scope = 'school' AND m.school_uid = ?)
+      WHERE b.person_uid IS NOT NULL
+         OR (a.disabled = 0 AND EXISTS (SELECT 1 FROM auth_memberships m WHERE m.account_uid = a.account_uid AND m.scope = 'school' AND m.school_uid = ?))
       ORDER BY a.login_name`).all(schoolUid, schoolUid)
   }
 
   function set(schoolUid: string, accountUid: string, personUid: string | null, actor: { accountUid: string; name: string }) {
     return db.transaction(() => {
-      if (!db.prepare("SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'school' AND school_uid = ?").get(accountUid, schoolUid)) {
-        throw new BindingError('account_not_in_school', '这个账号不属于本校')
-      }
       const current = db.prepare<[string, string], { person_uid: string }>('SELECT person_uid FROM auth_person_bindings WHERE account_uid = ? AND school_uid = ?').get(accountUid, schoolUid)
       const log = db.prepare(`INSERT INTO audit_person_binding (account_uid, school_uid, person_uid, action, actor_account_uid, actor_name, occurred_at)
         VALUES (?, ?, ?, ?, ?, ?, ?)`)
       if (personUid === null) {
-        if (!current) throw new BindingError('not_bound', '这个账号还没有绑定人员')
+        if (!current) {
+          if (!db.prepare("SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'school' AND school_uid = ?").get(accountUid, schoolUid)) {
+            throw new BindingError('account_not_in_school', '这个账号不属于本校')
+          }
+          throw new BindingError('not_bound', '这个账号还没有绑定人员')
+        }
         db.prepare('DELETE FROM auth_person_bindings WHERE account_uid = ? AND school_uid = ?').run(accountUid, schoolUid)
         log.run(accountUid, schoolUid, current.person_uid, 'unbind', actor.accountUid, actor.name, now())
         return list(schoolUid)
+      }
+      if (!db.prepare("SELECT 1 FROM auth_memberships WHERE account_uid = ? AND scope = 'school' AND school_uid = ?").get(accountUid, schoolUid)) {
+        throw new BindingError('account_not_in_school', '这个账号不属于本校')
       }
       if (current?.person_uid === personUid) return list(schoolUid)
       if (!db.prepare('SELECT 1 FROM people_school_affiliations WHERE person_uid = ? AND school_uid = ? AND valid_until IS NULL').get(personUid, schoolUid)) {

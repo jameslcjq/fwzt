@@ -13,12 +13,14 @@ Wants=network-online.target
 Type=simple
 User=platform
 Group=platform
+Environment=NODE_ENV=production
 WorkingDirectory=/opt/platform
 ExecStart=/usr/bin/node /opt/platform/dist/src/server/main.js --config /etc/platform/platform.json
 LoadCredential=region-key:/etc/platform/region.key
 LoadCredential=travel-integration-token:/etc/platform/credentials/travel-integration-token
 LoadCredential=fund-api-token:/etc/platform/credentials/fund-api-token
-LoadCredential=fund-school-token-secret:/etc/platform/credentials/fund-school-token-secret
+# Uncomment only if fund.schoolTokenSecret is set to true in platform.json:
+#LoadCredential=fund-school-token-secret:/etc/platform/credentials/fund-school-token-secret
 LoadCredential=invoice-session-secret:/etc/platform/credentials/invoice-session-secret
 LoadCredential=invoice-desktop-token:/etc/platform/credentials/invoice-desktop-token
 LoadCredential=invoice-web-bridge-secret:/etc/platform/credentials/invoice-web-bridge-secret

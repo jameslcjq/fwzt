@@ -22,10 +22,15 @@ export function currentPeriod(value: unknown) {
 }
 
 export function amount(value: unknown): number {
-  if (value == null || (typeof value === 'string' && value.trim() === '')) return 0
-  const parsed = typeof value === 'string' ? Number(value.replace(/,/g, '')) : value
-  if (typeof parsed !== 'number' || !Number.isFinite(parsed)) throw new Error('Invalid bureau report amount')
-  return parsed
+  if (value == null) return 0
+  if (typeof value === 'number') return Number.isFinite(value) ? value : 0
+  if (typeof value === 'string') {
+    const cleaned = value.replace(/,/g, '').trim()
+    if (!cleaned || /^[-—–]+$/.test(cleaned)) return 0
+    const parsed = Number(cleaned)
+    return Number.isFinite(parsed) ? parsed : 0
+  }
+  return 0
 }
 
 export function rounded(value: number, digits = 2) {

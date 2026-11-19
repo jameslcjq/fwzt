@@ -142,11 +142,13 @@ export function createDesktopReportRouter(db: PlatformDatabase, configured: read
       response.status(400).json(invalidReport(parsed.errorField))
       return
     }
-    if (parsed.payload.school_code !== binding.schoolCode) {
+    const codeMatches = parsed.payload.school_code === binding.schoolCode || Boolean(registry?.hasCode(binding.schoolUid, parsed.payload.school_code))
+    if (!codeMatches) {
       response.status(403).json({ error: 'school_code 与 API Key 不匹配' })
       return
     }
-    const result = writer.write(binding, parsed.payload)
+    const effectiveBinding = parsed.payload.school_code === binding.schoolCode ? binding : { ...binding, schoolCode: parsed.payload.school_code }
+    const result = writer.write(effectiveBinding, parsed.payload)
     if (result.status === 'accepted') {
       response.json({ success: true, received_at: result.receivedAt })
       return

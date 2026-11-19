@@ -1,14 +1,14 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 interface Term { termUid: string; termName: string; schoolYear: string; startDate: string | null; endDate: string | null; active: boolean }
-const canWrite = props.roles.includes('school_academic') || props.roles.includes('school_admin') || props.roles.includes('school_hr')
+const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_academic') || props.roles.includes('school_admin') || props.roles.includes('school_hr')))
 const terms = ref<Term[]>([])
 const form = reactive({ termName: '', schoolYear: '', startDate: '', endDate: '' })
 const busy = ref(false)

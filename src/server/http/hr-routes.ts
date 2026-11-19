@@ -16,7 +16,12 @@ import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
 import { createAcademicTerms } from '../people/academic-terms.js'
 import { createVerification } from '../people/verification.js'
 import { createRegistrationBatches } from '../people/registration-import.js'
+import { createHrSelfService } from '../people/self-service.js'
+import { createCompletenessService, type CompletenessPreset, type CompletenessScope } from '../people/completeness.js'
+import { decryptIdentityNumber } from '../people/identity-cipher.js'
 import type { PersonKeys } from '../people/person-import.js'
+import { activeModules, expiredModules, licenseGraceMs } from '../licensing/claims.js'
+import { isSmartTimetableEnabled } from '../timetable/service.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
 // School-scoped HR and payroll API for the school's own staff. Paths: /api/schools/:schoolUid/...
@@ -66,16 +71,28 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   router.get('/people', gate.requireSchool(['school_hr', 'school_finance', 'school_admin', 'school_academic'], 'hr'), (_request, response) => {
     const { school, roles } = access(response)
     const canSeeIdentity = roles.includes('school_hr') || roles.includes('school_admin')
-    const rows = db.prepare<[string], { person_uid: string; name: string; values_json: string | null }>(`
-      SELECT p.person_uid, p.name, b.values_json FROM people_persons p
+    const rows = db.prepare<[string], { person_uid: string; name: string; identity_cipher: string; values_json: string | null }>(`
+      SELECT p.person_uid, p.name, p.identity_cipher, b.values_json FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
-      LEFT JOIN hr_records b ON b.person_uid = p.person_uid AND b.kind = 'basic' ORDER BY p.name, p.person_uid`).all(school.schoolUid)
+      LEFT JOIN hr_records b ON b.person_uid = p.person_uid AND b.school_uid = a.school_uid AND b.kind = 'basic' ORDER BY p.name, p.person_uid`).all(school.schoolUid)
     // The people list shows each person's current status (the newest employment record's 人员状态) so a school can tell
     // serving staff from the retired at a glance.
-    const status = db.prepare<[string], string | null>("SELECT json_extract(values_json, '$.人员状态') FROM hr_records WHERE person_uid = ? AND kind = 'employment' AND status <> 'voided' ORDER BY coalesce(valid_from, '') DESC, revision DESC LIMIT 1").pluck()
+    const status = db.prepare<[string, string], string | null>(
+      `SELECT json_extract(values_json, '$.人员状态') FROM hr_records
+       WHERE school_uid = ? AND person_uid = ? AND kind = 'employment' AND status <> 'voided'
+       ORDER BY CASE WHEN status = 'confirmed' THEN 0 ELSE 1 END, CASE WHEN valid_to IS NULL THEN 0 ELSE 1 END, coalesce(valid_from, '') DESC, revision DESC LIMIT 1`,
+    ).pluck()
     response.json(rows.map(row => {
-      const identity = row.values_json ? (JSON.parse(row.values_json) as Record<string, unknown>)['身份证号码'] : undefined
-      return { personUid: row.person_uid, name: row.name, identity: canSeeIdentity ? (identity ?? null) : maskIdentity(identity), status: status.get(row.person_uid) ?? null }
+      let identity = row.values_json ? (JSON.parse(row.values_json) as Record<string, unknown>)['身份证号码'] : undefined
+      if (!identity && options.identityKeys) {
+        try {
+          identity = decryptIdentityNumber(row.identity_cipher, options.identityKeys.encryptionKey)
+        } catch (err) {
+          console.error('[hr-people] identity decrypt failed for personUid=' + row.person_uid + ':', err instanceof Error ? err.message : String(err))
+          identity = undefined
+        }
+      }
+      return { personUid: row.person_uid, name: row.name, identity: canSeeIdentity ? (identity ?? null) : maskIdentity(identity), status: status.get(school.schoolUid, row.person_uid) ?? null }
     }))
   })
 
@@ -137,6 +154,18 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     if (!found) { response.status(404).json({ error: 'person_not_found' }); return }
     response.json(found.map(record => maskRecord(record, seesIdentity(roles))))
   })
+  router.post('/people/:personUid/identity', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    const { school, accountUid, accountName } = access(response)
+    const body = request.body as { name?: unknown; identity?: unknown; reason?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    response.json(records.correctIdentity(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
+  })
+  router.post('/people/:personUid/transfer-out', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    const { school, accountUid, accountName } = access(response)
+    const body = request.body as { reason?: unknown; date?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    response.json(records.transferOut(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
+  })
   router.get('/records/:recordUid/versions', gate.requireSchool(readers, 'hr'), (request, response) => {
     const { school, roles } = access(response)
     const found = records.versions(school.schoolUid, String(request.params.recordUid))
@@ -156,6 +185,13 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     if (typeof kind !== 'string' || !recordKinds.includes(kind as RecordKind)) { response.status(400).json({ error: 'rejected', message: '资料类型无效' }); return }
     const allowed = definitions[kind as RecordKind].department === 'academic' ? ['school_academic', 'school_admin'] : ['school_hr', 'school_admin']
     if (!allowed.some(role => roles.includes(role))) { response.status(403).json({ error: 'role_not_allowed' }); return }
+    if (kind === 'teaching' && body.values && typeof body.values === 'object' && !Array.isArray(body.values)) {
+      const termUid = String((body.values as Record<string, unknown>).学期编号 ?? '').trim()
+      if (termUid && isSmartTimetableEnabled(db, school.schoolUid, termUid)) {
+        response.status(400).json({ error: 'rejected', message: '本校本学期已启用智能排课，任课情况由智能排课自动生成，请前往“智能排课”修改' })
+        return
+      }
+    }
     const requestUid = request.get('X-Request-Id')
     if (requestUid !== undefined && (requestUid.length < 8 || requestUid.length > 100)) { response.status(400).json({ error: 'invalid_body' }); return }
     const saved = records.write(school.schoolUid, { accountUid, name: accountName }, body as unknown as RecordInput, requestUid ?? null, options.now())
@@ -182,7 +218,8 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
 
   if (academicTerms) {
     router.get('/academic-terms', gate.requireSchool(readers, 'hr'), (request, response) => {
-      response.json(academicTerms.list(access(response).school.schoolUid))
+      const { school, readOnly } = access(response)
+      response.json(academicTerms.list(school.schoolUid, readOnly))
     })
     router.post('/academic-terms', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
@@ -191,10 +228,10 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       response.status(201).json(academicTerms.create(school.schoolUid, { accountUid, name: accountName }, body as unknown as Parameters<typeof academicTerms.create>[2]))
     })
     router.put('/academic-terms/:termUid/active', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
-      const { accountUid, accountName } = access(response)
+      const { school, accountUid, accountName } = access(response)
       const body = request.body as { active?: unknown } | null
       if (!body || typeof body.active !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
-      response.json(academicTerms.setActive(String(request.params.termUid), body.active, { accountUid, name: accountName }))
+      response.json(academicTerms.setActive(school.schoolUid, String(request.params.termUid), body.active, { accountUid, name: accountName }))
     })
   }
 
@@ -203,13 +240,15 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       response.json(verification.summary(access(response).school.schoolUid))
     })
     router.get('/records/:recordUid/verification-events', gate.requireSchool(readers, 'hr'), (request, response) => {
-      response.json(verification.events(String(request.params.recordUid)))
+      const list = verification.events(access(response).school.schoolUid, String(request.params.recordUid))
+      if (!list) { response.status(404).json({ error: 'record_not_found' }); return }
+      response.json(list)
     })
     router.post('/records/:recordUid/verify', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { status?: unknown; basis?: unknown } | null
       if (!body || body.status === undefined || (body.status !== '已核实' && body.status !== '待核实') || typeof body.basis !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
-      response.json(verification.flip(school.schoolUid, { name: accountName }, String(request.params.recordUid), body.status, body.basis))
+      response.json(verification.flip(school.schoolUid, { accountUid, name: accountName }, String(request.params.recordUid), body.status, body.basis))
     })
   }
 
@@ -231,9 +270,13 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     const assessments = createAssessments(db, options.now)
     const assessWriters = ['school_hr', 'school_admin'] as const
     router.get('/assessments', gate.requireSchool(readers, 'hr'), (request, response) => {
+      const { school, readOnly } = access(response)
       const year = Number(request.query.year)
-      const result = assessments.list(access(response).school.schoolUid, year)
-      response.json({ year, grades: assessmentGrades, rows: result.rows, summary: result.summary, settings: result.settings })
+      const result = assessments.list(school.schoolUid, year, readOnly)
+      response.json({ year, grades: assessmentGrades, rows: result.rows, summary: result.summary, settings: result.settings, years: assessments.listYears(school.schoolUid, year) })
+    })
+    router.get('/people/:personUid/assessments', gate.requireSchool(readers, 'hr'), (request, response) => {
+      response.json({ assessments: assessments.byPerson(access(response).school.schoolUid, String(request.params.personUid)) })
     })
     router.post('/assessments', gate.requireSchool(assessWriters, 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
@@ -306,6 +349,326 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       if (found) response.json(found); else response.status(404).json({ error: 'record_not_found' })
     })
   }
+  if (hasPlatformMigration(db, 31)) {
+    const selfService = createHrSelfService(db, { now: options.now, keys: options.identityKeys })
+    const hrWriters = ['school_hr', 'school_admin']
+    router.get('/self-service/settings', gate.requireSchool(writers, 'hr'), (_request, response) => {
+      response.json(selfService.getSettings(access(response).school.schoolUid))
+    })
+    router.put('/self-service/settings', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const body = request.body as { enabled?: unknown; resetSlug?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(selfService.updateSettings(access(response).school.schoolUid, {
+        ...(typeof body.enabled === 'boolean' ? { enabled: body.enabled } : {}),
+        ...(typeof body.resetSlug === 'boolean' ? { resetSlug: body.resetSlug } : {}),
+      }))
+    })
+    router.get('/self-service/requests', gate.requireSchool(hrWriters, 'hr'), (request, response) => {
+      const rawStatus = typeof request.query.status === 'string' ? request.query.status : undefined
+      const status = rawStatus === 'pending' || rawStatus === 'approved' || rawStatus === 'rejected' ? rawStatus : undefined
+      response.json({ requests: selfService.listRequests(access(response).school.schoolUid, status) })
+    })
+    router.post('/self-service/requests/approve-all', gate.requireSchool(hrWriters, 'hr', true), (_request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      response.json(selfService.approveAllPending(school.schoolUid, { accountUid, name: accountName }))
+    })
+    router.post('/self-service/requests/:requestUid/approve', gate.requireSchool(hrWriters, 'hr', true), express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const note = typeof request.body?.note === 'string' ? request.body.note : undefined
+      response.json(selfService.approveRequest(school.schoolUid, String(request.params.requestUid), { accountUid, name: accountName }, note))
+    })
+    router.post('/self-service/requests/:requestUid/reject', gate.requireSchool(hrWriters, 'hr', true), express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const note = typeof request.body?.note === 'string' ? request.body.note : undefined
+      response.json({ request: selfService.rejectRequest(school.schoolUid, String(request.params.requestUid), { accountUid, name: accountName }, note) })
+    })
+    router.put('/people/:personUid/teaching', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '64kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { termUid?: unknown; items?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(selfService.savePersonTeaching(school.schoolUid, String(request.params.personUid), { accountUid, name: accountName }, body))
+    })
+    router.get('/teaching', gate.requireSchool(readers, 'hr'), (request, response) => {
+      const termUid = typeof request.query.termUid === 'string' ? request.query.termUid : undefined
+      response.json(selfService.listSchoolTeaching(access(response).school.schoolUid, termUid))
+    })
+    router.post('/teaching/copy-term', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+      const { school, accountUid, accountName } = access(response)
+      const body = request.body as { fromTermUid?: unknown; toTermUid?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      response.json(selfService.copyTermTeaching(school.schoolUid, { accountUid, name: accountName }, body))
+    })
+    router.post('/teaching/import', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '5mb', inflate: false }), async (request, response, next) => {
+      try {
+        const { school, accountUid, accountName } = access(response)
+        const body = request.body as { termUid?: unknown; rows?: unknown; dataBase64?: unknown } | null
+        if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+        let rows: unknown = body.rows
+        if (!Array.isArray(rows) && typeof body.dataBase64 === 'string' && body.dataBase64.trim()) {
+          const buf = Buffer.from(body.dataBase64, 'base64')
+          const wb = new ExcelJS.Workbook()
+          await wb.xlsx.load(buf as unknown as ExcelJS.Buffer)
+          const sheet = wb.worksheets[0]
+          if (!sheet) throw new Error('Excel 文件中未找到工作表')
+          let headerRowNo = 1
+          const colNames: string[] = []
+          for (let r = 1; r <= Math.min(10, sheet.rowCount); r++) {
+            const texts: string[] = []
+            sheet.getRow(r).eachCell({ includeEmpty: true }, (c, colNo) => {
+              texts[colNo] = String(c.text ?? c.value ?? '').trim()
+            })
+            if (texts.some(t => t.includes('姓名')) && texts.some(t => t.includes('学科') || t.includes('班级'))) {
+              headerRowNo = r
+              for (let c = 1; c < texts.length; c++) colNames[c] = texts[c] ?? ''
+              break
+            }
+          }
+          if (colNames.length === 0) throw new Error('未识别出包含“姓名、年级、班级、任教学科、周课时”的表头行')
+          const parsedRows: Record<string, unknown>[] = []
+          let lastPersonName = ''
+          for (let r = headerRowNo + 1; r <= sheet.rowCount; r++) {
+            const row = sheet.getRow(r)
+            const obj: Record<string, unknown> = {}
+            for (let c = 1; c < colNames.length; c++) {
+              const key = colNames[c]
+              if (!key) continue
+              const cell = row.getCell(c)
+              obj[key] = String(cell.text ?? cell.value ?? '').trim()
+            }
+            const nameVal = String(obj.姓名 ?? obj.教师姓名 ?? obj.任课教师 ?? '').trim()
+            if (nameVal) lastPersonName = nameVal
+            else if (lastPersonName) obj.姓名 = lastPersonName
+            parsedRows.push(obj)
+          }
+          rows = parsedRows
+        }
+        response.json(selfService.importSchoolTeaching(school.schoolUid, { accountUid, name: accountName }, { termUid: body.termUid, rows }))
+      } catch (err) {
+        next(err)
+      }
+    })
+    router.get('/teaching/export', gate.requireSchool(readers, 'hr'), async (request, response) => {
+      const { school } = access(response)
+      const termUid = typeof request.query.termUid === 'string' ? request.query.termUid : undefined
+      const data = selfService.listSchoolTeaching(school.schoolUid, termUid)
+      const termName = data.term?.termName ?? '当前学期'
+      const workbook = new ExcelJS.Workbook()
+      workbook.creator = '老九办公云平台'
+      workbook.created = new Date()
+      const sheet = workbook.addWorksheet('任课情况表')
+      const headers = ['序号', '姓名', '岗位类别', '是否班主任', '本学期总周课时', '年级', '班级', '任教学科', '该班周课时', '是否该班班主任']
+      sheet.mergeCells(1, 1, 1, headers.length)
+      sheet.getCell(1, 1).value = `${school.name} ${termName} 任课情况登记表`
+      sheet.mergeCells(2, 1, 2, 7)
+      sheet.getCell(2, 1).value = `单位（盖章）：${school.name}`
+      sheet.mergeCells(2, 8, 2, headers.length)
+      sheet.getCell(2, 8).value = `填报日期：${chineseDate(options.now())}`
+      headers.forEach((h, i) => { sheet.getCell(3, i + 1).value = h })
+      let rowNo = 4
+      data.rows.forEach((person, idx) => {
+        if (!person.items.length) {
+          const vals = [idx + 1, person.name, person.postType, '否', 0, '—', '—', '未填报', '', '']
+          vals.forEach((v, c) => { sheet.getCell(rowNo, c + 1).value = v })
+          rowNo += 1
+        } else {
+          person.items.forEach((item: { 年级: string; 班级: string; 学科: string; 周课时: number; 是否班主任: string }, itemIdx: number) => {
+            const vals = [
+              itemIdx === 0 ? idx + 1 : '',
+              person.name,
+              person.postType,
+              itemIdx === 0 ? (person.isHeadTeacher ? '是' : '否') : '',
+              itemIdx === 0 ? person.totalHours : '',
+              item.年级,
+              item.班级,
+              item.学科,
+              item.周课时,
+              item.是否班主任,
+            ]
+            vals.forEach((v, c) => { sheet.getCell(rowNo, c + 1).value = v })
+            rowNo += 1
+          })
+        }
+      })
+      styleRegisterSheet(sheet, { columns: headers.length, headerRow: 3, lastRow: Math.max(3, rowNo - 1) })
+      const buffer = await workbook.xlsx.writeBuffer()
+      response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      response.set('Content-Disposition', `attachment; filename="${encodeURIComponent(school.name + '-' + termName + '-任课情况表.xlsx')}"`)
+      response.send(Buffer.from(buffer))
+    })
+  }
+
+  // HR archive completeness checker, school custom checklist config, single-field batch fill, and Excel export.
+  const completeness = createCompletenessService(db, { now: options.now, keys: options.identityKeys })
+  const parsePreset = (raw: unknown): CompletenessPreset =>
+    raw === 'default' || raw === 'basicInfo' || raw === 'staffInfo' || raw === 'assessment' || raw === 'custom' || raw === 'school'
+      ? raw
+      : 'school'
+  const parseScope = (raw: unknown): CompletenessScope | undefined =>
+    raw === 'active' || raw === 'onDuty' || raw === 'offDuty' || raw === 'all' ? raw : undefined
+  const parseFields = (raw: unknown): string[] | undefined =>
+    typeof raw === 'string' && raw.trim() ? raw.split(',').map(s => s.trim()).filter(Boolean) : undefined
+
+  router.get('/completeness', gate.requireSchool(readers, 'hr'), (request, response) => {
+    const { school } = access(response)
+    response.json(completeness.schoolReport(school.schoolUid, school.name, {
+      preset: parsePreset(request.query.preset),
+      scope: parseScope(request.query.scope),
+      fields: parseFields(request.query.fields),
+    }))
+  })
+  router.put('/completeness/config', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '32kb', inflate: false }), (request, response) => {
+    const { school, accountUid, accountName } = access(response)
+    const body = request.body as { fieldKeys?: unknown; excludeRetired?: unknown; reset?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const saved = completeness.saveSchoolConfig(school.schoolUid, { accountUid, name: accountName }, body)
+    response.json({ config: saved })
+  })
+  router.post('/completeness/batch-fill', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+    const { school, accountUid, accountName } = access(response)
+    const body = request.body as { fieldKey?: unknown; basis?: unknown; items?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const result = completeness.batchFill(school.schoolUid, school.name, { accountUid, name: accountName }, body)
+    response.json(result)
+  })
+  router.get('/completeness/export', gate.requireSchool(readers, 'hr'), async (request, response, next) => {
+    try {
+      const { school } = access(response)
+      const report = completeness.schoolReport(school.schoolUid, school.name, {
+        preset: parsePreset(request.query.preset),
+        scope: parseScope(request.query.scope),
+        fields: parseFields(request.query.fields),
+      })
+      const buffer = await completeness.exportSchoolExcel(report, school.name)
+      response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      response.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(school.name + '-人事档案缺漏清单.xlsx'))
+      response.send(buffer)
+    } catch (error) { next(error) }
+  })
+
+  router.use(handleError)
+  return router
+}
+
+function createRateLimiter(now: () => number, maxKeys = 4096) {
+  const hits = new Map<string, { stamps: number[]; windowMs: number }>()
+  let lastPrune = 0
+  const prune = (time: number) => {
+    for (const [k, entry] of hits) {
+      const alive = entry.stamps.filter(stamp => time - stamp < entry.windowMs)
+      if (alive.length) entry.stamps = alive
+      else hits.delete(k)
+    }
+    lastPrune = time
+  }
+  return (key: string, limit: number, windowMs: number) => {
+    const time = now()
+    if (hits.size >= maxKeys || (hits.size > 256 && time - lastPrune >= 60_000)) prune(time)
+    const existing = hits.get(key)
+    const recent = (existing?.stamps ?? []).filter(stamp => time - stamp < windowMs)
+    if (recent.length >= limit) {
+      hits.set(key, { stamps: recent, windowMs })
+      return false
+    }
+    if (!existing && hits.size >= maxKeys) {
+      const oldest = hits.keys().next().value
+      if (oldest !== undefined) hits.delete(oldest)
+    }
+    hits.set(key, { stamps: [...recent, time], windowMs })
+    return true
+  }
+}
+
+export function createHrPublicRouter(db: PlatformDatabase, options: { now: () => number; identityKeys?: PersonKeys; licenseEnforcement?: boolean }) {
+  const router = express.Router()
+  const selfService = createHrSelfService(db, { now: options.now, keys: options.identityKeys })
+  const allow = createRateLimiter(options.now)
+  const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
+  const hasHrMod = (list: readonly string[]) => list.some(m => m === 'hr' || m === 'academic' || m === 'verify')
+  const eligible = (schoolUid: string) => !options.licenseEnforcement || !hasLicensing() || hasHrMod(activeModules(db, schoolUid, options.now(), licenseGraceMs))
+  const eligibleRead = (schoolUid: string) => eligible(schoolUid) || hasHrMod(expiredModules(db, schoolUid, options.now(), licenseGraceMs))
+
+  const checkClientRate = (request: Request, response: Response) => {
+    const forwarded = request.get('X-Forwarded-For')?.split(',')[0].trim()
+    const client = forwarded || request.socket.remoteAddress || 'unknown'
+    if (!allow('hr-pub:ip:' + client, 20, 60_000)) {
+      response.status(429).json({ error: 'too_many_requests', message: '操作过于频繁，请稍后再试' })
+      return false
+    }
+    return true
+  }
+  const checkSchoolRate = (schoolUid: string, response: Response) => {
+    if (!allow('hr-pub:school:' + schoolUid, 240, 60_000)) {
+      response.status(429).json({ error: 'too_many_requests', message: '本校当前访问过于频繁，请稍后再试' })
+      return false
+    }
+    return true
+  }
+
+  router.get('/school', (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    const slug = typeof request.query.s === 'string' ? request.query.s : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school) { response.status(404).json({ error: 'school_not_found', message: '该校自助查询链接无效或已暂停' }); return }
+    if (!eligibleRead(school.schoolUid)) { response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块未开通' }); return }
+    response.json({ schoolName: school.schoolName })
+  })
+
+  router.post('/query', express.json({ limit: '16kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!checkClientRate(request, response)) return
+    const body = request.body as { slug?: unknown; name?: unknown; identity?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const slug = typeof body.slug === 'string' ? body.slug : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school || !eligibleRead(school.schoolUid)) {
+      response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块未开通' })
+      return
+    }
+    if (!checkSchoolRate(school.schoolUid, response)) return
+    response.json(selfService.queryOwnProfile(slug, body.name, body.identity))
+  })
+
+  router.post('/requests', express.json({ limit: '64kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!checkClientRate(request, response)) return
+    const body = request.body as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const slug = typeof body.slug === 'string' ? body.slug : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school || !eligible(school.schoolUid)) {
+      response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块授权已过期，暂不能提交修改' })
+      return
+    }
+    if (!checkSchoolRate(school.schoolUid, response)) return
+    const created = selfService.submitRequest(slug, body.name, body.identity, {
+      kind: body.kind,
+      targetRecordUid: body.targetRecordUid,
+      values: body.values,
+      validFrom: body.validFrom,
+      validTo: body.validTo,
+    })
+    response.status(201).json({ request: created })
+  })
+
+  router.post('/teaching', express.json({ limit: '64kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!checkClientRate(request, response)) return
+    const body = request.body as Record<string, unknown> | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const slug = typeof body.slug === 'string' ? body.slug : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school || !eligible(school.schoolUid)) {
+      response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块授权已过期，暂不能提交任课信息' })
+      return
+    }
+    if (!checkSchoolRate(school.schoolUid, response)) return
+    const result = selfService.submitTeaching(slug, body.name, body.identity, {
+      termUid: body.termUid,
+      items: body.items,
+    })
+    response.status(201).json(result)
+  })
+
   router.use(handleError)
   return router
 }

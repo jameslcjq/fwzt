@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto'
 import type { PlatformDatabase } from '../database.js'
 import { columnTypes, formFieldDefinitions, type FormColumn, type FormColumnType } from '../../shared/form-fields.js'
 import { definitions } from '../../shared/profile-fields.js'
+import { createCustomFields } from './custom-fields.js'
 import { readRegion } from '../regions.js'
 import { localText } from '../travel/applications.js'
 
 // A form definition is the product of an immutable baseline and the region's field-definition table. The baseline lets the
 // software ship with the forms it already knows; the table is where new columns, renames, options and order are maintained.
 // Every page and export must call this service rather than reading a hard-coded list.
-export interface ResolvedFormColumn extends FormColumn { overridden: boolean; custom: boolean }
+export interface ResolvedFormColumn extends FormColumn { overridden: boolean; custom: boolean; active: boolean; sortOrder: number }
 export interface FormFieldInput {
   id: string
   title: string
@@ -49,9 +50,9 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
     const rows = storedRows(form)
     const overridden = new Map(rows.map(row => [row.field, row]))
 
-    const baseColumns = definition.columns.map(column => {
+    const baseColumns = definition.columns.map((column, index) => {
       const row = overridden.get(column.id)
-      if (!row) return { ...column, overridden: false, custom: false, active: true }
+      if (!row) return { ...column, overridden: false, custom: false, active: true, sortOrder: index * 10 }
       overridden.delete(column.id)
       return {
         ...column,
@@ -68,6 +69,7 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
         overridden: true,
         custom: false,
         active: row.active === 1,
+        sortOrder: row.sort_order,
       }
     })
 
@@ -89,16 +91,18 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
       sortOrder: row.sort_order,
     }))
 
-    return [...baseColumns, ...extra].filter(column => includeInactive || column.active !== false)
+    return [...baseColumns, ...extra]
+      .filter(column => includeInactive || column.active !== false)
+      .sort((a, b) => (a.sortOrder ?? 0) - (b.sortOrder ?? 0))
   }
 
   function list(form: string) {
     return {
       form,
       label: baseline(form).label,
-      columns: resolve(form).map(({ id, title, from, type, required, items, minimum, maximum, suffix, unit, notes, overridden, custom }) => ({
+      columns: resolve(form).map(({ id, title, from, type, required, items, minimum, maximum, suffix, unit, notes, active, sortOrder, overridden, custom }) => ({
         id, title, from, type, required, items: items ?? null, minimum: minimum ?? null, maximum: maximum ?? null,
-        suffix: suffix ?? null, unit: unit ?? null, notes: notes ?? null, overridden, custom,
+        suffix: suffix ?? null, unit: unit ?? null, notes: notes ?? null, active: active !== false, sortOrder: sortOrder ?? 0, overridden, custom,
       })),
     }
   }
@@ -106,6 +110,8 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
   function validateSource(source: string) {
     if (!source || !source.trim() || source.length > 120) throw new FormFieldError('数据来源不能为空或超过 120 字')
     if (specialSources.has(source)) return
+    const custom = createCustomFields(db, now).list().filter(field => field.active)
+    if (custom.some(field => field.name === source || `${field.kind}.${field.name}` === source)) return
     const dot = source.indexOf('.')
     if (dot > 0) {
       const [, field] = source.split('.', 2)
@@ -140,9 +146,12 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
     }
 
     const stamp = localText(now())
+    const existingByField = new Map(storedRows(form).map(row => [row.field, row]))
     return db.transaction(() => {
-      for (const entry of entries) {
-        const base = definition.columns.find(column => column.id === entry.id)
+      entries.forEach((entry, index) => {
+        const baseIndex = definition.columns.findIndex(column => column.id === entry.id)
+        const base = baseIndex >= 0 ? definition.columns[baseIndex] : undefined
+        const existing = existingByField.get(entry.id)
         const type = entry.type ?? base?.type ?? 'text'
         const required = entry.required ?? base?.required ?? false
         const items = entry.items ?? base?.items
@@ -151,11 +160,13 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
         const suffix = entry.suffix ?? base?.suffix ?? null
         const unit = entry.unit ?? base?.unit ?? null
         const notes = entry.notes ?? base?.notes ?? null
-        const sortOrder = entry.sortOrder ?? definition.columns.findIndex(column => column.id === entry.id) * 10
+        const defaultSort = baseIndex >= 0 ? baseIndex * 10 : (existing?.sort_order ?? Math.min(100000, (definition.columns.length + index + 1) * 10))
+        const sortOrder = entry.sortOrder ?? defaultSort
         const active = entry.active ?? true
         const sameAsDefault = base && entry.title.trim() === base.title && entry.from === base.from && type === (base.type ?? 'text') && required === (base.required ?? false) &&
           JSON.stringify(items ?? null) === JSON.stringify(base.items ?? null) && minimum === (base.minimum ?? null) && maximum === (base.maximum ?? null) &&
-          (suffix ?? null) === (base.suffix ?? null) && (unit ?? null) === (base.unit ?? null) && (notes ?? null) === (base.notes ?? null)
+          (suffix ?? null) === (base.suffix ?? null) && (unit ?? null) === (base.unit ?? null) && (notes ?? null) === (base.notes ?? null) &&
+          active === true && sortOrder === baseIndex * 10
         if (sameAsDefault) {
           db.prepare<[string, string, string]>('DELETE FROM form_fields WHERE region_uid = ? AND form = ? AND field = ?').run(regionUid(), form, entry.id)
         } else {
@@ -167,7 +178,7 @@ export function createFormFields(db: PlatformDatabase, now: () => number) {
             .run('ff_' + randomUUID(), regionUid(), form, entry.id, entry.title.trim(), entry.from, type, required ? 1 : 0,
               items ? JSON.stringify(items) : null, minimum, maximum, suffix, unit, notes, sortOrder, active ? 1 : 0, actor.accountUid, actor.name, stamp, stamp)
         }
-      }
+      })
       return list(form)
     })()
   }

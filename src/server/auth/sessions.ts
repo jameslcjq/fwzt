@@ -24,6 +24,22 @@ function digest(token: string): string | null {
     : null
 }
 
+// Valid 60-char bcrypt (cost 12) dummy hash used when an account does not exist or is disabled,
+// so failed logins execute a full hash verification and avoid fast-path username timing leaks.
+const dummyBcryptHash = '$2a$12$000000000000000000000u0000000000000000000000000000000'
+const sessionPruneIntervalMs = 3_600_000
+const defaultRevokedRetentionMs = 7 * 86_400_000
+const lastSessionPrune = new WeakMap<PlatformDatabase, number>()
+
+export function pruneAuthSessions(db: PlatformDatabase, now: number, revokedRetentionMs = defaultRevokedRetentionMs): number {
+  if (db.readonly || !isTimestamp(now)) return 0
+  const revokedCutoff = Math.max(0, now - revokedRetentionMs)
+  return db.prepare(`
+    DELETE FROM auth_sessions
+    WHERE expires_at <= ? OR (revoked_at IS NOT NULL AND revoked_at <= ?)
+  `).run(now, revokedCutoff).changes
+}
+
 export async function startSession(
   db: PlatformDatabase, loginName: string, password: string, now: number, ttlMs: number,
 ): Promise<SessionHandle | null> {
@@ -31,9 +47,18 @@ export async function startSession(
   if (!isTimestamp(now) || !isTimestamp(ttlMs) || ttlMs === 0 || !isTimestamp(expiresAt)) {
     throw new Error('Invalid session lifetime')
   }
+  const previousPrune = lastSessionPrune.get(db)
+  if (previousPrune === undefined || now - previousPrune >= sessionPruneIntervalMs) {
+    lastSessionPrune.set(db, now)
+    pruneAuthSessions(db, now)
+  }
   if (typeof loginName !== 'string' || loginName.trim() === '') return null
   const account = readAccountByLoginName(db, loginName)
-  if (!account || account.disabled || !await verifyLegacyPassword(password, account.passwordAlgorithm, account.passwordHash)) {
+  if (!account || account.disabled) {
+    await verifyLegacyPassword(password || 'dummy', 'bcrypt', dummyBcryptHash)
+    return null
+  }
+  if (!await verifyLegacyPassword(password, account.passwordAlgorithm, account.passwordHash)) {
     return null
   }
 

@@ -6,7 +6,7 @@ import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
 import { describeSchoolError, downloadJson, schoolRequest } from './school-api'
 
-const props = defineProps<{ schoolUid: string }>()
+const props = defineProps<{ schoolUid: string; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
 interface Preview { period: string; count: number; source: string; sourceHash: string; baseHash: string | null; repeated: boolean }
@@ -69,6 +69,7 @@ function choose(event: Event) {
 }
 
 function publish() {
+  if (props.readOnly) return
   const item = pending.value
   if (!item) return
   void run(async () => {
@@ -99,7 +100,7 @@ onMounted(() => { void run(loadPublished) })
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
     <ToastNotice v-model="notice" />
 
-    <div class="ui-panel payroll-block">
+    <div v-if="!readOnly" class="ui-panel payroll-block">
       <div class="ui-panel-head"><h3>上传工资发布文件</h3></div>
       <div class="ui-field">
         <label for="payroll-file">工资报账软件导出的发布文件（.json）</label>

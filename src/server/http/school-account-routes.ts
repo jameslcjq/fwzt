@@ -59,6 +59,15 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
     directory.setDisabled(authority(response), inSchool(request, response), disabled, actor(response))
     return { ok: true }
   }))
+  router.use(((error, _request, response, next) => {
+    if (response.headersSent) { next(error); return }
+    const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
+    const statusCode = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+    if (type === 'entity.parse.failed' || statusCode === 400) { response.status(400).json({ error: 'invalid_body', message: '请求内容格式不正确' }); return }
+    if (type === 'entity.too.large' || statusCode === 413) { response.status(413).json({ error: 'body_too_large', message: '提交内容过大' }); return }
+    console.error('[school-accounts]', error instanceof Error ? error.message : String(error))
+    response.status(500).json({ error: 'internal_error', message: '暂时无法办理，请稍后再试' })
+  }) as ErrorRequestHandler)
   return router
 }
 
@@ -66,10 +75,15 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
 export function createSchoolStatsRouter(db: PlatformDatabase, options: GateOptions) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
-  router.use(gate.requireSchool(['school_hr', 'school_admin', 'school_academic', 'school_finance'], 'hr'))
+  router.use(gate.requireSchool(['school_hr', 'school_admin', 'school_academic', 'school_finance'], 'hr', false, true))
   mountStatRoutes(router, db, options.now, (_request, response) => ({ schoolUids: [(response.locals.access as SchoolAccess).school.schoolUid], multiSchool: false }))
-  router.use(((_error, _request, response, next) => {
-    if (response.headersSent) { next(_error); return }
+  router.use(((error, _request, response, next) => {
+    if (response.headersSent) { next(error); return }
+    const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
+    const statusCode = error && typeof error === 'object' && 'status' in error ? error.status : undefined
+    if (type === 'entity.parse.failed' || statusCode === 400) { response.status(400).json({ error: 'invalid_body', message: '请求内容格式不正确' }); return }
+    if (type === 'entity.too.large' || statusCode === 413) { response.status(413).json({ error: 'body_too_large', message: '提交内容过大' }); return }
+    console.error('[school-stats]', error instanceof Error ? error.message : String(error))
     response.status(500).json({ error: 'internal_error', message: '暂时无法读取，请稍后再试' })
   }) as ErrorRequestHandler)
   return router

@@ -27,7 +27,7 @@ const report = {
   income_expense: {}, meal_fee: {}, balance_sheet: [],
 }
 
-function setup(t: TestContext, fileBacked = false, version: 3 | 4 = 3) {
+function setup(t: TestContext, fileBacked = false, version: 3 | 4 | 6 = 3) {
   const root = fileBacked ? mkdtempSync(join(tmpdir(), 'bureau-month-status-')) : null
   const db = openPlatformDatabase(root ? join(root, 'fixture.db') : ':memory:', version)
   t.after(() => {
@@ -610,4 +610,36 @@ test('current view is unavailable before migration 004 and rejects invalid view 
   assert.equal((await request(app, 'GET', base + '?view=other', cookie)).status, 400)
   assert.equal((await request(app, 'GET', base + '/monthly-status?month=2026-10&view=current', cookie)).status, 404)
   assert.equal((await request(app, 'GET', base + '?view=current&view=archive', cookie)).status, 400)
+})
+
+test('P1-16: non-numeric amount placeholder in a report does not crash financial-overview or supervision', async t => {
+  const { app, db, headers } = setup(t, true)
+  registerSchool(db, { uid: 'odd', name: '虚构占位符学校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000009' }] })
+  importBureauReports(db, { regionUid, rows: [{
+    ...report,
+    sourceId: 'placeholder-1',
+    school_code: '000009',
+    expense_detail: { rows: [{ key: 'grain', amount: '--' }, { key: 'repair', amount: '12.50' }] },
+  }] }, 'placeholder-fixture')
+  const cookie = await headers('operator')
+  const fin = await request(app, 'GET', base + '/financial-overview?month=2026-10', cookie)
+  assert.equal(fin.status, 200)
+  assert.equal(fin.body.expenses.foodExpense, 0)
+  assert.equal(fin.body.expenses.totalExpense, 12.5)
+  const sup = await request(app, 'GET', base + '/supervision?month=2026-10&months=1', cookie)
+  assert.equal(sup.status, 200)
+})
+
+test('P3-7: unreported XLSX populates contact_name and contact_phone from bureau_school_registry', async t => {
+  const { app, db, headers } = setup(t, true, 6)
+  registerSchool(db, { uid: 'alpha', name: '虚构未报校', sources: [], identifiers: [{ scheme: 'bureau_code', value: '000011' }] })
+  db.prepare(`INSERT INTO bureau_school_registry (school_uid, report_mode, contact_name, contact_phone, status, key_digest, registered_at)
+    VALUES ('alpha', 'api', '虚构联系人', '13800138000', 'active', ?, 1)`).run('c'.repeat(64))
+  const cookie = await headers('operator')
+  const book = await workbookFrom(await request(app, 'GET', base + '/status-matrix/unreported-export?month=2027-02&months=1', cookie), 'unreported-schools-2027-02.xlsx')
+  const sheet = book.worksheets[0]
+  const rowIndex = [2, 3].find(r => sheet.getCell(`B${r}`).value === '000011')
+  assert.ok(rowIndex, 'alpha row present in unreported XLSX')
+  assert.equal(sheet.getCell(`G${rowIndex}`).value, '虚构联系人')
+  assert.equal(sheet.getCell(`H${rowIndex}`).value, '13800138000')
 })

@@ -48,7 +48,7 @@ async function setup(t: TestContext) {
 }
 
 test('custom fields: the bureau adds one, school HR fills it, and the in-use rules hold', async t => {
-  const { app, login, saveRecord } = await setup(t)
+  const { db, app, login, saveRecord } = await setup(t)
   const [bureau, hr] = await Promise.all([login('bureau'), login('hr1')])
   const listed = await request(app, 'GET', '/api/platform/hr-settings/custom-fields', bureau)
   assert.deepEqual(listed.body.fields.map((field: { kind: string; name: string }) => [field.kind, field.name]), [['employment', '工作性质']])
@@ -70,6 +70,9 @@ test('custom fields: the bureau adds one, school HR fills it, and the in-use rul
   assert.equal((await put({ options: ['一般'] })).status, 409, 'an option in use cannot be removed')
   assert.equal((await put({ options: ['良好', '一般', '较差'], active: false })).status, 200)
   assert.equal((await request(app, 'DELETE', '/api/platform/hr-settings/custom-fields/' + uid, { ...bureau, Origin: origin })).status, 409)
+  // P2-18: custom-field mutations are logged to immutable core_lookup_events
+  const events = db.prepare<[string], string>('SELECT action FROM core_lookup_events WHERE table_uid = ? ORDER BY event_id').pluck().all('custom_field:' + uid)
+  assert.deepEqual(events, ['create', 'update'])
 })
 
 test('standard fields: 岗位类别 takes only its three options and 工作履历 no longer needs 职务岗位', async t => {
@@ -117,4 +120,29 @@ test('region terms are created in every school once, and 公办/民办 is kept w
   assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...bureau, ...write }, body({ ownership: '民办' }))).status, 200)
   assert.equal(db.prepare("SELECT ownership FROM org_schools WHERE school_uid = 's1'").pluck().get(), '民办')
   assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...bureau, ...write }, body({ ownership: '私立' }))).status, 400)
+})
+
+test('migration 30 seeds the three generic wage and township reference lookup tables', async t => {
+  const db = openPlatformDatabase(':memory:', 30)
+  t.after(() => db.close())
+  const lookups = createLookups(db, () => 0)
+  const references = lookups.tables().filter(item => item.kind === 'reference')
+  assert.deepEqual(
+    references.map(item => [item.name, item.rows]),
+    [['乡镇工作年限对照', 9], ['岗位工资对照', 13], ['薪级工资对照', 36]],
+  )
+  const postWage = references.find(item => item.name === '岗位工资对照')!
+  assert.deepEqual(postWage.columns, ['金额', '级别', '工资类别', '事业人员岗位工资级别', '职称类别', '岗位工资级别', '执行基本工资对应岗位', '职称'])
+  assert.equal(lookups.rows(postWage.tableUid)[1]?.values.职称, '中小学三级')
+  const gradeWage = references.find(item => item.name === '薪级工资对照')!
+  assert.equal(lookups.rows(gradeWage.tableUid)[0]?.values.薪级级别, '42 级')
+  assert.equal(lookups.rows(gradeWage.tableUid)[35]?.values.薪级工资, '660')
+  const township = references.find(item => item.name === '乡镇工作年限对照')!
+  assert.deepEqual(lookups.rows(township.tableUid)[0]?.values, { 金额: '1040', 乡镇工作年限: '40' })
+  assert.deepEqual(lookups.rows(township.tableUid)[8]?.values, { 金额: '560', 乡镇工作年限: '1' })
+  assert.equal(lookups.valueMap('学历').standard('中师'), '中专')
+  assert.equal(lookups.valueMap('学历').standard('大专'), '专科')
+  assert.equal(lookups.valueMap('学历').standard('职幼'), '中专')
+  assert.equal(lookups.valueMap('职称简称').standard('中小学高级'), '高级教师')
+  assert.equal(lookups.valueMap('职称简称').standard('中小学一级'), '一级教师')
 })

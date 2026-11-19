@@ -1,9 +1,10 @@
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { definitions, type RecordKind } from '../../shared/profile-fields.js'
+import { createCustomFields } from '../people/custom-fields.js'
 import { educationRank } from './normalize.js'
 import { runPivot, type PivotTable } from './pivot.js'
-import { drillStatReport, runStatReport, STAT_DRILL_FIELDS, STAT_SOURCE_TABLE, statReportDefs, type StatEducationRecord, type StatInputRow } from './stat-reports.js'
-import type { PivotConfig } from '../../shared/stats.js'
+import { CUSTOM_REPORT_PREFIX, drillStatReport, runStatReport, STAT_DRILL_FIELDS, STAT_SOURCE_TABLE, statReportDefs, type StatEducationRecord, type StatInputRow } from './stat-reports.js'
+import type { PivotConfig, StatReportDef } from '../../shared/stats.js'
 
 // 统计分析 on the platform (2026-11-18), ported from the 工资报账 desktop: the same 17 reports and the custom pivot, read
 // from the migrated 人事信息 worksheet rows of the schools the caller may see. A school sees itself; a bureau or district
@@ -11,8 +12,15 @@ import type { PivotConfig } from '../../shared/stats.js'
 //
 // Personal fields are never sent out: drill-down lists and pivot fields leave out the identity number, phone and home
 // address (the reports still use the identity number internally, e.g. to read the birth date).
-export const hiddenFields = new Set(['身份证号码', '联系电话', '现住址', '教职工身份证号'])
-export const drillFields = STAT_DRILL_FIELDS.filter(field => !hiddenFields.has(field))
+export const hiddenFields = new Set([
+  '身份证号码', '证件号码', '身份证号', '教职工身份证号',
+  '联系电话', '手机号', '手机号码', '电话', '手机',
+  '现住址', '家庭住址', '住址',
+  '银行卡号', '工资卡号', '银行账号', '卡号', '开户行',
+])
+export const isHiddenField = (field: string) =>
+  hiddenFields.has(field) || /身份证|证件号|手机|电话|住址|银行卡|工资卡|银行账/.test(field)
+export const drillFields = STAT_DRILL_FIELDS.filter(field => !isHiddenField(field))
 export const pivotWorksheetId = 'hr-info'
 
 // 2026-11-18 (doc/人事档案对照表与导入导出方案 A12, §7): statistics read the HR master file (人事档案). Someone with no
@@ -24,8 +32,20 @@ const filled = (values: Record<string, unknown>) => Object.fromEntries(Object.en
 // The record in force: one without an end first, then the latest start.
 const inForce = (list: ArchiveRecord[]) => [...list].sort((a, b) => ((b.validTo ? '0' : '1') + String(b.validFrom ?? '')).localeCompare((a.validTo ? '0' : '1') + String(a.validFrom ?? '')))[0]
 
+// Fields owned by the HR archive: once a person has a basic record in the archive, these fields come only from the
+// archive (leaving a field blank in the archive means the person does not have it, rather than falling back to stale
+// migrated worksheet values). Only payroll-specific fields not modelled in the archive (薪级, 工龄, 乡镇工作年限, etc.)
+// are supplemented from the migrated row.
+const archiveOwnedFields = new Set([
+  '姓名', '性别', '身份证号码', '民族', '籍贯', '政治面貌', '入党时间', '出生日期', '联系电话', '现住址',
+  '参加工作时间', '本县入编时间', '进本单位时间', '备注', '最高学历', '职称', '职称学科', '职称获得时间', '岗位职务', '职级',
+  '岗位等级聘用时间', '任命单位', '批复文号', '在现单位任现职时间', '人员状态', '编制类别', '聘期内合同起止时间', '单位名称',
+])
+const payrollOnlyFallback = (migrated: Record<string, unknown> | undefined) =>
+  migrated ? Object.fromEntries(Object.entries(migrated).filter(([key]) => !archiveOwnedFields.has(key))) : {}
+
 export function archiveStatRow(records: ArchiveRecord[]): Record<string, unknown> | null {
-  const live = records.filter(record => record.status !== 'voided')
+  const live = records.filter(record => record.status === 'confirmed')
   const ofKind = (kind: string) => live.filter(record => record.kind === kind)
   const basic = ofKind('basic')[0]?.values
   if (!basic) return null
@@ -37,10 +57,10 @@ export function archiveStatRow(records: ArchiveRecord[]): Record<string, unknown
   return filled({
     ...custom('basic', basic), ...custom('employment', employment),
     姓名: basic.姓名, 性别: basic.性别, 身份证号码: basic.身份证号码, 民族: basic.民族, 籍贯: basic.籍贯, 政治面貌: basic.政治面貌, 入党时间: basic.入党时间,
-    出生日期: basic.出生日期, 联系电话: basic.联系电话, 现住址: basic.现住址, 参加工作时间: basic.参加工作时间, 本县入编时间: basic.本县入编时间, 备注: basic.备注,
+    出生日期: basic.出生日期, 联系电话: basic.联系电话, 现住址: basic.现住址, 参加工作时间: basic.参加工作时间, 工龄: basic.工作年限, 工作年限: basic.工作年限, 应计学龄: basic.应计学龄, 本县入编时间: basic.本县入编时间, 进本单位时间: basic.进本单位时间, 备注: basic.备注,
     最高学历: education?.学历, 职称: title?.职称, 职称学科: title?.学科, 职称获得时间: title?.获得日期,
-    岗位职务: appointment?.values.岗位职务, 职级: appointment?.values.岗位等级, 任命单位: appointment?.values.任命单位, 批复文号: appointment?.values.批复文号,
-    在现单位任现职时间: appointment?.validFrom, 人员状态: employment?.人员状态,
+    岗位职务: appointment?.values.岗位职务, 职级: appointment?.values.岗位等级, 岗位等级聘用时间: appointment?.values.岗位等级聘用时间, 薪级: appointment?.values.薪级, 任命单位: appointment?.values.任命单位, 批复文号: appointment?.values.批复文号,
+    在现单位任现职时间: appointment?.validFrom, 人员状态: employment?.人员状态, 编制类别: employment?.编制类别, 聘期内合同起止时间: employment?.聘期内合同起止时间,
   })
 }
 
@@ -66,28 +86,51 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
     people.set(row.personUid, [...(people.get(row.personUid) ?? []), { kind: row.kind, status: row.status, validFrom: row.validFrom, validTo: row.validTo, values: JSON.parse(row.valuesJson) as Record<string, unknown> }])
     archive.set(row.schoolUid, people)
   }
-  const schools = db.prepare<[string], { schoolUid: string; name: string }>('SELECT school_uid AS schoolUid, name FROM org_schools WHERE school_uid IN (SELECT value FROM json_each(?)) ORDER BY name, school_uid').all(list)
-  const inArchive = new Set<string>()
-  const identityOf = (values: Record<string, unknown>) => String(values.身份证号码 ?? '').trim().toUpperCase()
+  const filterUnverified = schoolUids.length > 1 && hasPlatformMigration(db, 14)
+    ? " AND s.status = 'active' AND NOT EXISTS (SELECT 1 FROM school_provisioning p WHERE p.school_uid = s.school_uid AND p.verification = 'unverified')"
+    : ''
+  const schools = db.prepare<[string], { schoolUid: string; name: string }>(
+    `SELECT s.school_uid AS schoolUid, s.name FROM org_schools s WHERE s.school_uid IN (SELECT value FROM json_each(?))${filterUnverified} ORDER BY s.name, s.school_uid`,
+  ).all(list)
+  const identityOf = (values: Record<string, unknown>) => String(values.身份证号码 ?? values.证件号码 ?? values.身份证号 ?? '').trim().toUpperCase()
+  // Collect all active archived identities across all queried schools BEFORE scanning migrated rows so alphabetical
+  // school order never double-counts a transferred teacher and empty IDs never suppress other schools' legacy rows.
+  const activeArchiveBySchool = new Map<string, { records: ArchiveRecord[]; row: Record<string, unknown> }[]>()
+  const activeArchiveIdentities = new Set<string>()
+  for (const { schoolUid } of schools) {
+    const people = [...(archive.get(schoolUid)?.values() ?? [])]
+      .map(records => ({ records, row: archiveStatRow(records) }))
+      .filter((person): person is { records: ArchiveRecord[]; row: Record<string, unknown> } => person.row !== null)
+      .sort((a, b) => String(a.row.姓名).localeCompare(String(b.row.姓名), 'zh'))
+    activeArchiveBySchool.set(schoolUid, people)
+    for (const person of people) {
+      const id = identityOf(person.row)
+      if (id) activeArchiveIdentities.add(id)
+    }
+  }
   for (const { schoolUid, name: school } of schools) {
     const migrated = worksheet.get(schoolUid) ?? []
-    const people = [...(archive.get(schoolUid)?.values() ?? [])]
-      .map(records => ({ records, row: archiveStatRow(records) })).filter((person): person is { records: ArchiveRecord[]; row: Record<string, unknown> } => person.row !== null)
-      .sort((a, b) => String(a.row.姓名).localeCompare(String(b.row.姓名), 'zh'))
-    const byIdentity = new Map(migrated.map(row => [identityOf(row.values), row.values]))
+    const people = activeArchiveBySchool.get(schoolUid) ?? []
+    const byIdentity = new Map<string, Record<string, unknown>>()
+    for (const row of migrated) {
+      const id = identityOf(row.values)
+      if (id && !byIdentity.has(id)) byIdentity.set(id, row.values)
+    }
     for (const person of people) {
       const identity = identityOf(person.row)
-      inArchive.add(identity)
-      rows.push({ school, values: { ...(byIdentity.get(identity) ?? {}), 单位名称: school, ...person.row } })
+      rows.push({ school, values: { ...payrollOnlyFallback(identity ? byIdentity.get(identity) : undefined), 单位名称: school, ...person.row } })
       for (const record of person.records) {
-        if (record.kind !== 'education' || record.status === 'voided' || typeof record.values.学历 !== 'string') continue
-        education.push({ identityNumber: identity, education: record.values.学历, ...(typeof record.values.学习形式 === 'string' ? { category: record.values.学习形式 } : {}) })
+        if (record.kind !== 'education' || record.status !== 'confirmed' || typeof record.values.学历 !== 'string') continue
+        if (identity) {
+          education.push({ identityNumber: identity, education: record.values.学历, ...(typeof record.values.学习形式 === 'string' ? { category: record.values.学习形式 } : {}) })
+        }
       }
     }
     sources.archivePeople += people.length
     // Not yet in the archive: counted from the migrated row.
     for (const row of migrated) {
-      if (inArchive.has(identityOf(row.values))) continue
+      const id = identityOf(row.values)
+      if (id && activeArchiveIdentities.has(id)) continue
       rows.push(row)
       sources.migratedPeople += 1
     }
@@ -95,8 +138,11 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
   // 教职工学历 from the migration, for the people still counted from migrated rows.
   for (const row of db.prepare<[string], string>(`SELECT values_json FROM hr_worksheet_rows WHERE table_name = '教职工学历' AND school_uid IN (SELECT value FROM json_each(?))`).pluck().all(list)) {
     const values = JSON.parse(row) as Record<string, unknown>
-    if (typeof values.教职工身份证号 === 'string' && typeof values.学历 === 'string' && !inArchive.has(values.教职工身份证号.trim().toUpperCase())) {
-      education.push({ identityNumber: values.教职工身份证号, education: values.学历, ...(typeof values.学历类别 === 'string' ? { category: values.学历类别 } : {}) })
+    if (typeof values.教职工身份证号 === 'string' && typeof values.学历 === 'string') {
+      const id = values.教职工身份证号.trim().toUpperCase()
+      if (id && !activeArchiveIdentities.has(id)) {
+        education.push({ identityNumber: values.教职工身份证号, education: values.学历, ...(typeof values.学历类别 === 'string' ? { category: values.学历类别 } : {}) })
+      }
     }
   }
   return { rows, education, sources }
@@ -105,34 +151,68 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
 const today = (now: number) => new Date(now).toISOString().slice(0, 10)
 
 export function createStatService(db: PlatformDatabase, now: () => number) {
+  const customFields = createCustomFields(db, now)
+  // doc/人事档案对照表与导入导出方案 §6: active select-type custom fields on 基本资料 or 编制与在岗 automatically get a
+  // "按某某统计" report alongside the 17 built-in reports.
+  const customReportDefs = (): StatReportDef[] =>
+    customFields
+      .list()
+      .filter(field => field.active && field.type === 'select' && (field.kind === 'basic' || field.kind === 'employment') && !isHiddenField(field.name))
+      .map(field => ({
+        id: CUSTOM_REPORT_PREFIX + field.name,
+        name: `按${field.name}统计`,
+        category: '自由统计' as const,
+        description: `按人事档案自定义字段“${field.name}”分组`,
+        sourceTable: STAT_SOURCE_TABLE,
+      }))
+  const allDefs = () => [...statReportDefs, ...customReportDefs()]
+
   return {
-    definitions: () => statReportDefs,
+    definitions: allDefs,
     run(id: string, schoolUids: readonly string[], bySchool: boolean) {
-      if (!statReportDefs.some(def => def.id === id)) return null
-      const { rows, education } = loadStatRows(db, schoolUids)
-      return { result: runStatReport(id, rows, { asOf: today(now()), bySchool, educationHistory: education }), sourceRows: rows.length }
+      if (!allDefs().some(def => def.id === id)) return null
+      const { rows, education, sources } = loadStatRows(db, schoolUids)
+      return { result: runStatReport(id, rows, { asOf: today(now()), bySchool, educationHistory: education }), sourceRows: rows.length, sources }
     },
     drill(id: string, rowKey: string, columnKey: string | undefined, schoolUids: readonly string[]) {
-      if (!statReportDefs.some(def => def.id === id)) return null
+      if (!allDefs().some(def => def.id === id)) return null
       const { rows, education } = loadStatRows(db, schoolUids)
       const match = drillStatReport(id, rowKey, columnKey, rows, { asOf: today(now()), educationHistory: education })
-      const people = match.indices.map(index => ({ 学校: rows[index].school,
-        ...Object.fromEntries(drillFields.map(field => [field, rows[index].values[field] ?? null])) }))
-      return { filterDesc: match.filterDesc, fields: ['学校', ...drillFields], people }
+      const extraFields = customFields
+        .list()
+        .filter(field => field.active && (field.kind === 'basic' || field.kind === 'employment') && !isHiddenField(field.name) && !drillFields.includes(field.name as never))
+        .map(field => field.name)
+      const cols = [...drillFields, ...extraFields]
+      const people: Record<string, unknown>[] = match.indices.map(index => ({ 学校: rows[index].school,
+        ...Object.fromEntries(cols.map(field => [field, rows[index].values[field] ?? null])) }))
+      return { filterDesc: match.filterDesc, fields: ['学校', ...cols], people }
     },
     // The pivot works on one table, 人事信息, with the personal fields removed.
     pivotFields(schoolUids: readonly string[]) {
       const { rows } = loadStatRows(db, schoolUids)
       const fields = new Set<string>(['学校'])
-      for (const row of rows) for (const key of Object.keys(row.values)) if (!hiddenFields.has(key)) fields.add(key)
+      for (const row of rows) for (const key of Object.keys(row.values)) if (!isHiddenField(key)) fields.add(key)
       return [...fields]
     },
     pivot(config: PivotConfig, schoolUids: readonly string[]) {
       const { rows } = loadStatRows(db, schoolUids)
+      // Align custom pivot headcounts with the 17 reports: exclude retired / non-active staff per school when the school carries 人员状态.
+      const schoolsWithStatus = new Set(
+        rows
+          .filter(item => Object.prototype.hasOwnProperty.call(item.values, '人员状态') && String(item.values.人员状态 ?? '').trim() !== '')
+          .map(item => item.school),
+      )
+      const activeRows = rows.filter(item => {
+        if (!schoolsWithStatus.has(item.school)) return true
+        const status = String(item.values.人员状态 ?? '').trim()
+        if (status && status !== '在职') return false
+        if (!status && Object.prototype.hasOwnProperty.call(item.values, '人员状态')) return false
+        return true
+      })
       const fields = this.pivotFields(schoolUids)
       const table: PivotTable = { name: STAT_SOURCE_TABLE, fields,
-        rows: rows.map(row => ({ 学校: row.school, ...Object.fromEntries(Object.entries(row.values).filter(([key]) => !hiddenFields.has(key))) })) }
-      const named = (refs: { worksheetId: string; fieldName: string }[]) => refs.every(ref => ref.worksheetId === pivotWorksheetId && !hiddenFields.has(ref.fieldName))
+        rows: activeRows.map(row => ({ 学校: row.school, ...Object.fromEntries(Object.entries(row.values).filter(([key]) => !isHiddenField(key))) })) }
+      const named = (refs: { worksheetId: string; fieldName: string }[]) => refs.every(ref => ref.worksheetId === pivotWorksheetId && !isHiddenField(ref.fieldName))
       if (config.primaryWorksheetId !== pivotWorksheetId || config.joins.length || !named(config.rows) || !named(config.columns) || !named(config.values) || !named(config.filters)) {
         throw new Error('透视只能使用“人事信息”表的字段')
       }

@@ -1,11 +1,11 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, reactive, ref } from 'vue'
 import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 interface Evidence { evidenceUid: string; docNumber: string; title: string | null; issuedBy: string | null; status: string; createdAt: string }
 const rows = ref<Evidence[]>([])
@@ -13,7 +13,7 @@ const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 const form = reactive({ docNumber: '', title: '', issuedBy: '' })
-const canWrite = props.roles.includes('school_hr') || props.roles.includes('school_admin')
+const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_hr') || props.roles.includes('school_admin')))
 
 async function run(action: () => Promise<void>) { if (busy.value) return; busy.value = true; error.value = ''; notice.value = ''; try { await action() } catch (failure) { if (failure && typeof failure === 'object' && 'status' in failure && failure.status === 401) emit('expired'); else error.value = describeSchoolError(failure) } finally { busy.value = false } }
 async function load() { const data = await schoolRequest(props.schoolUid, 'evidence'); if (!Array.isArray(data) || !data.every(isRecord)) throw new Error('Unexpected evidence response'); rows.value = data as unknown as Evidence[] }

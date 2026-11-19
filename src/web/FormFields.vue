@@ -9,7 +9,11 @@ import { isRecord } from './api'
 // Field ids are stable, so renaming a display name does not break saved data.
 const emit = defineEmits<{ close: []; expired: [] }>()
 const form = ref('assessment')
-const forms = [{ id: 'assessment', label: '年度考核结果登记表' }, { id: 'basicInfo', label: '在编教职工基本信息登记表' }]
+const forms = [
+  { id: 'master', label: '人事档案总表' },
+  { id: 'basicInfo', label: '在编教职工基本信息登记表' },
+  { id: 'assessment', label: '年度考核结果登记表' },
+]
 type Edit = { id: string; title: string; from: string; type: string; required: boolean; itemsText: string; sortOrder: string; active: boolean; custom: boolean; overridden: boolean }
 const columns = ref<Edit[]>([])
 const heading = ref<HTMLElement>()
@@ -37,9 +41,11 @@ async function run(action: () => Promise<void>) {
 async function load() {
   const data = await call(form.value)
   if (!isRecord(data) || !Array.isArray(data.columns)) throw new Error('unexpected response')
-  columns.value = data.columns.map((column: Record<string, unknown>) => ({
+  columns.value = data.columns.map((column: Record<string, unknown>, index: number) => ({
     id: String(column.id), title: String(column.title), from: String(column.from), type: String(column.type), required: Boolean(column.required),
-    itemsText: Array.isArray(column.items) ? column.items.join('、') : '', sortOrder: '', active: column.active !== false, custom: Boolean(column.custom), overridden: Boolean(column.overridden),
+    itemsText: Array.isArray(column.items) ? column.items.join('、') : '',
+    sortOrder: typeof column.sortOrder === 'number' && Number.isFinite(column.sortOrder) ? String(column.sortOrder) : String(index * 10),
+    active: column.active !== false, custom: Boolean(column.custom), overridden: Boolean(column.overridden),
   }))
 }
 
@@ -50,11 +56,14 @@ async function remove(index: number) {
 
 function save() {
   void run(async () => {
-    const entries = columns.value.map(column => ({
-      id: column.id, title: column.title, from: column.from, type: column.type, required: column.required,
-      items: column.itemsText.split(/[,，]/).map(item => item.trim()).filter(Boolean),
-      sortOrder: column.sortOrder ? Number(column.sortOrder) : undefined, active: column.active,
-    }))
+    const entries = columns.value.map(column => {
+      const parsedItems = column.itemsText.split(/[,，、]/).map(item => item.trim()).filter(Boolean)
+      return {
+        id: column.id, title: column.title, from: column.from, type: column.type, required: column.required,
+        ...(parsedItems.length ? { items: parsedItems } : {}),
+        sortOrder: column.sortOrder.trim() !== '' ? Number(column.sortOrder) : undefined, active: column.active,
+      }
+    })
     await call(form.value, 'PUT', { entries })
     notice.value = '表格定义已保存，页面和导出立即生效。'
     await load()

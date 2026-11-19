@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { decryptIdentityNumber, encryptIdentityNumber } from './identity-cipher.js'
 import { normalizeIdentityNumber, identityNumberDigest } from './identity-number.js'
+import { assertKeyId } from './key-state.js'
 import type { PersonKeys } from './person-import.js'
 import { canonical, hashRecord, validateRecord, type ProfileRecordData } from './profile-rules.js'
 import { createCustomFields } from './custom-fields.js'
@@ -61,11 +63,25 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
   const person = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
     SELECT p.person_uid, p.name, p.identity_digest FROM people_persons p
     JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL WHERE p.person_uid = ?`)
+  const personEverAffiliated = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
+    SELECT p.person_uid, p.name, p.identity_digest FROM people_persons p
+    JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? WHERE p.person_uid = ? LIMIT 1`)
   const byPerson = db.prepare<[string, string], Row>('SELECT * FROM hr_records WHERE school_uid = ? AND person_uid = ? ORDER BY kind, valid_from, record_uid')
   const byUid = db.prepare<[string], Row>('SELECT * FROM hr_records WHERE record_uid = ?')
 
+  function decodeWithAttachments(row: Row): ProfileRecord {
+    const rec = decode(row)
+    if (!rec.attachments.length && hasPlatformMigration(db, 26)) {
+      const linked = db.prepare<[string, string], string>(
+        "SELECT file_uid FROM file_links WHERE school_uid = ? AND owner_type = 'hr_record' AND owner_uid = ? ORDER BY created_at, file_uid",
+      ).pluck().all(row.school_uid, row.record_uid)
+      if (linked.length) rec.attachments = linked
+    }
+    return rec
+  }
+
   const list = (schoolUid: string, personUid: string): ProfileRecord[] | null =>
-    person.get(schoolUid, personUid) ? byPerson.all(schoolUid, personUid).map(decode) : null
+    person.get(schoolUid, personUid) ? byPerson.all(schoolUid, personUid).map(decodeWithAttachments) : null
 
   function versions(schoolUid: string, recordUid: string) {
     const row = byUid.get(recordUid)
@@ -80,6 +96,29 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
   function write(schoolUid: string, actor: Actor, input: RecordInput, requestUid: string | null, now: number): ProfileRecord {
     const data = validateRecord({ kind: input.kind, values: input.values, attachments: input.attachments, status: input.status, datePrecision: input.datePrecision,
       validFrom: input.validFrom, validTo: input.validTo, basis: input.basis, source: input.source }, customFields.rulesFor(String(input.kind)))
+    // AGENTS.md §2 & doc/人事档案对照表与导入导出方案 §5: identity numbers are allowed only in basic.身份证号码
+    // (and certificate numbers strictly on credential.证书号码 / education.证书号); suspected 18-digit identity numbers
+    // anywhere else — including custom fields and source_json — are refused.
+    const suspectedIdentity = /(?:^|[^\d])\d{17}[\dXx](?!\d)/
+    const containsSuspectedIdentity = (val: unknown): boolean => {
+      if (typeof val === 'string') return suspectedIdentity.test(val)
+      if (Array.isArray(val)) return val.some(containsSuspectedIdentity)
+      if (val && typeof val === 'object') return Object.values(val).some(containsSuspectedIdentity)
+      return false
+    }
+    const isAllowedIdentityField = (key: string) =>
+      (data.kind === 'basic' && key === '身份证号码')
+      || (data.kind === 'credential' && key === '证书号码')
+      || (data.kind === 'education' && key === '证书号')
+    for (const [key, value] of Object.entries(data.values)) {
+      if (!isAllowedIdentityField(key) && typeof value === 'string' && suspectedIdentity.test(value)) {
+        throw new Error(key + '中不能包含疑似身份证号码')
+      }
+    }
+    if (suspectedIdentity.test(data.basis)) throw new Error('依据/修改原因中不能包含疑似身份证号码')
+    if (data.source !== null && data.source !== undefined && containsSuspectedIdentity(data.source)) {
+      throw new Error('来源说明中不能包含疑似身份证号码')
+    }
     if (data.attachments.length) throw new Error('附件功能尚未启用，暂不能关联证明附件')
     if (data.kind === 'teaching') {
       const terms = createAcademicTerms(db, () => Date.now())
@@ -92,11 +131,16 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
     }
 
     return db.transaction((): ProfileRecord => {
-      const holder = person.get(schoolUid, input.personUid)
-      if (!holder) throw new Error('本校人员不存在')
       const recordUid = input.recordUid || randomUUID()
       const oldRow = byUid.get(recordUid)
       if (oldRow && oldRow.school_uid !== schoolUid) throw new Error('资料不属于本校')
+      // Allow voiding an existing record that already belongs to this school even after the teacher's active affiliation
+      // ended (e.g. transferred out, and Smart Timetable or HR removes their current-term teaching assignment).
+      const holder = person.get(schoolUid, input.personUid)
+        ?? (data.status === 'voided' && oldRow && oldRow.person_uid === input.personUid
+          ? personEverAffiliated.get(schoolUid, input.personUid)
+          : undefined)
+      if (!holder) throw new Error('本校人员不存在')
       const old = oldRow ? decode(oldRow) : null
       if (requestUid && old) {
         const replay = db.prepare<[string, string], { revision: number }>('SELECT revision FROM hr_record_versions WHERE record_uid = ? AND request_uid = ?').get(recordUid, requestUid)
@@ -130,6 +174,33 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
         const keys = data.kind === 'credential' ? ['证书号码'] : ['毕业日期', '学历', '毕业院校', '专业', '学习形式']
         if (siblings.some(record => keys.every(key => record.values[key] === data.values[key]))) throw new Error('相同经历或证书已存在，请选择原记录更新')
       }
+      // Decision 4: when adding or confirming a newer open-ended period record (employment, non-concurrent same-category
+      // appointment, or same-credential registration), automatically close any older open-ended (validTo === null)
+      // confirmed sibling while preserving its original basis. Historical closed backfills (validTo !== null) do not
+      // truncate an ongoing record.
+      if (data.status === 'confirmed' && data.datePrecision === 'day' && data.validFrom && data.validTo === null &&
+          (data.kind === 'employment' || data.kind === 'appointment' || data.kind === 'registration')) {
+        for (const sib of siblings) {
+          if (sib.status !== 'confirmed' || sib.datePrecision !== 'day' || sib.validTo !== null || !sib.validFrom) continue
+          if (sib.validFrom >= data.validFrom) continue
+          if (data.kind === 'appointment' && (sib.values.职务类别 !== data.values.职务类别 || sib.values.是否兼任 === '是' || data.values.是否兼任 === '是')) continue
+          if (data.kind === 'registration' && sib.values.资格记录号 !== data.values.资格记录号) continue
+          const nextRev = sib.revision + 1
+          const truncNote = `后续记录衔接自动截断至 ${data.validFrom}`
+          const truncBasis = sib.basis && !sib.basis.includes(truncNote) ? `${sib.basis}（${truncNote}）` : (sib.basis || truncNote)
+          const sibBefore = { personUid: sib.personUid, recordUid: sib.recordUid, revision: sib.revision, kind: sib.kind, attachments: sib.attachments, values: sib.values,
+            validFrom: sib.validFrom, validTo: sib.validTo, datePrecision: sib.datePrecision, status: sib.status, basis: sib.basis, source: sib.source }
+          const sibAfter = { ...sibBefore, revision: nextRev, validTo: data.validFrom, basis: truncBasis }
+          db.prepare('UPDATE hr_records SET revision = ?, valid_to = ?, basis = ? WHERE record_uid = ?')
+            .run(nextRev, data.validFrom, truncBasis, sib.recordUid)
+          db.prepare(`INSERT INTO hr_record_versions (event_uid, record_uid, revision, before_json, after_json, actor_account_uid, actor_name, request_uid, recorded_at, payload_hash)
+            VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
+            .run(randomUUID(), sib.recordUid, nextRev, JSON.stringify(canonical(sibBefore)), JSON.stringify(canonical(sibAfter)), actor.accountUid, actor.name, new Date(now).toISOString(), hashRecord(sibAfter))
+          sib.validTo = data.validFrom
+          sib.revision = nextRev
+          sib.basis = truncBasis
+        }
+      }
       if (data.kind === 'appointment' && data.status === 'confirmed' &&
           siblings.some(record => record.status === 'confirmed' && overlaps(record, data) && record.values.职务类别 === data.values.职务类别 &&
             record.values.是否兼任 !== '是' && data.values.是否兼任 !== '是')) throw new Error('同类非兼任聘任期间重叠')
@@ -152,9 +223,147 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
         VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
         .run(randomUUID(), recordUid, revision, before ? JSON.stringify(canonical(before)) : null, JSON.stringify(canonical(after)), actor.accountUid, actor.name, requestUid,
           new Date(now).toISOString(), hashRecord(after))
-      return decode(byUid.get(recordUid) as Row)
+
+      // Decision 5: when a confirmed employment record sets 人员状态 to 调出, automatically release the person's active affiliation at this school.
+      if (data.kind === 'employment' && data.status === 'confirmed' && data.values.人员状态 === '调出') {
+        const closed = db.prepare(
+          'UPDATE people_school_affiliations SET valid_until = CASE WHEN ? > valid_from THEN ? ELSE valid_from + 1 END WHERE person_uid = ? AND school_uid = ? AND valid_until IS NULL',
+        ).run(now, now, input.personUid, schoolUid)
+        if (closed.changes > 0) {
+          db.prepare('INSERT INTO people_events (person_uid, action, actor, occurred_at, detail) VALUES (?, ?, ?, ?, ?)')
+            .run(input.personUid, 'end_affiliation', actor.name, now, JSON.stringify({ school_uid: schoolUid, reason: data.basis }))
+        }
+      }
+      return decodeWithAttachments(byUid.get(recordUid) as Row)
     }).immediate()
   }
 
-  return { list, versions, write }
+  // Controlled correction of a person's name or identity number by HR or the school administrator, with a required reason,
+  // logged in people_events and (when a basic record exists) as a new immutable version in hr_record_versions.
+  function correctIdentity(
+    schoolUid: string,
+    actor: Actor,
+    personUid: string,
+    input: { name?: unknown; identity?: unknown; reason?: unknown },
+    now: number,
+  ) {
+    if (!options.keys) throw new Error('未配置证件号校验密钥，暂不能更正姓名或证件号')
+    const keys = options.keys
+    assertKeyId(db, keys.keyId)
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (!reason || reason.length > 500) throw new Error('请填写更正原因（500 字以内）')
+    if (/(?:^|[^\d])\d{17}[\dXx](?!\d)/.test(reason)) throw new Error('更正原因中不能包含疑似身份证号码')
+
+    return db.transaction(() => {
+      const holder = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string; identity_cipher: string }>(`
+        SELECT p.person_uid, p.name, p.identity_digest, p.identity_cipher FROM people_persons p
+        JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL WHERE p.person_uid = ?`)
+        .get(schoolUid, personUid)
+      if (!holder) throw new Error('本校人员不存在')
+      const nextName = typeof input.name === 'string' && input.name.trim() ? input.name.trim() : holder.name
+      if (nextName.length > 100) throw new Error('姓名过长')
+      const currentIdentity = decryptIdentityNumber(holder.identity_cipher, keys.encryptionKey)
+      let nextIdentity = currentIdentity
+      let nextDigest = holder.identity_digest
+      if (input.identity !== undefined && input.identity !== null && String(input.identity).trim() !== '') {
+        const normalized = normalizeIdentityNumber(input.identity)
+        if (!normalized.ok) throw new Error('身份证号码不符合 18 位规则')
+        nextIdentity = normalized.value
+        nextDigest = identityNumberDigest(nextIdentity, keys.digestKey)
+      }
+      if (nextName === holder.name && nextDigest === holder.identity_digest) throw new Error('姓名和身份证号码没有变化')
+      if (nextDigest !== holder.identity_digest) {
+        const taken = db.prepare<[string, string], { person_uid: string }>(
+          'SELECT person_uid FROM people_persons WHERE identity_digest = ? AND person_uid <> ?',
+        ).get(nextDigest, personUid)
+        if (taken) throw new ProfileConflictError('该身份证号码已对应其他人员')
+      }
+      const nextCipher = nextDigest === holder.identity_digest ? holder.identity_cipher : encryptIdentityNumber(nextIdentity, keys.encryptionKey, keys.keyId)
+      db.prepare('UPDATE people_persons SET name = ?, identity_digest = ?, identity_cipher = ? WHERE person_uid = ?')
+        .run(nextName, nextDigest, nextCipher, personUid)
+      db.prepare('INSERT INTO people_events (person_uid, action, actor, occurred_at, detail) VALUES (?, ?, ?, ?, ?)')
+        .run(personUid, 'correct_identity', actor.name, now, JSON.stringify({
+          school_uid: schoolUid, before_name: holder.name, after_name: nextName, identity_changed: nextDigest !== holder.identity_digest, reason,
+        }))
+
+      const basicRow = db.prepare<[string, string], Row>("SELECT * FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'basic'").get(schoolUid, personUid)
+      if (basicRow) {
+        const old = decode(basicRow)
+        const revision = old.revision + 1
+        const values = { ...old.values, 姓名: nextName, 身份证号码: nextIdentity }
+        const basis = '更正姓名/证件号：' + reason
+        const after = { personUid: old.personUid, recordUid: old.recordUid, revision, kind: old.kind, attachments: old.attachments, values,
+          validFrom: old.validFrom, validTo: old.validTo, datePrecision: old.datePrecision, status: old.status, basis, source: old.source }
+        const before = { personUid: old.personUid, recordUid: old.recordUid, revision: old.revision, kind: old.kind, attachments: old.attachments, values: old.values,
+          validFrom: old.validFrom, validTo: old.validTo, datePrecision: old.datePrecision, status: old.status, basis: old.basis, source: old.source }
+        db.prepare('UPDATE hr_records SET revision = ?, values_json = ?, basis = ? WHERE record_uid = ?')
+          .run(revision, JSON.stringify(values), basis, old.recordUid)
+        db.prepare(`INSERT INTO hr_record_versions (event_uid, record_uid, revision, before_json, after_json, actor_account_uid, actor_name, request_uid, recorded_at, payload_hash)
+          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
+          .run(randomUUID(), old.recordUid, revision, JSON.stringify(canonical(before)), JSON.stringify(canonical(after)), actor.accountUid, actor.name, new Date(now).toISOString(), hashRecord(after))
+      }
+      return { personUid, name: nextName, identity: nextIdentity }
+    }).immediate()
+  }
+
+  // Explicitly transfers a person out of this school: updates their current employment record to 调出 and closes their school affiliation.
+  function transferOut(
+    schoolUid: string,
+    actor: Actor,
+    personUid: string,
+    input: { reason?: unknown; date?: unknown },
+    now: number,
+  ) {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (!reason || reason.length > 500) throw new Error('请填写调出原因或去向说明（500 字以内）')
+    if (/(?:^|[^\d])\d{17}[\dXx](?!\d)/.test(reason)) throw new Error('调出说明中不能包含疑似身份证号码')
+    const dateStr = typeof input.date === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.date.trim())
+      ? input.date.trim()
+      : new Date(now).toISOString().slice(0, 10)
+
+    return db.transaction(() => {
+      const holder = person.get(schoolUid, personUid)
+      if (!holder) throw new Error('本校人员不存在或已调出')
+      const schoolName = db.prepare<[string], string>('SELECT name FROM org_schools WHERE school_uid = ?').pluck().get(schoolUid) ?? '本校'
+      const existingEmp = byPerson.all(schoolUid, personUid).map(decode)
+        .filter(r => r.kind === 'employment' && r.status !== 'voided')
+        .sort((a, b) => (a.status === 'confirmed' ? 0 : 1) - (b.status === 'confirmed' ? 0 : 1) || (a.validTo ? 1 : 0) - (b.validTo ? 1 : 0) || String(b.validFrom ?? '').localeCompare(String(a.validFrom ?? '')) || b.revision - a.revision)[0]
+
+      // Preserve the historical 在职 employment record for earlier payroll snapshots: when an older confirmed record
+      // predates dateStr, append a new 调出 record starting at dateStr so write() auto-truncates the old record's
+      // valid_to to dateStr instead of mutating its historical status in place.
+      const keepHistorical = Boolean(
+        existingEmp
+        && existingEmp.status === 'confirmed'
+        && existingEmp.datePrecision === 'day'
+        && existingEmp.validFrom
+        && existingEmp.validFrom < dateStr,
+      )
+      write(
+        schoolUid,
+        actor,
+        {
+          kind: 'employment',
+          personUid,
+          ...(keepHistorical ? { baseRevision: 0 } : { recordUid: existingEmp?.recordUid, baseRevision: existingEmp?.revision ?? 0 }),
+          values: {
+            ...(existingEmp?.values ?? { 编制单位: schoolName, 实际工作单位: schoolName }),
+            人员状态: '调出',
+            是否在岗: '否',
+            不在岗原因: reason,
+          },
+          status: 'confirmed',
+          datePrecision: 'day',
+          validFrom: dateStr,
+          validTo: null,
+          basis: '办理调出本校：' + reason,
+        },
+        null,
+        now,
+      )
+      return { personUid, name: holder.name, transferredOutAt: dateStr }
+    }).immediate()
+  }
+
+  return { list, versions, write, correctIdentity, transferOut }
 }

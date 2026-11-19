@@ -13,10 +13,12 @@ import { formatTime } from './format-time'
 // the X-School-Uid header and applies its own rules: who may register, the registration lock once finance has started,
 // version checks, the final review, attachments. The platform session decides who reaches it. The legacy roles are:
 // 人事 → 登记员 (registers, may correct its own registration until finance starts), 财务 and 管理员 → finance processing.
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
-const isFinance = computed(() => props.roles.includes('school_finance') || props.roles.includes('school_admin'))
-const isRegistrar = computed(() => props.roles.includes('school_hr'))
+const canWrite = computed(() => !props.readOnly)
+const isFinance = computed(() => !props.readOnly && (props.roles.includes('school_finance') || props.roles.includes('school_admin')))
+// When an account also holds finance/admin, the backend bridge maps it to finance/admin (not registrar), so registration-save is only offered to pure registrar accounts.
+const isRegistrar = computed(() => !props.readOnly && props.roles.includes('school_hr') && !(props.roles.includes('school_finance') || props.roles.includes('school_admin')))
 
 const columns: Column[] = [
   { key: 'invoice_no', label: '发票号码' }, { key: 'payee_name', label: '收款人' }, { key: 'summary', label: '摘要' },
@@ -91,7 +93,9 @@ function startRegistrationEdit(item: Item) {
   void run(async () => {
     await loadSubjects()
     const value = item.registration
-    Object.assign(form, blank(), Object.fromEntries(Object.keys(blank()).map(key => [key, value[key] ?? ''])))
+    const rawDate = String(value.issue_date ?? '').trim()
+    const formattedDate = /^\d{8}$/.test(rawDate) ? `${rawDate.slice(0, 4)}-${rawDate.slice(4, 6)}-${rawDate.slice(6, 8)}` : rawDate
+    Object.assign(form, blank(), Object.fromEntries(Object.keys(blank()).map(key => [key, key === 'issue_date' ? formattedDate : (value[key] ?? '')])))
     editing.value = { mode: 'registration', item }
   })
 }
@@ -158,7 +162,7 @@ async function saveFinance(finalize: boolean) {
     const values = { account_subject: finance.account_subject, summary: finance.summary.trim(), pay_amount: finance.pay_amount === '' ? null : Number(finance.pay_amount), notes: finance.notes.trim() || null }
     const result = await call('invoices/' + encodeURIComponent(String(open.item.registration.id)) + '/workflow', { method: 'POST',
       body: { requestId: requestId(finalize ? 'web-final' : 'web-fin'), baseVersion: open.item.version, operation: finalize ? 'finance-finalize' : 'finance-save', values } })
-    if (isRecord(result) && result.conflictId) notice.value = '发票已被他人修改，已记为冲突，请刷新后核对。'
+    if (isRecord(result) && result.conflictId) error.value = '发票已被他人修改，已记为冲突，请刷新后核对。'
     else notice.value = finalize ? '已终审。' : isRecord(result) && result.unchanged ? '内容没有变化。' : '财务处理已保存。'
     await openDetail(String(open.item.registration.id))
     await load()
@@ -216,7 +220,7 @@ onMounted(() => { void run(load) })
     <form class="filter-bar" @submit.prevent="run(load)">
       <div class="ui-field"><label for="invoice-keyword">关键字</label><ElInput id="invoice-keyword" v-model="keyword" clearable :disabled="busy" placeholder="发票号码、销售方、收款人" /></div>
       <ElButton native-type="submit" :disabled="busy">查询</ElButton>
-      <ElButton type="primary" :disabled="busy" @click="startNew">新增登记</ElButton>
+      <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="startNew">新增登记</ElButton>
     </form>
 
     <SidePanel v-if="editing" :title="editing.mode === 'new' ? '新增发票登记' : '更正登记'" wide @close="editing = null">
@@ -276,7 +280,7 @@ onMounted(() => { void run(load) })
         <li v-for="attachment in detail.attachments" :key="String(attachment.id)"><button type="button" class="link" @click="downloadAttachment(attachment)">{{ attachment.file_name }}</button></li>
       </ul>
       <p v-else class="hint">还没有附件。</p>
-      <div v-if="detail.item.stage !== 'finalized'" class="actions">
+      <div v-if="canWrite && detail.item.stage !== 'finalized'" class="actions">
         <input ref="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" aria-label="选择附件" :disabled="busy" />
         <ElButton size="small" :disabled="busy" @click="uploadAttachment">上传附件</ElButton>
       </div>

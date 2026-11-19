@@ -168,13 +168,21 @@ function parseAsOfYear(asOf: string): number {
 function prepare(input: StatInputRow[], options: StatReportOptions): Context {
   const asOfYear = parseAsOfYear(options.asOf)
   const activeOnly = options.activeOnly ?? true
-  // 桌面按「表里是否有人员状态列」决定是否过滤；内存行没有表结构，以任一行带此字段视为有此列。
-  const hasStatusColumn = input.some(item => Object.prototype.hasOwnProperty.call(item.values, '人员状态'))
+  // 按学校判断是否含“人员状态”列：多校合并统计时，不能因为甲校已建档带“人员状态”就把未迁完的乙校整校过滤归零。
+  const schoolsWithStatus = new Set(
+    input
+      .filter(item => Object.prototype.hasOwnProperty.call(item.values, '人员状态') && String(item.values['人员状态'] ?? '').trim() !== '')
+      .map(item => item.school),
+  )
   const rows: RawRow[] = []
   input.forEach((item, index) => {
     const row: RawRow = {}
     for (const [key, value] of Object.entries(item.values)) row[key] = cellValue(value)
-    if (activeOnly && hasStatusColumn && row['人员状态'] !== '在职') return
+    if (activeOnly && schoolsWithStatus.has(item.school)) {
+      const status = text(row, '人员状态')
+      if (status && status !== '在职') return
+      if (!status && Object.prototype.hasOwnProperty.call(item.values, '人员状态')) return
+    }
     row[STAT_ROW_INDEX_FIELD] = index
     row[STAT_SCHOOL_FIELD] = item.school
     if (!text(row, '出生日期')) {
@@ -260,7 +268,7 @@ function isMinority(row: RawRow): boolean {
 
 function isPartyMember(row: RawRow): boolean {
   const value = text(row, '政治面貌')
-  return PARTY_KEYWORDS.some(keyword => value.includes(keyword))
+  return /^(?:中共.*党员|党员|预备党员)$/.test(value)
 }
 
 function ageOf(row: RawRow, asOfYear: number): number | null {
@@ -458,12 +466,13 @@ function runGov5Tech(ctx: Context): Omit<StatReportResult, 'id' | 'name' | 'gene
     values: subset.map(candidate => String(candidate[STAT_ROW_INDEX_FIELD])),
   })
   const used = new Set<string>()
+  const dedupKey = (candidate: RawRow) => text(candidate, '身份证号码') || ('__row_' + String(candidate[STAT_ROW_INDEX_FIELD]))
   for (const item of categories) {
     const subset = professionalRows.filter(candidate => {
-      const key = text(candidate, '身份证号码') || text(candidate, '姓名')
+      const key = dedupKey(candidate)
       if (used.has(key)) return false
       const matched = item.values.some(value => text(candidate, '职称').includes(value))
-      if (matched && key) used.add(key)
+      if (matched) used.add(key)
       return matched
     })
     reportRows.push(row(item.label, makeGovMetrics(subset, ctx), {
@@ -473,7 +482,7 @@ function runGov5Tech(ctx: Context): Omit<StatReportResult, 'id' | 'name' | 'gene
       filterDesc: `专业技术人员，职称包含：${item.values.join('、')}`,
     }))
   }
-  const other = professionalRows.filter(candidate => !used.has(text(candidate, '身份证号码') || text(candidate, '姓名')))
+  const other = professionalRows.filter(candidate => !used.has(dedupKey(candidate)))
   if (other.length > 0) {
     reportRows.push(row('其他/未识别', makeGovMetrics(other, ctx), {
       indent: 1,
@@ -638,7 +647,21 @@ const RUNNERS: Record<string, (ctx: Context) => Omit<StatReportResult, 'id' | 'n
   'by-township-years': buildBucketReport('乡镇工作年限', YEARS_BUCKETS, item => townshipYearsOf(item), 'townshipYears'),
 }
 
+export const CUSTOM_REPORT_PREFIX = 'by-custom:'
+
 function findDef(id: string): StatReportDef {
+  if (id.startsWith(CUSTOM_REPORT_PREFIX)) {
+    const field = id.slice(CUSTOM_REPORT_PREFIX.length).trim()
+    if (field) {
+      return {
+        id,
+        name: `按${field}统计`,
+        category: '自由统计',
+        description: `按人事档案自定义字段“${field}”分组`,
+        sourceTable: HR_TABLE,
+      }
+    }
+  }
   const def = statReportDefs.find(item => item.id === id)
   if (!def) throw new Error(`未知统计报表：${id}`)
   return def
@@ -646,7 +669,9 @@ function findDef(id: string): StatReportDef {
 
 function compute(id: string, input: StatInputRow[], options: StatReportOptions): { result: StatReportResult; ctx: Context } {
   const def = findDef(id)
-  const runner = RUNNERS[id]
+  const runner = id.startsWith(CUSTOM_REPORT_PREFIX)
+    ? buildSimpleReport(id.slice(CUSTOM_REPORT_PREFIX.length).trim())
+    : RUNNERS[id]
   if (!runner) throw new Error(`未知统计报表：${id}`)
   const ctx = prepare(input, options)
   if (def.category === '政府样表') ctx.bySchool = false

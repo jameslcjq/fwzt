@@ -172,3 +172,120 @@ test('D-38: the browser registers, processes, finalizes and attaches files throu
   const history = await request(app, 'GET', `/api/fpgl/web/invoices/${id}/history`, finance)
   assert.ok(history.body.some((entry: { operation: string }) => entry.operation === 'finance-finalize'))
 })
+
+test('migration 029 preserves legacy numeric travel user IDs as invoice actor numbers and keeps them stable across VACUUM', async t => {
+  const db = openPlatformDatabase(':memory:', 29)
+  const invoiceDb = new Database(':memory:')
+  const attachments = mkdtempSync(join(tmpdir(), 'invoice-actor-'))
+  t.after(() => { db.close(); invoiceDb.close(); rmSync(attachments, { recursive: true, force: true }) })
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db, { uid: 's1', name: '虚构学校1', sources: [school('1')], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  const password = randomBytes(24).toString('hex')
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, { regionUid, rows: [
+    { source: { system: 'travel', table: 'users', id: '42' }, loginName: 'hr42', displayName: 'hr42', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('1'), role: 'school_hr' }] },
+  ] })
+  const current = Date.parse('2026-11-17T04:00:00Z')
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => current, invoices: { db: invoiceDb as never, ...secrets, attachmentDir: attachments } })
+  const session = await startSession(db, 'hr42', password, current, 3650 * day)
+  assert.ok(session)
+  const headers = { Cookie: '__Host-platform_session=' + session.token, 'X-School-Uid': 's1' }
+  const ctx1 = await request(app, 'GET', '/api/fpgl/web/context', headers)
+  assert.equal(ctx1.status, 200)
+  assert.equal(db.prepare<[], number>('SELECT actor_no FROM auth_invoice_actors').pluck().get(), 42)
+  db.exec('VACUUM')
+  const ctx2 = await request(app, 'GET', '/api/fpgl/web/context', headers)
+  assert.equal(ctx2.status, 200)
+  assert.equal(db.prepare<[], number>('SELECT actor_no FROM auth_invoice_actors').pluck().get(), 42)
+})
+
+test('dual-DB school rename+recode syncs fpgl_units, web-first + desktop-second aligns tenant IDs, and finance_code is strictly validated', async t => {
+  const db = openPlatformDatabase(':memory:', 30)
+  const invoiceDb = new Database(':memory:')
+  const attachments = mkdtempSync(join(tmpdir(), 'invoice-sync-'))
+  t.after(() => { db.close(); invoiceDb.close(); rmSync(attachments, { recursive: true, force: true }) })
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'school_id_code' })
+  registerSchool(db, { uid: 's1', name: '虚构学校1', sources: [school('1')], identifiers: [{ scheme: 'finance_code', value: '100001' }, { scheme: 'school_id_code', value: 'SCH-001' }] })
+  registerSchool(db, { uid: 's2', name: '虚构学校2', sources: [school('2')], identifiers: [{ scheme: 'finance_code', value: '100002' }, { scheme: 'school_id_code', value: 'SCH-002' }] })
+  registerSchool(db, { uid: 's3', name: '无财政码民办校', sources: [school('3')], identifiers: [{ scheme: 'school_id_code', value: 'SCH-003' }] })
+  const password = randomBytes(24).toString('hex')
+  const salt = randomBytes(16).toString('hex')
+  const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, {
+    regionUid,
+    rows: [
+      { source: { system: 'travel', table: 'users', id: 'vendor' }, loginName: 'vendor', displayName: 'vendor', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'platform', role: 'platform_admin' }] },
+      { source: { system: 'travel', table: 'users', id: 'fin1' }, loginName: 'fin1', displayName: 'fin1', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('1'), role: 'school_finance' }] },
+      { source: { system: 'travel', table: 'users', id: 'fin2' }, loginName: 'fin2', displayName: 'fin2', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('2'), role: 'school_finance' }] },
+      { source: { system: 'travel', table: 'users', id: 'fin3' }, loginName: 'fin3', displayName: 'fin3', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('3'), role: 'school_finance' }] },
+    ],
+  })
+  const current = Date.parse('2026-11-19T04:00:00Z')
+  const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => current, invoices: { db: invoiceDb as never, ...secrets, attachmentDir: attachments } })
+  const login = async (name: string) => {
+    const session = await startSession(db, name, password, current, 3650 * day)
+    assert.ok(session)
+    return { Cookie: '__Host-platform_session=' + session.token }
+  }
+  const [vendor, fin1, fin2, fin3] = await Promise.all(['vendor', 'fin1', 'fin2', 'fin3'].map(login))
+
+  // 1. preferredSchoolScheme='school_id_code' still uses 6-digit finance_code, and refuses missing finance_code cleanly
+  const ctx3 = await request(app, 'GET', '/api/fpgl/web/context', { ...fin3, 'X-School-Uid': 's3' })
+  assert.deepEqual([ctx3.status, ctx3.body.error], [400, 'finance_code_required'])
+  assert.equal(invoiceDb.prepare<[], number>("SELECT count(*) FROM fpgl_units WHERE name = '无财政码民办校'").pluck().get(), 0)
+
+  const ctx1 = await request(app, 'GET', '/api/fpgl/web/context', { ...fin1, 'X-School-Uid': 's1' })
+  assert.deepEqual([ctx1.status, ctx1.body.schoolCode], [200, '100001'])
+  const s1UnitBefore = invoiceDb.prepare<[], { id: string; code: string; name: string }>("SELECT id, code, name FROM fpgl_units WHERE code = '100001'").get()
+  assert.ok(s1UnitBefore)
+
+  // 2. Dual-DB sync: renaming school + changing finance_code in one PUT updates fpgl_units in invoiceDb
+  const renamed = await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...vendor, ...json }, body({ name: '虚构实验一校', codes: { finance_code: '100099' } }))
+  assert.equal(renamed.status, 200, JSON.stringify(renamed.body))
+  const s1UnitAfter = invoiceDb.prepare<[string], { id: string; code: string; name: string }>('SELECT id, code, name FROM fpgl_units WHERE id = ?').get(s1UnitBefore.id)
+  assert.deepEqual(s1UnitAfter, { id: s1UnitBefore.id, code: '100099', name: '虚构实验一校' })
+  const ctx1After = await request(app, 'GET', '/api/fpgl/web/context', { ...fin1, 'X-School-Uid': 's1' })
+  assert.deepEqual([ctx1After.status, ctx1After.body.schoolCode], [200, '100099'])
+  assert.equal(invoiceDb.prepare<[], number>("SELECT count(*) FROM fpgl_units WHERE code = '100099'").pluck().get(), 1)
+
+  // 3. Web-first then desktop-second with custom x-tenant-id aligns to the single active unit and keeps web working
+  const ctx2 = await request(app, 'GET', '/api/fpgl/web/context', { ...fin2, 'X-School-Uid': 's2' })
+  assert.deepEqual([ctx2.status, ctx2.body.schoolCode], [200, '100002'])
+  const desktopPush = await request(app, 'POST', '/api/fpgl/desktop/payee-directory', {
+    Authorization: 'Bearer ' + desktopToken,
+    'Content-Type': 'application/json',
+    'x-tenant-id': 'desktop-custom-s2',
+    'x-tenant-code': '100002',
+    'x-tenant-name': '虚构学校2',
+  }, body({ protocol: 2, items: [{ source_uid: 'sync-1', payee_name: values.payee_name, payee_bank: values.payee_bank, payee_account: values.payee_account }] }))
+  assert.equal(desktopPush.status, 200, JSON.stringify(desktopPush.body))
+  assert.equal(invoiceDb.prepare<[], number>("SELECT count(*) FROM fpgl_units WHERE code = '100002' AND status = 'active'").pluck().get(), 1, 'no duplicate active unit created')
+  const ctx2Again = await request(app, 'GET', '/api/fpgl/web/context', { ...fin2, 'X-School-Uid': 's2' })
+  assert.equal(ctx2Again.status, 200, 'subsequent web request must not 403 due to duplicate active unit')
+})
+
+test('P2-4: invoice /mp/session is rate-limited and /desktop enforces invoice module licence for linked schools', async t => {
+  const { app } = await setup(t, { enforcement: true })
+  const deniedDesktop = await request(app, 'POST', '/api/fpgl/desktop/payee-directory', {
+    Authorization: 'Bearer ' + desktopToken,
+    'Content-Type': 'application/json',
+    'x-tenant-code': '100001',
+    'x-tenant-name': '虚构学校1',
+  }, body({ protocol: 2, items: [] }))
+  assert.deepEqual([deniedDesktop.status, deniedDesktop.body.error], [403, 'module_inactive'])
+
+  const wrongToken = await request(app, 'POST', '/api/fpgl/desktop/payee-directory', {
+    Authorization: 'Bearer wrong-token-0000000000000000',
+    'Content-Type': 'application/json',
+    'x-tenant-code': '100001',
+  }, body({ protocol: 2, items: [] }))
+  assert.equal(wrongToken.status, 401)
+
+  let rateLimited = 0
+  for (let i = 0; i < 12; i += 1) {
+    const res = await request(app, 'POST', '/api/fpgl/mp/session', { 'Content-Type': 'application/json', 'X-Forwarded-For': '198.51.100.77' }, body({ account: 'acct-rl', password: 'wrong' }))
+    if (res.status === 429) { rateLimited = res.status; break }
+  }
+  assert.equal(rateLimited, 429)
+})

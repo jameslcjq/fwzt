@@ -33,6 +33,7 @@ function requireText(value: unknown, label: string): void {
 }
 
 export function validatePublication(input: unknown, school: SchoolIdentity): PublicationPackage {
+  if (!/^\d{6}$/.test(school.code)) throw new Error('本校尚未配置 6 位财政编码，请先由管理员在“学校与账号”中补填财政编码')
   const p = input as PublicationPackage | null
   if (!p || p.format !== 'gongzi.payroll-publication' || p.version !== 1 || p.schoolCode !== school.code || p.schoolName !== school.name) {
     throw new Error('工资文件版本或学校不一致')
@@ -117,26 +118,49 @@ interface EmploymentValues { 人员状态?: string }
 // last day of the period is used; a person whose status is missing or still "待确认" stops the whole snapshot (legacy rule),
 // because the payroll desktop must never be given a guess. Person codes come from the latest publication up to the period.
 export function buildPersonnelSnapshot(db: PlatformDatabase, school: SchoolIdentity, period: string, now: number): SnapshotPackage {
+  if (!/^\d{6}$/.test(school.code)) throw new Error('本校尚未配置 6 位财政编码，请先由管理员在“学校与账号”中补填财政编码')
   if (!periodFormat.test(period)) throw new Error('请选择工资办理月份')
   const asOf = new Date(Date.UTC(Number(period.slice(0, 4)), Number(period.slice(5)), 0)).toISOString().slice(0, 10)
-  const people = db.prepare<[string], { person_uid: string }>(`
-    SELECT DISTINCT a.person_uid FROM people_school_affiliations a JOIN hr_records b ON b.person_uid = a.person_uid AND b.kind = 'basic'
-    WHERE a.school_uid = ? AND a.valid_until IS NULL ORDER BY a.person_uid`).all(school.schoolUid)
-  const basic = db.prepare<[string], { values_json: string }>("SELECT values_json FROM hr_records WHERE person_uid = ? AND kind = 'basic'")
+  const asOfEndMs = Date.parse(asOf + 'T23:59:59.999Z')
+  const people = db.prepare<[string, number], { person_uid: string }>(`
+    SELECT DISTINCT a.person_uid FROM people_school_affiliations a
+    JOIN hr_records b ON b.person_uid = a.person_uid AND b.school_uid = a.school_uid AND b.kind = 'basic'
+    WHERE a.school_uid = ? AND (a.valid_until IS NULL OR a.valid_until > ?) ORDER BY a.person_uid`).all(school.schoolUid, asOfEndMs)
+  const basic = db.prepare<[string, string], { record_uid: string; values_json: string }>(
+    "SELECT record_uid, values_json FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'basic'",
+  )
   const publications = createPayrollPublications(db).publications(school).filter(item => item.period <= period)
 
   const rows = people.map(({ person_uid: personUid }) => {
-    const values = JSON.parse(basic.get(personUid)?.values_json ?? '{}') as Record<string, string>
-    const records = db.prepare<[string], { record_uid: string }>("SELECT record_uid FROM hr_records WHERE person_uid = ? AND kind = 'employment' AND status <> 'voided'").all(personUid)
-    let status: string | undefined
+    const basicRow = basic.get(school.schoolUid, personUid)
+    const values = JSON.parse(basicRow?.values_json ?? '{}') as Record<string, string>
+    const records = db.prepare<[string, string], { record_uid: string }>(
+      "SELECT record_uid FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'employment' AND status <> 'voided' ORDER BY coalesce(valid_from, '') DESC, revision DESC",
+    ).all(school.schoolUid, personUid)
+    const matchedVersions: { validFrom: string; validTo: string | null; status: string }[] = []
     for (const { record_uid: recordUid } of records) {
       const known = db.prepare<[string], { after_json: string }>('SELECT after_json FROM hr_record_versions WHERE record_uid = ? ORDER BY revision DESC').all(recordUid)
         .map(row => JSON.parse(row.after_json) as { status: string; datePrecision: string; validFrom: string; validTo: string | null; values: EmploymentValues })
         .find(version => version.status !== 'draft' && version.datePrecision === 'day' && version.validFrom <= asOf)
-      if (known && known.status === 'confirmed' && (!known.validTo || asOf < known.validTo)) status = known.values.人员状态
+      if (known && known.status === 'confirmed' && (!known.validTo || asOf < known.validTo) && known.values.人员状态) {
+        matchedVersions.push({ validFrom: known.validFrom, validTo: known.validTo, status: known.values.人员状态 })
+      }
     }
+    matchedVersions.sort((a, b) => ((b.validTo ? '0' : '1') + b.validFrom).localeCompare((a.validTo ? '0' : '1') + a.validFrom))
+    const status = matchedVersions[0]?.status
     if (!status || status === '待确认') throw new Error((values.姓名 ?? '人员') + ' 的期间人员状态尚未核实')
-    const code = publications.flatMap(item => item.rows).find(row => row.identity === values.身份证号码 && row.values.人员编号)?.values.人员编号
+    const allPubRows = publications.flatMap(item => item.rows)
+    let code = allPubRows.find(row => row.identity === values.身份证号码 && row.values.人员编号)?.values.人员编号
+    if (!code && basicRow?.record_uid) {
+      const historyIdentities = db.prepare<[string], { after_json: string }>('SELECT after_json FROM hr_record_versions WHERE record_uid = ? ORDER BY revision DESC')
+        .all(basicRow.record_uid)
+        .map(r => (JSON.parse(r.after_json) as { values?: { 身份证号码?: string } }).values?.身份证号码)
+        .filter((id): id is string => Boolean(id))
+      for (const oldId of historyIdentities) {
+        code = allPubRows.find(row => row.identity === oldId && row.values.人员编号)?.values.人员编号
+        if (code) break
+      }
+    }
     return { identity: values.身份证号码, name: values.姓名, code: String(code ?? ''), status }
   })
   if (!rows.length) throw new Error('暂无确认人员')

@@ -1,6 +1,6 @@
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { createServer } from 'node:http'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
 import { parseArgs } from 'node:util'
 import Database from 'better-sqlite3'
 import { createBackupService } from './backup.js'
@@ -29,9 +29,16 @@ if (existsSync(config.database)) {
   if (recorded < latestMigrationVersion) {
     if (!values.migrate) throw new Error(`The database is at migration ${recorded}; this release needs ${latestMigrationVersion}. Back up, then start once with --migrate`)
     if (!config.backup) throw new Error('--migrate needs backup.directory so a copy is written before the upgrade')
-    const target = join(config.backup.directory, `pre-migration-${recorded}-to-${latestMigrationVersion}-${new Date().toISOString().replace(/[:.]/g, '-')}.sqlite`)
+    mkdirSync(config.backup.directory, { recursive: true })
+    const stamp = new Date().toISOString().replace(/[:.]/g, '-')
+    const target = join(config.backup.directory, `pre-migration-${recorded}-to-${latestMigrationVersion}-${stamp}.sqlite`)
     const source = new Database(config.database, { fileMustExist: true })
     try { source.prepare('VACUUM INTO ?').run(target) } finally { source.close() }
+    if (config.invoices?.enabled && existsSync(config.invoices.database)) {
+      const invTarget = join(config.backup.directory, `pre-migration-invoice-${recorded}-to-${latestMigrationVersion}-${stamp}.sqlite`)
+      const invSource = new Database(config.invoices.database, { fileMustExist: true })
+      try { invSource.prepare('VACUUM INTO ?').run(invTarget) } finally { invSource.close() }
+    }
     console.log(`Backup written before migrating ${recorded} -> ${latestMigrationVersion}: ${target}`)
   }
 } else if (!values.migrate) {
@@ -43,8 +50,18 @@ const region = readRegion(db)
 if (region && region.uid !== config.regionUid) throw new Error('The database belongs to another region than the configuration')
 const identityKeys = loadRegionKeys({ regionUid: config.regionUid, credentialsDirectory })
 assertKeysMatchDatabase(db, identityKeys)
-const backup = config.backup ? createBackupService(db, { ...config.backup, now: Date.now }) : undefined
-const invoiceDb = config.invoices?.enabled ? new Database(config.invoices.database, { fileMustExist: true }) : undefined
+let invoiceDb: Database.Database | undefined
+if (config.invoices?.enabled) {
+  if (!existsSync(config.invoices.database)) {
+    if (!values.migrate) throw new Error('The invoice database file does not exist; start once with --migrate to create it')
+    mkdirSync(dirname(config.invoices.database), { recursive: true })
+  }
+  invoiceDb = new Database(config.invoices.database, { fileMustExist: !values.migrate })
+  invoiceDb.pragma('journal_mode = WAL')
+}
+const backup = config.backup
+  ? createBackupService(db, { ...config.backup, now: Date.now, ...(invoiceDb ? { extraDatabases: [{ name: 'invoice', db: invoiceDb as never }] } : {}) })
+  : undefined
 
 const app = createPlatformApp({
   db, trustedOrigin: config.trustedOrigin, sessionTtlMs: config.sessionTtlHours * 3_600_000, webDirectory: config.webDirectory,

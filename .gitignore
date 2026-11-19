@@ -10,6 +10,8 @@ build/
 !.env.example
 *.pem
 *.key
+*.crt
+*.cer
 *.ppk
 *.p12
 *.pfx
@@ -36,6 +38,7 @@ Thumbs.db
 
 # 本机工具目录
 .claude/settings.local.json
+.claude/worktrees/
 .codex-dev/
 .codex-tmp/
 

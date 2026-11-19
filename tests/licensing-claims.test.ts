@@ -128,3 +128,42 @@ test('a taken login name rejects the whole claim and rolls everything back', t =
   assert.throws(() => db.prepare("UPDATE license_claims SET key_id = 'x'").run(), /immutable/)
   assert.throws(() => db.prepare('DELETE FROM license_events').run(), /immutable/)
 })
+
+test('P2-3: claim trims fields, reactivates inactive school, blocks conflicting same-name financeCode, and validates loginName', t => {
+  const { db } = setup(t)
+  // Inactive school linked by financeCode is restored to active on valid claim
+  registerSchool(db, { uid: 'inactive-1', name: '停用恢复学校', sources: [], identifiers: [{ scheme: 'finance_code', value: '200001' }] })
+  db.prepare("UPDATE org_schools SET status = 'inactive' WHERE school_uid = 'inactive-1'").run()
+  const res = applyLicenseClaim(db, signed(payload({
+    claimUid: 'claim-trim',
+    globalSchoolId: ' GS-2001 ',
+    school: { name: ' 停用恢复学校 ', financeCode: ' 200001 ' },
+    admin: { loginName: ' gs2001-admin ', displayName: ' 虚构校管 ', passwordHash },
+  })), trusted, now)
+  assert.equal(res.schoolUid, 'inactive-1')
+  assert.equal(db.prepare<[], string>("SELECT status FROM org_schools WHERE school_uid = 'inactive-1'").pluck().get(), 'active')
+  assert.equal(db.prepare<[], string>("SELECT login_name FROM auth_accounts WHERE login_name = 'gs2001-admin'").pluck().get(), 'gs2001-admin')
+
+  // Same trimmed school name with a conflicting financeCode is rejected with school-conflict instead of creating a duplicate school
+  const conflict = rejection(() => applyLicenseClaim(db, signed(payload({
+    claimUid: 'claim-conflict',
+    globalSchoolId: 'GS-2002',
+    school: { name: '停用恢复学校', financeCode: '200099' },
+    admin: { loginName: 'gs2002-admin', displayName: '虚构校管二', passwordHash },
+  })), trusted, now))
+  assert.equal(conflict, 'school-conflict')
+
+  // Invalid loginName (whitespace inside or 1-char) is rejected with invalid-admin
+  assert.equal(rejection(() => applyLicenseClaim(db, signed(payload({
+    claimUid: 'claim-bad-login-1',
+    globalSchoolId: 'GS-2003',
+    school: { name: '新学校三', financeCode: '200003' },
+    admin: { loginName: 'a', displayName: '短名', passwordHash },
+  })), trusted, now)), 'invalid-admin')
+  assert.equal(rejection(() => applyLicenseClaim(db, signed(payload({
+    claimUid: 'claim-bad-login-2',
+    globalSchoolId: 'GS-2004',
+    school: { name: '新学校四', financeCode: '200004' },
+    admin: { loginName: 'bad login', displayName: '含空格', passwordHash },
+  })), trusted, now)), 'invalid-admin')
+})

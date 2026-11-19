@@ -64,13 +64,15 @@ export function createPublicFormPreview(db: PlatformDatabase, bindings: readonly
     const match = findSchool.get(code, binding.schoolUid)
     return match ? { schoolUid: binding.schoolUid, schoolCode: code, schoolName: match.schoolName } : null
   }
-  return { ...createBureauFormStore(db, now), school, authenticate(key: string | undefined) {
+  return { ...createBureauFormStore(db, now), school, authenticate(key: string | undefined, requestedCode?: string) {
     if (!key) return null
     const digest = desktopReportDigest(key)
     const fixed = byDigest.get(digest)
     if (fixed && !registry?.isRegistered(fixed.schoolUid)) return school(fixed.schoolCode)
     const found = registry?.byDigest(digest)
-    return found && found.reportMode === 'form' ? school(found.schoolCode) : null
+    if (!found || found.reportMode !== 'form') return null
+    const targetCode = requestedCode && registry?.hasCode(found.schoolUid, requestedCode) ? requestedCode : found.schoolCode
+    return school(targetCode)
   } }
 }
 

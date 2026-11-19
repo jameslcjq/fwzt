@@ -32,8 +32,24 @@ export function initialPassword() {
   return result
 }
 
-export function createDirectory(db: PlatformDatabase, now: () => number) {
+export function createDirectory(db: PlatformDatabase, now: () => number, invoiceDb?: PlatformDatabase) {
   if (!hasPlatformMigration(db, 27)) throw new Error('Directory administration needs migration 027')
+  const invoiceTarget = invoiceDb ?? db
+  const hasFpglUnits = () => Boolean(invoiceTarget.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'fpgl_units'").get())
+  function syncInvoiceUnit(oldCode: string | undefined, oldName: string, nextCode: string | undefined, nextName: string) {
+    if (!hasFpglUnits()) return
+    const byCode = oldCode
+      ? invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>("SELECT id, name, code FROM fpgl_units WHERE code = ? AND status = 'active'").all(oldCode)
+      : []
+    const target = byCode.length === 1
+      ? byCode[0]
+      : invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>("SELECT id, name, code FROM fpgl_units WHERE name = ? AND status = 'active'").get(oldName)
+    if (!target) return
+    const updatedCode = nextCode !== undefined ? nextCode : target.code
+    if (target.name === nextName && target.code === updatedCode) return
+    invoiceTarget.prepare('UPDATE fpgl_units SET name = ?, code = ?, updated_at = ? WHERE id = ?')
+      .run(nextName, updatedCode, new Date(now()).toISOString(), target.id)
+  }
   const log = db.prepare(`INSERT INTO audit_admin_events (target_type, target_uid, action, detail_json, actor_account_uid, actor_name, occurred_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)`)
   const record = (type: 'account' | 'school' | 'district', uid: string, action: string, detail: object, actor: Actor) =>
@@ -48,12 +64,18 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
     for (const scheme of editableSchemes) {
       if (!(scheme in codes)) continue
       const value = codes[scheme]
-      db.prepare('DELETE FROM org_school_identifiers WHERE school_uid = ? AND scheme = ?').run(schoolUid, scheme)
-      if (value === null || value === undefined || !String(value).trim()) continue
+      if (value === null || value === undefined || !String(value).trim()) {
+        if (scheme === 'bureau_code' && hasPlatformMigration(db, 6) && db.prepare('SELECT 1 FROM bureau_school_registry WHERE school_uid = ?').get(schoolUid)) {
+          throw new DirectoryError('conflict', '该校已在教育局报表登记，不能清空报表编码（可修改为新的报表编码）')
+        }
+        db.prepare('DELETE FROM org_school_identifiers WHERE school_uid = ? AND scheme = ?').run(schoolUid, scheme)
+        continue
+      }
       const code = String(value).trim()
       if (code.length > 32) throw new DirectoryError('invalid', '编码不能超过 32 位')
-      const holder = db.prepare<[string, string], string>('SELECT school_uid FROM org_school_identifiers WHERE scheme = ? AND value = ?').pluck().get(scheme, code)
+      const holder = db.prepare<[string, string, string], string>('SELECT school_uid FROM org_school_identifiers WHERE scheme = ? AND value = ? AND school_uid <> ?').pluck().get(scheme, code, schoolUid)
       if (holder) throw new DirectoryError('conflict', '编码 ' + code + ' 已被另一所学校使用')
+      db.prepare('DELETE FROM org_school_identifiers WHERE school_uid = ? AND scheme = ?').run(schoolUid, scheme)
       db.prepare('INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES (?, ?, ?)').run(schoolUid, scheme, code)
     }
   }
@@ -76,21 +98,32 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
     }).immediate()
   }
   function updateSchool(schoolUid: string, input: { name?: unknown; status?: unknown; codes?: Partial<Record<EditableScheme, string | null>>; districtUid?: string | null; ownership?: unknown }, actor: Actor) {
-    return db.transaction(() => {
+    let invoiceSync: { oldCode: string | undefined; oldName: string; nextCode: string | undefined; nextName: string } | null = null
+    const result = db.transaction(() => {
       const current = db.prepare<[string], { name: string; status: string }>('SELECT name, status FROM org_schools WHERE school_uid = ?').get(schoolUid)
       if (!current) throw new DirectoryError('not_found', '学校不存在')
+      const oldFinanceCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck().get(schoolUid)
+      let nextName = current.name
       const changes: Record<string, unknown> = {}
       if (input.name !== undefined) {
         const name = text(input.name, '学校名称')
         if (name !== current.name) {
           if (db.prepare('SELECT 1 FROM org_schools WHERE name = ? AND school_uid <> ?').get(name, schoolUid)) throw new DirectoryError('conflict', '已有同名学校：' + name)
           db.prepare('UPDATE org_schools SET name = ?, revision = revision + 1 WHERE school_uid = ?').run(name, schoolUid)
+          if (hasPlatformMigration(db, 13)) {
+            db.prepare('UPDATE fund_schools SET unit_name = ?, school_uid = COALESCE(school_uid, ?) WHERE school_uid = ? OR unit_name = ?').run(name, schoolUid, schoolUid, current.name)
+            db.prepare('UPDATE fund_schools SET merge_center = ? WHERE merge_center = ?').run(name, current.name)
+          }
+          nextName = name
           changes.name = { from: current.name, to: name }
         }
       }
       if (input.status !== undefined) {
         if (input.status !== 'active' && input.status !== 'inactive') throw new DirectoryError('invalid', '状态只能是启用或停用')
-        if (current.status === 'unverified') throw new DirectoryError('invalid', '待核实学校请先在“核实”里确认')
+        const verification = hasPlatformMigration(db, 14)
+          ? db.prepare<[string], string>('SELECT verification FROM school_provisioning WHERE school_uid = ?').pluck().get(schoolUid)
+          : undefined
+        if (current.status === 'unverified' || verification === 'unverified') throw new DirectoryError('invalid', '待核实学校请先在“核实”里确认')
         if (input.status !== current.status) {
           db.prepare('UPDATE org_schools SET status = ?, revision = revision + 1 WHERE school_uid = ?').run(input.status, schoolUid)
           changes.status = { from: current.status, to: input.status }
@@ -104,8 +137,17 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
       if (input.codes) { setCodes(schoolUid, input.codes); changes.codes = input.codes }
       if (input.districtUid !== undefined) { setDistrict(schoolUid, input.districtUid); changes.districtUid = input.districtUid }
       if (Object.keys(changes).length) record('school', schoolUid, 'update', changes, actor)
+      const newFinanceCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck().get(schoolUid)
+      if (nextName !== current.name || (newFinanceCode && newFinanceCode !== oldFinanceCode)) {
+        invoiceSync = { oldCode: oldFinanceCode, oldName: current.name, nextCode: newFinanceCode, nextName }
+      }
       return changes
     }).immediate()
+    if (invoiceSync) {
+      const sync = invoiceSync as { oldCode: string | undefined; oldName: string; nextCode: string | undefined; nextName: string }
+      syncInvoiceUnit(sync.oldCode, sync.oldName, sync.nextCode, sync.nextName)
+    }
+    return result
   }
 
   // ---------------- Districts ----------------
@@ -260,12 +302,17 @@ export function createDirectory(db: PlatformDatabase, now: () => number) {
     if (accountUid === actor.accountUid) throw new DirectoryError('forbidden', '自己的密码请在右上角“修改密码”里改')
     const password = initialPassword()
     const hash = await hashNewPassword(password)
-    db.transaction(() => {
+    const loginName = db.transaction(() => {
+      // Re-verify manageability inside the write transaction to close the async bcrypt TOCTOU window.
+      const latest = account(accountUid)
+      assertManageable(authority, latest.grants)
+      if (accountUid === actor.accountUid) throw new DirectoryError('forbidden', '自己的密码请在右上角“修改密码”里改')
       db.prepare(`UPDATE auth_accounts SET password_algorithm = 'bcrypt', password_hash = ?, must_change_password = 1, credential_version = credential_version + 1
         WHERE account_uid = ?`).run(hash, accountUid)
       record('account', accountUid, 'reset_password', {}, actor)
+      return latest.loginName
     }).immediate()
-    return { loginName: current.loginName, initialPassword: password }
+    return { loginName, initialPassword: password }
   }
   function setDisabled(authority: Authority, accountUid: string, disabled: boolean, actor: Actor) {
     db.transaction(() => {

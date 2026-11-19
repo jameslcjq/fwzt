@@ -10,7 +10,7 @@ import { importAccounts } from './auth/account-preview.js'
 import { createBackupService } from './backup.js'
 import { createDesktopReportWriter, desktopReportDigest, type DesktopReportPayload } from './bureau/desktop-report.js'
 import { importBureauReports } from './bureau/report-import.js'
-import { openPlatformDatabase, type PlatformDatabase } from './database.js'
+import { latestMigrationVersion, openPlatformDatabase, type PlatformDatabase } from './database.js'
 import { createPlatformApp } from './http/app.js'
 import { initializeRegion } from './regions.js'
 import { importPeople } from './people/person-import.js'
@@ -61,6 +61,7 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     passwordHash, disabled: false, mustChangePassword,
     grants: [
       { scope: 'school', schoolSource: primary, role: 'school_hr' },
+      { scope: 'school', schoolSource: primary, role: 'school_academic' },
       { scope: 'school', schoolSource: primary, role: 'approver' },
       { scope: 'school', schoolSource: primary, role: 'school_finance' },
       { scope: 'school', schoolSource: primary, role: 'school_admin' },
@@ -126,6 +127,22 @@ function seed(db: PlatformDatabase, mustChangePassword: boolean) {
     .run('0'.repeat(64), JSON.stringify({ format: 'gongzi.payroll-publication', version: 1, schoolCode: '000001', schoolName: '示例第一小学', period: '2026-10', source: 'current', generatedAt: '2026-10-31T00:00:00.000Z', rows }))
   db.prepare(`INSERT INTO auth_person_bindings (account_uid, school_uid, person_uid, bound_by_account_uid, bound_at)
     SELECT t.account_uid, 'preview-primary', p.person_uid, t.account_uid, 0 FROM auth_accounts t, people_persons p WHERE t.login_name = 'portal-teacher' AND p.name = '虚构甲老师'`).run()
+
+  // Seed sample teaching records for the active autumn term so 任课情况 and 智能排课 have ready-to-try data in preview.
+  db.prepare(`INSERT OR IGNORE INTO acad_terms (
+    term_uid, school_uid, term_name, school_year, start_date, end_date, active,
+    created_by_account_uid, created_by_name, updated_by_account_uid, updated_by_name, created_at, updated_at
+  ) VALUES ('preset-preview-primary-2026-autumn', 'preview-primary', '2026 年秋季学期', '2026', '2026-09-01', '2027-01-31', 1, NULL, '系统预设', NULL, '系统预设', '2026-09-01', '2026-09-01')`).run()
+  for (const [name, subject, head] of [['虚构甲老师', '语文', '是'], ['虚构乙老师', '数学', '否']] as const) {
+    const personUid = db.prepare<[string], { person_uid: string }>('SELECT person_uid FROM people_persons WHERE name = ?').get(name)?.person_uid
+    if (!personUid) continue
+    n += 1
+    const values = { 学期编号: 'preset-preview-primary-2026-autumn', 任教学校: '示例第一小学', 年级: '一年级', 班级: '1班', 学科: subject, 周课时: 6, 是否班主任: head, 核实状态: '已核实' }
+    db.prepare(`INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, valid_from, valid_to, values_json, attachments_json, basis)
+      VALUES (?, ?, 'preview-primary', 'teaching', 1, 'confirmed', 'day', '2026-09-01', '2027-01-31', ?, '[]', '示例任课')`).run('preview-r' + n, personUid, JSON.stringify(values))
+    db.prepare("INSERT INTO hr_record_versions (event_uid, record_uid, revision, before_json, after_json, actor_name, recorded_at, payload_hash) VALUES (?, ?, 1, NULL, ?, '示例', '2026-09-01', ?)")
+      .run('preview-v' + n, 'preview-r' + n, JSON.stringify({ kind: 'teaching', values, status: 'confirmed', datePrecision: 'day', validFrom: '2026-09-01', validTo: '2027-01-31' }), '0'.repeat(64))
+  }
 }
 
 const { values } = parseArgs({
@@ -140,7 +157,7 @@ if ((!values.http && (!values.cert || !values.key)) || !Number.isInteger(port) |
 const tls = values.http ? undefined : { cert: readFileSync(values.cert!), key: readFileSync(values.key!) }
 const webDirectory = resolve('dist/web')
 const origin = new URL(`https://127.0.0.1:${port}`).origin
-const db = openPlatformDatabase(':memory:', 28)
+const db = openPlatformDatabase(':memory:', latestMigrationVersion)
 const backupDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-backup-'))
 const backup = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 5, now: Date.now })
 const attachmentDirectory = mkdtempSync(join(tmpdir(), 'platform-preview-attachments-'))

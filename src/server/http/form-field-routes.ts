@@ -25,6 +25,12 @@ export function createFormFieldRouter(db: PlatformDatabase, trustedOrigin: strin
   }
   const jsonBody: RequestHandler[] = [(request, response, next) => { if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' }); else next() }, express.json({ limit: '128kb', inflate: false })]
 
+  const logFormEvent = (form: string, action: string, detail: Record<string, unknown>, actorName: string) => {
+    if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'core_lookup_events'").get()) return
+    db.prepare('INSERT INTO core_lookup_events (table_uid, action, detail_json, actor_name, occurred_at) VALUES (?, ?, ?, ?, ?)')
+      .run('form_field:' + form, action, JSON.stringify(detail), actorName, now())
+  }
+
   router.get('/:form', gate, (request, response) => {
     try { response.json(fields.list(String(request.params.form))) }
     catch (error) { response.status(400).json({ error: 'rejected', message: error instanceof Error ? error.message : '表格不正确' }) }
@@ -33,14 +39,19 @@ export function createFormFieldRouter(db: PlatformDatabase, trustedOrigin: strin
     const body = request.body as { entries?: unknown } | null
     try {
       if (!body || typeof body !== 'object' || !Array.isArray(body.entries)) throw new FormFieldError('请提交表格定义内容')
-      response.json(fields.save(String(request.params.form), { accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) }, body.entries as FormFieldInput[]))
+      const form = String(request.params.form)
+      const saved = fields.save(form, { accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) }, body.entries as FormFieldInput[])
+      logFormEvent(form, 'save', { entryCount: body.entries.length }, String(response.locals.accountName))
+      response.json(saved)
     } catch (error) { response.status(400).json({ error: 'rejected', message: error instanceof Error ? error.message : '表格定义不正确' }) }
   })
   router.post('/new', gate, writeGuard, ...jsonBody, (request, response) => {
     const body = request.body as { form?: unknown; label?: unknown; columns?: unknown } | null
     try {
       if (!body || typeof body !== 'object') throw new FormFieldError('请提交新表格')
-      response.status(201).json(fields.createForm({ accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) }, body as { form: string; label: string; columns: FormFieldInput[] }))
+      const created = fields.createForm({ accountUid: String(response.locals.accountUid), name: String(response.locals.accountName) }, body as { form: string; label: string; columns: FormFieldInput[] })
+      logFormEvent(String(body.form ?? ''), 'create', { label: String(body.label ?? '') }, String(response.locals.accountName))
+      response.status(201).json(created)
     } catch (error) { response.status(400).json({ error: 'rejected', message: error instanceof Error ? error.message : '新表格不正确' }) }
   })
   return router

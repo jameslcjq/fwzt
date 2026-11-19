@@ -7,6 +7,7 @@ import { startSession } from '../src/server/auth/sessions.js'
 import { openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
 import { initializeRegion } from '../src/server/regions.js'
+import { registerSchool } from '../src/server/schools.js'
 import { validateControls, validateSubmission } from '../src/server/fund/validation.js'
 import { request } from './support/http-fixture.js'
 
@@ -226,4 +227,67 @@ test('the administrator can export the switched-on schools that have not filled 
   assert.deepEqual(rows[1], ['单位', '学段', '合并关系', '采集范围'])
   assert.deepEqual(rows.slice(2).map(row => row[0]).sort(), ['虚构中心园', '虚构成员园'])
   assert.deepEqual(rows.slice(2).find(row => row[0] === '虚构成员园')?.[2], '成员 → 虚构中心园')
+})
+
+test('P1-15: roster upsert auto-links school_uid for licence enforcement, branch token sees own submission, and center token redacts branch phone', async t => {
+  // 1. Auto-link school_uid & enforce licence on public form
+  const ctx = await setup(t, { enforcement: true })
+  registerSchool(ctx.db, { uid: 'org-s1', name: '虚构独立园', sources: [], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  const bureau = await ctx.login('bureau')
+  const saved = await request(ctx.app, 'POST', '/api/platform/fund/roster', { ...bureau, ...json }, body({
+    schools: [{ unitName: '虚构独立园', stage: '幼儿园', collectEnabled: true }],
+  }))
+  assert.equal(saved.status, 200)
+  const linkedUid = ctx.db.prepare<[], string | null>("SELECT school_uid FROM fund_schools WHERE unit_name = '虚构独立园'").pluck().get()
+  assert.equal(linkedUid, 'org-s1')
+  // Unlicensed linked school is excluded from public form when licenseEnforcement is on
+  assert.equal((await request(ctx.app, 'GET', '/api/public/fund/form')).body.schools.length, 0)
+
+  // 2. Branch school token in merged mode sees own submission; center school token gets branch filler.phone redacted to null
+  const s = await seeded(t)
+  const tokensRes = await request(s.app, 'GET', '/api/v1/school-tokens', auth)
+  const memberToken = tokensRes.body.tokens.find((x: { unitName: string }) => x.unitName === '虚构成员园').token as string
+  const centerToken = tokensRes.body.tokens.find((x: { unitName: string }) => x.unitName === '虚构中心园').token as string
+  await request(s.app, 'POST', '/api/public/fund/submissions', { 'Content-Type': 'application/json' }, body({
+    school_id: s.uid('虚构中心园'), ...kindergarten(), filler_name: '中心填表人', filler_phone: '13811111111',
+  }))
+  await request(s.app, 'POST', '/api/public/fund/submissions', { 'Content-Type': 'application/json' }, body({
+    school_id: s.uid('虚构成员园'), ...kindergarten(), filler_name: '成员填表人', filler_phone: '13922222222',
+  }))
+  const memberPull = await request(s.app, 'GET', '/api/v1/submissions', { Authorization: 'Bearer ' + memberToken })
+  assert.equal(memberPull.status, 200)
+  assert.deepEqual(memberPull.body.submissions.map((x: { unitName: string }) => x.unitName), ['虚构成员园'])
+
+  const centerPull = await request(s.app, 'GET', '/api/v1/submissions', { Authorization: 'Bearer ' + centerToken })
+  assert.equal(centerPull.status, 200)
+  const centerSub = centerPull.body.submissions[0]
+  assert.equal(centerSub.aggregated, true)
+  const branchMember = centerSub.members.find((m: { unitName: string }) => m.unitName === '虚构成员园')
+  const selfMember = centerSub.members.find((m: { unitName: string }) => m.unitName === '虚构中心园')
+  assert.equal(branchMember.filler.phone, null)
+  assert.equal(selfMember.filler.phone, '13811111111')
+})
+
+test('P2-16: desktop school-token POST /api/v1/submissions enforces fund licence and /schools/sync returns absolute fill URL', async t => {
+  const ctx = await setup(t, { enforcement: true })
+  registerSchool(ctx.db, { uid: 'org-f1', name: '虚构未授权校', sources: [], identifiers: [{ scheme: 'finance_code', value: '100011' }] })
+  const bureau = await ctx.login('bureau')
+  await request(ctx.app, 'POST', '/api/platform/fund/roster', { ...bureau, ...json }, body({
+    schools: [{ unitName: '虚构未授权校', stage: '幼儿园', collectEnabled: true }],
+  }))
+  const syncRes = await request(ctx.app, 'POST', '/api/v1/schools/sync', jsonAuth, body({
+    year: 2025,
+    schools: [{ unitName: '虚构未授权校', staffCount: 10 }],
+  }))
+  assert.equal(syncRes.status, 200)
+  assert.equal(syncRes.body.schools[0].url, origin + '/fund/fill')
+
+  const tokRes = await request(ctx.app, 'GET', '/api/v1/school-tokens', auth)
+  const schoolToken = tokRes.body.tokens.find((x: { unitName: string }) => x.unitName === '虚构未授权校').token as string
+  const writeBack = await request(ctx.app, 'POST', '/api/v1/submissions', { Authorization: 'Bearer ' + schoolToken, 'Content-Type': 'application/json' }, body({
+    submissions: [{ unitName: '虚构未授权校', controls: kindergarten() }],
+  }))
+  assert.equal(writeBack.status, 200)
+  assert.equal(writeBack.body.results[0].ok, false)
+  assert.match(String(writeBack.body.results[0].message), /授权/)
 })

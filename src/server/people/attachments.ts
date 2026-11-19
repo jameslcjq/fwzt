@@ -24,6 +24,7 @@ export function createAttachments(db: PlatformDatabase, attachmentDir: string) {
   function save(schoolUid: string, actor: { accountUid: string | null; name: string }, fileName: string, buffer: Buffer) {
     if (!has('file_objects')) throw new Error('附件表未初始化')
     const cleanName = basename(fileName).replace(/[<>:\"|?*\x00-\x1F]/g, '_')
+    if (/(?:^|[^\d])\d{17}[\dXx](?!\d)/.test(cleanName)) throw new Error('附件文件名不能包含疑似身份证号码')
     const spec = allowedTypes.get(extname(cleanName).toLowerCase() as '.pdf' | '.png' | '.jpg' | '.jpeg')
     if (!spec) throw new Error('仅支持 PDF、PNG、JPEG 图片')
     if (!buffer.length || buffer.length > 5 * 1024 * 1024) throw new Error('附件文件大小须为 1 字节至 5MB')
@@ -36,6 +37,7 @@ export function createAttachments(db: PlatformDatabase, attachmentDir: string) {
     const storageKey = schoolUid.replace(/[^A-Za-z0-9_-]/g, '_') + '/' + sha256.slice(0, 2) + '/' + sha256
     const destination = join(root, storageKey)
     mkdirSync(join(root, storageKey, '..'), { recursive: true })
+    const existedOnDisk = existsSync(destination)
     const temporary = destination + '.tmp-' + randomUUID()
     writeFileSync(temporary, buffer, { mode: 0o600 })
     renameSync(temporary, destination)
@@ -45,6 +47,7 @@ export function createAttachments(db: PlatformDatabase, attachmentDir: string) {
         .run(fileUid, schoolUid, cleanName, spec.mime, buffer.length, sha256, storageKey, actor.accountUid, actor.name, stamp)
     } catch (error) {
       if (existsSync(temporary)) rmSync(temporary, { force: true })
+      if (!existedOnDisk && existsSync(destination)) rmSync(destination, { force: true })
       throw error
     }
     const saved = read!.get(fileUid)

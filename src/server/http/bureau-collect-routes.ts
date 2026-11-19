@@ -1,6 +1,7 @@
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { readSession } from '../auth/sessions.js'
 import { canCollectBureauForms, createBureauFormStore, readPublicFormInput, type BureauFormSchool } from '../bureau/public-form-preview.js'
+import { activeBureauSchool } from '../bureau/report-read-source.js'
 import type { ReportModeLookup } from '../bureau/supervision-rules.js'
 import type { PlatformDatabase } from '../database.js'
 import { readSessionCookie } from './auth-routes.js'
@@ -19,13 +20,13 @@ export function createBureauCollectRouter(db: PlatformDatabase, trustedOrigin: s
   const mappedSchools = db.prepare<[], BureauFormSchool>(`
     SELECT s.school_uid AS schoolUid, min(i.value) AS schoolCode, s.name AS schoolName
     FROM org_schools s JOIN org_school_identifiers i ON i.school_uid = s.school_uid
-    WHERE i.scheme = 'bureau_code' AND s.status = 'active'
+    WHERE i.scheme = 'bureau_code' AND ${activeBureauSchool(db)}
     GROUP BY s.school_uid ORDER BY schoolCode
   `)
   const schoolByCode = db.prepare<[string], BureauFormSchool>(`
     SELECT s.school_uid AS schoolUid, i.value AS schoolCode, s.name AS schoolName
     FROM org_schools s JOIN org_school_identifiers i ON i.school_uid = s.school_uid
-    WHERE i.scheme = 'bureau_code' AND i.value = ? AND s.status = 'active'
+    WHERE i.scheme = 'bureau_code' AND i.value = ? AND ${activeBureauSchool(db)}
   `)
   const auth: RequestHandler = (request, response, next) => {
     const cookie = readSessionCookie(request.headers.cookie)

@@ -47,8 +47,11 @@ const basicInfo: FormColumn[] = [
 ]
 
 export const formFieldDefinitions: Record<string, { label: string; columns: FormColumn[] }> = {
-  assessment: { label: '年度考核结果登记表', columns: [...commonFields.slice(0, 3), assessment[0], ...commonFields.slice(3), assessment[1]] },
+  master: { label: '人事档案总表', columns: [...commonFields, ...basicInfo] },
   basicInfo: { label: '在编教职工基本信息登记表', columns: [...commonFields, ...basicInfo] },
+  staffInfo: { label: '事业单位工作人员信息表', columns: [...commonFields, ...basicInfo] },
+  payrollRoster: { label: '在职人员工资花名册', columns: [...commonFields] },
+  assessment: { label: '年度考核结果登记表', columns: [...commonFields.slice(0, 3), assessment[0], ...commonFields.slice(3), assessment[1]] },
 }
 
 export const columnTypes: FormColumnType[] = ['text', 'number', 'date', 'dateMonth', 'select', 'image']

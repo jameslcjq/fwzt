@@ -11,7 +11,7 @@ interface WorkspaceSchool {
   expiredModules?: string[]
 }
 
-export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGrant[], now?: number) {
+export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGrant[], now?: number, licenseEnforcement = false) {
   const region = readRegion(db)
   if (!region) throw new Error('The platform region is not initialized')
 
@@ -32,12 +32,11 @@ export function readWorkspace(db: PlatformDatabase, grants: readonly AccountGran
     }
     if (code !== null) school.codes.push(code)
   }
-  // Licensed modules are shown only for schools the licence service has opened; schools without a claim show none.
-  const licensed = now !== undefined && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get()
+  // When licence enforcement is enabled, every school reports its exact active and expired modules (including [] for
+  // schools without any claim, matching backend 403). When enforcement is off, modules are omitted so all pages stay open.
+  const licensed = licenseEnforcement && now !== undefined && db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get()
   if (licensed) {
-    const hasClaim = db.prepare<[string], { one: number }>('SELECT 1 AS one FROM school_modules WHERE school_uid = ? LIMIT 1')
     for (const school of schools.values()) {
-      if (!hasClaim.get(school.uid)) continue
       school.modules = activeModules(db, school.uid, now, licenseGraceMs)
       const expired = expiredModules(db, school.uid, now, licenseGraceMs)
       if (expired.length) school.expiredModules = expired

@@ -11,7 +11,7 @@ export const notUnverifiedProvisioning = (db: PlatformDatabase) => hasPlatformMi
 
 export const activeBureauSchool = (db: PlatformDatabase) => `s.status = 'active' AND EXISTS (
   SELECT 1 FROM org_school_identifiers AS i WHERE i.school_uid = s.school_uid AND i.scheme = 'bureau_code'
-) AND ${notUnverifiedProvisioning(db)}`
+) ${hasPlatformMigration(db, 6) ? "AND NOT EXISTS (SELECT 1 FROM bureau_school_registry AS bsr WHERE bsr.school_uid = s.school_uid AND bsr.status <> 'active')" : ''} AND ${notUnverifiedProvisioning(db)}`
 
 export function withBureauReadConnection<T>(db: PlatformDatabase, read: (reader: PlatformDatabase) => T): T {
   if (db.memory || db.readonly) return read(db)

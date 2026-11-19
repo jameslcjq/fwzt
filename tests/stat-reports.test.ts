@@ -236,3 +236,32 @@ test('exports build workbooks that ExcelJS reloads with the expected header', as
   assert.deepEqual((pivotSheet.getRow(2).values as unknown[]).slice(1), ['单位名称', '工龄合计'])
   assert.deepEqual((pivotSheet.getRow(4).values as unknown[]).slice(1), [schoolA, 17])
 })
+
+test('schools with 人员状态 exclude retired staff without zeroing out unmigrated schools lacking 人员状态', () => {
+  const mixed: StatInputRow[] = [
+    { school: schoolA, values: { 人员状态: '在职', 单位名称: schoolA, 姓名: '虚构甲', 性别: '女' } },
+    { school: schoolA, values: { 人员状态: '退休', 单位名称: schoolA, 姓名: '虚构乙', 性别: '女' } },
+    { school: schoolB, values: { 单位名称: schoolB, 姓名: '虚构丙', 性别: '男' } },
+    { school: schoolB, values: { 单位名称: schoolB, 姓名: '虚构丁', 性别: '女' } },
+  ]
+  const result = runStatReport('by-gender', mixed, { asOf: '2026-11-19', bySchool: true })
+  assert.equal(result.dataCount, 3, 'schoolA active (1) + schoolB unmigrated (2)')
+  assert.equal(byKey(result, '总计').values[`school:${schoolA}`], 1)
+  assert.equal(byKey(result, '总计').values[`school:${schoolB}`], 2)
+  assert.deepEqual(drillStatReport('by-gender', '女', undefined, mixed, { asOf: '2026-11-19' }).indices, [0, 3])
+})
+
+test('P2-14: democratic party members are not counted as CPC members, and gov-5-tech counts blank-ID same-name teachers', () => {
+  const rows: StatInputRow[] = [
+    { school: schoolA, values: { 单位名称: schoolA, 姓名: '虚构甲', 性别: '女', 政治面貌: '民革党员', 人员状态: '在职', 岗位类别: '专业技术岗位', 岗位等级: '专技十级', 职称: '一级教师' } },
+    { school: schoolA, values: { 单位名称: schoolA, 姓名: '虚构同名', 性别: '男', 政治面貌: '中共党员', 人员状态: '在职', 岗位类别: '专业技术岗位', 岗位等级: '专技十级', 职称: '一级教师' } },
+    { school: schoolA, values: { 单位名称: schoolA, 姓名: '虚构同名', 性别: '女', 政治面貌: '农工党党员', 人员状态: '在职', 岗位类别: '专业技术岗位', 岗位等级: '专技十一级', 职称: '二级教师' } },
+  ]
+  const gender = runStatReport('by-gender', rows, { asOf: '2026-11-19' })
+  assert.equal(byKey(gender, '总计').values.党员, 1, 'only 中共党员 is counted, not 民革党员 or 农工党党员')
+  assert.equal(byKey(gender, '总计').values.非党员, 2)
+
+  const gov5 = runStatReport('gov-5-tech', rows, { asOf: '2026-11-19' })
+  assert.equal(gov5.dataCount, 3, 'both blank-ID same-name teachers and the first teacher are counted')
+  assert.equal(byKey(gov5, '中小学教师').values.合计, 3)
+})

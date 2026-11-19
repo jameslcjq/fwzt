@@ -68,16 +68,25 @@ function readCreate(body: unknown): CreateSchoolInput | null {
   return { schoolCode, schoolName, contactName, contactPhone, reportMode: mode, ...(financeCode ? { financeCode } : {}) }
 }
 
+function optionalNullableText(value: unknown, max: number): { ok: true; value: string | null | undefined } | { ok: false } {
+  if (value === undefined) return { ok: true, value: undefined }
+  if (value === null) return { ok: true, value: null }
+  if (typeof value !== 'string') return { ok: false }
+  const trimmed = value.trim()
+  if (!trimmed) return { ok: true, value: null }
+  return trimmed.length <= max ? { ok: true, value: trimmed } : { ok: false }
+}
+
 function readUpdate(body: unknown): UpdateSchoolInput | null {
   if (!isBody(body)) return null
   const schoolName = text(body.school_name, 100)
-  const contactName = text(body.contact_name, 50)
-  const contactPhone = text(body.contact_phone, 30)
+  const contactName = optionalNullableText(body.contact_name, 50)
+  const contactPhone = optionalNullableText(body.contact_phone, 30)
   const { report_mode: mode, status } = body
-  if (schoolName === null || contactName === null || contactPhone === null) return null
+  if (schoolName === null || !contactName.ok || !contactPhone.ok) return null
   if (mode !== undefined && mode !== 'api' && mode !== 'form') return null
   if (status !== undefined && status !== 'active' && status !== 'disabled') return null
-  return { schoolName, contactName, contactPhone, reportMode: mode, status }
+  return { schoolName, contactName: contactName.value, contactPhone: contactPhone.value, reportMode: mode, status }
 }
 
 function reply<T>(response: Response, result: RegistryResult<T>, ok: (value: T) => unknown, okStatus = 200) {
@@ -85,9 +94,9 @@ function reply<T>(response: Response, result: RegistryResult<T>, ok: (value: T) 
   else response.status(failureStatus[result.failure]).json({ error: result.failure })
 }
 
-export function createBureauSchoolRouter(db: PlatformDatabase, trustedOrigin: string, now: () => number) {
+export function createBureauSchoolRouter(db: PlatformDatabase, trustedOrigin: string, now: () => number, invoiceDb?: PlatformDatabase) {
   const router = express.Router()
-  const registry = createBureauSchoolRegistry(db, now)
+  const registry = createBureauSchoolRegistry(db, now, invoiceDb)
   const gate = createAdminGate(db, now)
   const write = writeGuard(trustedOrigin)
   const actor = (response: Response) => String(response.locals.accountUid)

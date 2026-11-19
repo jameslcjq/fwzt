@@ -5,6 +5,7 @@ import { ApiError } from './api'
 import AuthPanel from './AuthPanel.vue'
 import Workspace from './Workspace.vue'
 import { usePortalStore } from './portal-store'
+import { navigate } from './router'
 
 const portal = usePortalStore()
 const busy = ref(false)
@@ -29,6 +30,12 @@ const errorMessages: Record<string, string> = {
   body_too_large: '输入内容过长，请缩短后重试。',
 }
 
+function handleExpired() {
+  editingPassword.value = false
+  navigate({ name: 'home' }, { replace: true })
+  portal.showLogin('登录已失效，请重新登录。')
+}
+
 async function submit(action: 'login' | 'change' | 'logout', run: () => Promise<void>) {
   if (busy.value) return
   busy.value = true
@@ -36,11 +43,11 @@ async function submit(action: 'login' | 'change' | 'logout', run: () => Promise<
   try {
     await run()
     editingPassword.value = false
+    if (action === 'logout' || action === 'change') navigate({ name: 'home' }, { replace: true })
   } catch (error) {
     if (error instanceof ApiError) {
       if (error.code === 'invalid_session') {
-        editingPassword.value = false
-        portal.showLogin('登录已失效，请重新登录。')
+        handleExpired()
       } else if (error.code === 'invalid_credentials') {
         errorMessage.value = action === 'change' ? '当前密码不正确。' : '账号或密码不正确。'
       } else {
@@ -85,7 +92,7 @@ async function submit(action: 'login' | 'change' | 'logout', run: () => Promise<
       :error="errorMessage"
       @change="editingPassword = true"
       @logout="submit('logout', portal.logout)"
-      @expired="portal.showLogin('登录已失效，请重新登录。')"
+      @expired="handleExpired"
     />
   </div>
 </template>

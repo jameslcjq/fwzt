@@ -1,45 +1,30 @@
 <script setup lang="ts">
-import { ElButton, ElInput } from 'element-plus'
-import { computed, ref, watch } from 'vue'
+import { ElButton } from 'element-plus'
+import { computed, onMounted, ref, watch } from 'vue'
+import PersonnelSheetView, { type SheetColumn, type SheetRow } from './PersonnelSheetView.vue'
 import ToastNotice from './ToastNotice.vue'
-import { confirmAction } from './dialog'
 import { isRecord } from './api'
+import { navigate } from './router'
 import { describeSchoolError, schoolRequest } from './school-api'
 
-// 登记表导入导出 (2026-11-18, doc/人事档案对照表与导入导出方案 §4–§5): the bureau's two registers as views of the HR file.
-// Export writes the register in the bureau's layout. Import reads a filled register, shows what would change (identity
-// numbers masked), lets the user pick the person for shared names, and writes only after they confirm.
-// - 初次导入: every column; people already in the school are skipped; only 附件1 (with identity numbers) adds people.
-// - 按列更新: only the chosen columns, matched by identity number, or by name when the register has none.
-const props = defineProps<{ schoolUid: string; roles: string[] }>()
+// Dual-purpose component:
+// - sheetForm = undefined ("初始化"): one-shot multi-file batch onboarding (select 1–3 Excel files together, auto-identify by
+//   header, merge by fixed field priority, discard retired/out-of-roster rows, and hide the 初始化 menu once applied).
+// - sheetForm = 'basicInfo' | 'staffInfo': direct top-level menu page displaying the live spreadsheet view generated from
+//   the HR archive and exporting Excel.
+const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean; sheetForm?: 'basicInfo' | 'staffInfo' }>()
 const emit = defineEmits<{ expired: [] }>()
-const canWrite = props.roles.includes('school_hr') || props.roles.includes('school_admin')
-type Form = 'basicInfo' | 'assessment'
-const forms: { id: Form; label: string; hint: string }[] = [
-  { id: 'basicInfo', label: '在编教职工基本信息登记表（附件1）', hint: '有身份证号码，可以初次导入新建人员，也可以按身份证号码更新选定的列。' },
-  { id: 'assessment', label: '年度考核结果登记表（附件4）', hint: '没有身份证号码，只能按姓名更新选定的列；同名的人要手工选择。考核等次不导入。' },
-]
-const form = ref<Form>('basicInfo')
-const mode = ref<'initial' | 'update'>('initial')
-const year = ref(String(new Date().getFullYear() - 1))
-const columns = ref<{ id: string; title: string }[]>([])
-const chosen = ref<string[]>([])
-const file = ref<File | null>(null)
-const fileInput = ref<HTMLInputElement>()
+
+const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_hr') || props.roles.includes('school_admin')))
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 
-interface Field { field: string; before: string; after: string }
-interface Change { kind: string; label: string; action: 'new' | 'update'; fields: Field[]; draft: boolean; period?: { validFrom: string | null; validTo: string | null } }
-interface Row { rowNumber: number; name: string; action: 'create' | 'update' | 'skip' | 'error' | 'choose'; reason?: string; candidates?: { personUid: string; name: string; hint: string }[]; changes: Change[]; issues: { column: string; message: string }[] }
-interface Plan { rows: Row[]; found: string[]; missing: string[]; summary: Record<Row['action'], number> }
-const plan = ref<Plan | null>(null)
-const resolutions = ref<Record<string, string>>({})
-const result = ref<{ applied: number; failures: { rowNumber: number; message: string }[] } | null>(null)
-const actionNames: Record<Row['action'], string> = { create: '新建', update: '更新', skip: '跳过', error: '不能导入', choose: '请选择' }
-const pending = computed(() => plan.value?.rows.filter(row => row.action === 'choose' && !resolutions.value[row.rowNumber]).length ?? 0)
-const writable = computed(() => (plan.value?.summary.create ?? 0) + (plan.value?.summary.update ?? 0))
+// ---- Live spreadsheet view ----
+const sheetTitle = ref('')
+const sheetColumns = ref<SheetColumn[]>([])
+const sheetRows = ref<SheetRow[]>([])
+const selectedUid = ref<string | null>(null)
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
@@ -47,163 +32,281 @@ async function run(action: () => Promise<void>) {
   error.value = ''
   try { await action() } catch (failure) {
     if (failure && typeof failure === 'object' && 'status' in failure && failure.status === 401) emit('expired')
-    else error.value = failure instanceof Error && !('status' in failure) ? failure.message : describeSchoolError(failure)
+    else error.value = describeSchoolError(failure)
   } finally { busy.value = false }
 }
-function reset() { plan.value = null; result.value = null; resolutions.value = {} }
-watch(form, value => {
-  if (value === 'assessment') mode.value = 'update'
-  reset()
-  void run(async () => {
-    const data = await schoolRequest(props.schoolUid, 'registers/' + value + '/columns')
-    columns.value = isRecord(data) && Array.isArray(data.columns) ? data.columns as { id: string; title: string }[] : []
-    chosen.value = []
+
+async function loadSheetView() {
+  if (!props.sheetForm) return
+  await run(async () => {
+    const data = await schoolRequest(props.schoolUid, `registers/${props.sheetForm}/view`)
+    if (isRecord(data)) {
+      sheetTitle.value = String(data.title ?? '')
+      sheetColumns.value = Array.isArray(data.columns) ? data.columns as SheetColumn[] : []
+      sheetRows.value = Array.isArray(data.rows) ? data.rows as SheetRow[] : []
+    }
   })
-}, { immediate: canWrite })
-watch(mode, reset)
+}
 
 async function download() {
+  if (!props.sheetForm) return
   await run(async () => {
-    const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/registers/' + form.value + '/export?year=' + encodeURIComponent(year.value), { credentials: 'same-origin', cache: 'no-store', redirect: 'error' })
+    const response = await fetch(`/api/schools/${encodeURIComponent(props.schoolUid)}/registers/${props.sheetForm}/export`, { credentials: 'same-origin' })
     if (response.status === 401) { emit('expired'); return }
-    if (!response.ok) throw new Error('登记表导出未完成，请稍后再试。')
-    const url = URL.createObjectURL(await response.blob())
+    if (!response.ok) { error.value = '暂时无法导出，请稍后再试'; return }
+    const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '')
+    const blob = await response.blob()
     const link = document.createElement('a')
-    link.href = url
-    link.download = (form.value === 'assessment' ? year.value + '年度考核结果登记表' : '在编教职工基本信息登记表') + '.xlsx'
-    document.body.append(link)
+    link.href = URL.createObjectURL(blob)
+    link.download = name ? decodeURIComponent(name[1]) : '业务表格.xlsx'
     link.click()
-    link.remove()
-    URL.revokeObjectURL(url)
-    notice.value = '登记表已开始下载。'
+    URL.revokeObjectURL(link.href)
   })
 }
 
-function pick(event: Event) { file.value = (event.target as HTMLInputElement).files?.[0] ?? null; reset() }
-async function upload(step: 'import-preview' | 'import-apply') {
-  if (!file.value) throw new Error('请先选择要导入的表格文件')
-  if (!/\.xlsx$/i.test(file.value.name)) throw new Error('请把表格另存为 .xlsx 后再导入（旧的 .xls 格式读不了）')
-  const query = new URLSearchParams({ mode: mode.value, ...(mode.value === 'update' ? { columns: chosen.value.join(',') } : {}), resolutions: JSON.stringify(resolutions.value) })
-  const response = await fetch('/api/schools/' + encodeURIComponent(props.schoolUid) + '/registers/' + form.value + '/' + step + '?' + query.toString(), {
-    method: 'POST', credentials: 'same-origin', cache: 'no-store', redirect: 'error',
-    headers: { 'Content-Type': 'application/octet-stream', 'X-File-Name': encodeURIComponent(file.value.name) }, body: file.value })
-  const data: unknown = response.headers.get('Content-Type')?.startsWith('application/json') ? await response.json() : undefined
-  if (response.status === 401) { emit('expired'); throw new Error('登录已失效') }
-  if (!response.ok) throw new Error(isRecord(data) && typeof data.message === 'string' ? data.message : '暂时无法办理，请稍后再试。')
-  return data
+// ---- Multi-file batch initialization ----
+interface Field { field: string; before: string; after: string }
+interface Change { kind: string; label: string; action: 'new' | 'update'; fields: Field[]; draft: boolean; period?: { validFrom: string | null; validTo: string | null } }
+interface Row { rowNumber: number; name: string; action: 'create' | 'update' | 'skip' | 'error' | 'choose'; reason?: string; changes: Change[]; issues: { column: string; message: string }[] }
+interface RecognizedFile { fileName: string; form: string; label: string; totalRows: number; matchedRows: number; discardedRows: number }
+interface BatchPlan {
+  files: RecognizedFile[]
+  missingOptionalForms: { form: string; label: string }[]
+  rows: Row[]
+  summary: Record<Row['action'], number>
 }
-function preview() {
-  if (mode.value === 'update' && !chosen.value.length) { error.value = '请勾选要更新的列'; return }
-  void run(async () => {
-    const data = await upload('import-preview')
-    plan.value = data as Plan
-    result.value = null
-  })
-}
-async function apply() {
-  if (!plan.value) return
-  if (pending.value) { error.value = '还有 ' + pending.value + ' 行同名人员没有选择'; return }
-  if (!await confirmAction({ title: '导入 ' + writable.value + ' 人的资料？', message: '新建 ' + plan.value.summary.create + ' 人、更新 ' + plan.value.summary.update + ' 人。每项改动都留修改记录，依据记为“导入：' + file.value?.name + '”。跳过和不能导入的行不会写入。', confirm: '确认导入' })) return
-  void run(async () => {
-    const data = await upload('import-apply') as { applied: number; failures: { rowNumber: number; message: string }[] }
-    result.value = data
-    notice.value = '已导入 ' + data.applied + ' 人' + (data.failures.length ? '，' + data.failures.length + ' 行没有写入' : '') + '。'
+
+type InitSlotKey = 'basicInfo' | 'assessment' | 'payrollRoster'
+const initSlots: { key: InitSlotKey; label: string; required: boolean }[] = [
+  { key: 'basicInfo', label: '在编教职工基本信息登记表', required: true },
+  { key: 'assessment', label: '年度考核结果登记表', required: false },
+  { key: 'payrollRoster', label: '在职人员工资花名册', required: false },
+]
+const slotInputs = ref<Record<string, HTMLInputElement | null>>({})
+const slotFiles = ref<Record<InitSlotKey, File | null>>({
+  basicInfo: null,
+  assessment: null,
+  payrollRoster: null,
+})
+const pickedFiles = computed(() => initSlots.map(s => slotFiles.value[s.key]).filter((f): f is File => f !== null))
+const plan = ref<BatchPlan | null>(null)
+
+function pickSlotFile(slotKey: InitSlotKey, event: Event) {
+  const input = event.target as HTMLInputElement
+  const f = input.files?.[0] ?? null
+  if (f) {
+    slotFiles.value[slotKey] = f
     plan.value = null
+    error.value = ''
+  }
+  input.value = ''
+}
+
+function clearSlot(slotKey: InitSlotKey) {
+  slotFiles.value[slotKey] = null
+  plan.value = null
+  error.value = ''
+}
+
+async function encodeFilesPayload() {
+  const encoded: { fileName: string; dataBase64: string }[] = []
+  for (const f of pickedFiles.value) {
+    const bytes = new Uint8Array(await f.arrayBuffer())
+    let binary = ''
+    const chunkSize = 0x8000
+    for (let i = 0; i < bytes.length; i += chunkSize) {
+      binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
+    }
+    encoded.push({ fileName: f.name, dataBase64: btoa(binary) })
+  }
+  return { files: encoded }
+}
+
+async function previewBatch() {
+  if (!pickedFiles.value.length) return
+  notice.value = ''
+  await run(async () => {
+    const body = await encodeFilesPayload()
+    const data = await schoolRequest(props.schoolUid, 'registers/init-preview', { method: 'POST', body })
+    if (isRecord(data) && Array.isArray(data.rows) && Array.isArray(data.files)) {
+      plan.value = data as unknown as BatchPlan
+    }
   })
 }
+
+const canApply = computed(() => Boolean(plan.value && plan.value.summary.create + plan.value.summary.update > 0))
+
+async function applyBatch() {
+  if (!pickedFiles.value.length || !plan.value) return
+  await run(async () => {
+    const body = await encodeFilesPayload()
+    const data = await schoolRequest(props.schoolUid, 'registers/init-apply', { method: 'POST', requestId: crypto.randomUUID(), body })
+    if (!isRecord(data) || typeof data.applied !== 'number' || !Array.isArray(data.failures)) return
+    window.dispatchEvent(new CustomEvent('hr-init-updated'))
+    notice.value = `已根据所选表格建立人事档案（共生成 ${data.applied} 人），左侧“初始化”菜单已自动隐藏。`
+    navigate({ name: 'school', schoolUid: props.schoolUid, page: 'basicInfo', sub: null })
+  })
+}
+
 const shown = (field: Field) => field.before ? field.before + ' → ' + (field.after || '（空）') : field.after
+
+watch(() => props.sheetForm, () => { selectedUid.value = null; if (props.sheetForm) void loadSheetView() })
+onMounted(() => { if (props.sheetForm) void loadSheetView() })
 </script>
 
 <template>
   <div class="register-page">
     <ToastNotice v-model="notice" />
     <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-    <fieldset class="choose-form">
-      <legend>哪张表</legend>
-      <label v-for="item in forms" :key="item.id" class="radio"><input v-model="form" type="radio" :value="item.id"> {{ item.label }}</label>
-      <p class="hint">{{ forms.find(item => item.id === form)?.hint }}</p>
-    </fieldset>
 
-    <section class="block" aria-labelledby="export-title">
-      <h2 id="export-title">导出</h2>
-      <p class="hint">按教育局的格式写出本校人事档案里的资料，多行的格子（学历、教师资格、任教、工作履历）按原表的写法分行。</p>
-      <div class="row">
-        <div v-if="form === 'assessment'" class="ui-field"><label for="reg-year">考核年度</label><ElInput id="reg-year" v-model="year" maxlength="4" style="width: 7rem" /></div>
-        <ElButton :disabled="busy" @click="download">导出 Excel</ElButton>
+    <!-- Mode A: 单张业务表格（工资报账式行记录表格 + 右侧标签页人员卡） -->
+    <template v-if="sheetForm">
+      <PersonnelSheetView
+        :title="sheetTitle || (sheetForm === 'basicInfo' ? '在编教职工基本信息登记表' : '事业单位工作人员信息表')"
+        :columns="sheetColumns"
+        :rows="sheetRows"
+        :loading="busy"
+        :selected-uid="selectedUid"
+        @select="row => { selectedUid = row?.personUid ?? null }"
+        @export="download"
+        @refresh="loadSheetView"
+      >
+        <template #detail-toolbar="{ row }">
+          <ElButton
+            size="small"
+            type="primary"
+            plain
+            @click="navigate({ name: 'school', schoolUid, page: 'records', sub: row.personUid })"
+          >
+            在人事档案中编辑
+          </ElButton>
+        </template>
+      </PersonnelSheetView>
+    </template>
+
+    <!-- Mode B: 初始化（多表一次批量导入，自动识别与取舍合并） -->
+    <template v-else>
+      <div class="guide">
+        <strong>人事档案批量初始化（按表头内容自动识别，不限文件名）：</strong>
+        <ul class="guide-list">
+          <li><strong>必选主表：</strong>《在编教职工基本信息登记表》（以该表 18 位身份证名册为唯一建档基准，自动提取精确出生日期、学历、职称、教师资格、在岗与履历信息；<strong>任教信息自动弃用不导入</strong>）。</li>
+          <li><strong>可选合入：</strong>《年度考核结果登记表》、《在职人员工资花名册》——一起选入后系统自动保留工作时间、工作年限、应计学龄、岗位等级、聘用时间、薪级、普通话等级、工作性质与编制学校；<strong>考核等次（考核结果）、重复/过时/工资额列自动弃用</strong>，不在册的已退休或调出人员自动跳过。</li>
+          <li>生成人事档案后，左侧“初始化”菜单会自动隐藏；后续日常维护或成批修改字段请在“人事档案”中办理。</li>
+        </ul>
       </div>
-    </section>
 
-    <section v-if="canWrite" class="block" aria-labelledby="import-title">
-      <h2 id="import-title">导入</h2>
-      <fieldset class="choose-form">
-        <legend>导入方式</legend>
-        <label class="radio"><input v-model="mode" type="radio" value="initial" :disabled="form === 'assessment'"> 初次导入：导入全部列，本校已有的人跳过，只新增没有的人</label>
-        <label class="radio"><input v-model="mode" type="radio" value="update"> 按列更新：只更新勾选的列{{ form === 'basicInfo' ? '，按身份证号码找人' : '，按姓名找人' }}</label>
-      </fieldset>
-      <fieldset v-if="mode === 'update'" class="columns">
-        <legend>要更新的列</legend>
-        <label v-for="column in columns" :key="column.id" class="check"><input v-model="chosen" type="checkbox" :value="column.id"> {{ column.title }}</label>
-        <p class="hint">姓名和身份证号码只用来找人，不会被改动；要改姓名或证件号请走“身份更正”。</p>
-      </fieldset>
-      <div class="row">
-        <ElButton @click="fileInput?.click()">选择表格…</ElButton>
-        <input ref="fileInput" type="file" accept=".xlsx,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet" hidden @change="pick">
-        <span>{{ file ? file.name : '还没有选择文件（.xlsx）' }}</span>
-        <ElButton type="primary" :disabled="busy || !file" @click="preview">预览</ElButton>
-      </div>
-
-      <div v-if="plan" class="plan">
-        <p role="status"><strong>预览结果：</strong>新建 {{ plan.summary.create }} 人，更新 {{ plan.summary.update }} 人，跳过 {{ plan.summary.skip }} 人，
-          不能导入 {{ plan.summary.error }} 人<template v-if="plan.summary.choose">，{{ plan.summary.choose }} 人同名待选择</template>。还没有写入。</p>
-        <p v-if="plan.missing.length" class="hint">表里没有找到这些列（不导入）：{{ plan.missing.join('、') }}</p>
-        <div class="ui-table-wrap"><table>
-          <thead><tr><th scope="col">行</th><th scope="col">姓名</th><th scope="col">处理</th><th scope="col">要写入的内容</th><th scope="col">提示</th></tr></thead>
-          <tbody>
-            <tr v-for="row in plan.rows" :key="row.rowNumber" :class="'action-' + row.action">
-              <td>{{ row.rowNumber }}</td><th scope="row">{{ row.name }}</th>
-              <td>{{ actionNames[row.action] }}<template v-if="row.reason"><br><small>{{ row.reason }}</small></template></td>
-              <td>
-                <select v-if="row.action === 'choose'" v-model="resolutions[row.rowNumber]" :aria-label="'第 ' + row.rowNumber + ' 行是哪一位'">
-                  <option value="">请选择是哪一位</option>
-                  <option v-for="(candidate, index) in row.candidates" :key="candidate.personUid" :value="candidate.personUid">{{ candidate.name }}（第 {{ index + 1 }} 位{{ candidate.hint ? '，' + candidate.hint : '' }}）</option>
-                </select>
-                <ul v-else class="changes">
-                  <li v-for="(change, index) in row.changes" :key="index"><strong>{{ change.label }}</strong>{{ change.action === 'new' ? '（新增）' : '' }}{{ change.draft ? '（存为草稿）' : '' }}：
-                    {{ change.fields.map(field => field.field + ' ' + shown(field)).join('；') || '日期' }}</li>
-                </ul>
-              </td>
-              <td><ul class="issues"><li v-for="(issue, index) in row.issues" :key="index">{{ issue.message }}</li></ul></td>
-            </tr>
-          </tbody>
-        </table></div>
-        <p v-if="plan.summary.choose" class="hint">选好同名人员后，再点一次“预览”，就能看到这些人要更新的内容。</p>
-        <div class="row">
-          <ElButton type="primary" :disabled="busy || !writable || pending > 0" @click="apply">确认导入</ElButton>
-          <ElButton :disabled="busy" @click="reset">放弃</ElButton>
+      <section v-if="canWrite" class="block" aria-labelledby="batch-init-title">
+        <h2 id="batch-init-title">选择三张表格并生成人事档案</h2>
+        <div class="slot-list">
+          <div v-for="slot in initSlots" :key="slot.key" class="slot-row">
+            <ElButton :disabled="busy" @click="slotInputs[slot.key]?.click()">选择文件…</ElButton>
+            <input
+              :ref="el => { slotInputs[slot.key] = el as HTMLInputElement | null }"
+              type="file"
+              accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel"
+              hidden
+              @change="pickSlotFile(slot.key, $event)"
+            >
+            <span class="slot-box" :class="{ filled: Boolean(slotFiles[slot.key]) }">
+              {{ slotFiles[slot.key] ? slotFiles[slot.key]!.name : '未选择文件' }}
+            </span>
+            <ElButton v-if="slotFiles[slot.key]" size="small" text type="danger" :disabled="busy" @click="clearSlot(slot.key)">清除</ElButton>
+            <strong class="slot-label">{{ slot.label }}</strong>
+            <span :class="['step-badge', slot.required ? 'req' : 'opt']">{{ slot.required ? '必选' : '可选' }}</span>
+          </div>
         </div>
-      </div>
-      <div v-if="result" class="plan" role="status">
-        <p>已导入 {{ result.applied }} 人。</p>
-        <ul v-if="result.failures.length" class="issues"><li v-for="failure in result.failures" :key="failure.rowNumber">第 {{ failure.rowNumber }} 行没有写入：{{ failure.message }}</li></ul>
-      </div>
-    </section>
+
+        <div class="row">
+          <ElButton type="primary" :disabled="busy || !slotFiles.basicInfo" @click="previewBatch">预览合并结果</ElButton>
+        </div>
+
+        <div v-if="plan" class="plan">
+          <div class="recognized-box">
+            <strong>表头自动识别与人员对齐结果：</strong>
+            <ul class="recognized-list">
+              <li v-for="rf in plan.files" :key="rf.form">
+                <span class="step-badge done">{{ rf.label }}</span>
+                <span>{{ rf.fileName }}：读取 {{ rf.totalRows }} 行</span>
+                <template v-if="rf.form === 'basicInfo' || rf.form === 'master'">（建档基准名册）</template>
+                <template v-else>（匹配合入 {{ rf.matchedRows }} 人<template v-if="rf.discardedRows">，自动舍弃不在册 {{ rf.discardedRows }} 人</template>）</template>
+              </li>
+            </ul>
+            <p v-if="plan.missingOptionalForms.length" class="hint">
+              提示：当前未选入《{{ plan.missingOptionalForms.map(m => m.label).join('》《') }}》，将按已选表格直接建立人事档案（后续也可在“人事档案 → 批量更新字段”中补充）。
+            </p>
+          </div>
+
+          <p role="status">
+            <strong>合并建档预览：</strong>将新建 {{ plan.summary.create }} 人，
+            <template v-if="plan.summary.skip">跳过已有 {{ plan.summary.skip }} 人，</template>
+            有错误 {{ plan.summary.error }} 行。
+          </p>
+
+          <ElButton type="primary" :disabled="busy || !canApply" @click="applyBatch">
+            确认生成人事档案（{{ plan.summary.create + plan.summary.update }} 人）
+          </ElButton>
+
+          <ul class="rows">
+            <li v-for="row in plan.rows" :key="row.rowNumber" :class="'act-' + row.action">
+              <div class="head">
+                <span class="tag">{{ { create: '新建档案', update: '更新', skip: '跳过', error: '有错误', choose: '待选择' }[row.action] }}</span>
+                <strong>第 {{ row.rowNumber }} 行 · {{ row.name }}</strong>
+                <span v-if="row.reason" class="reason">{{ row.reason }}</span>
+              </div>
+              <ul v-if="row.issues.length" class="issues">
+                <li v-for="(issue, i) in row.issues" :key="i">{{ issue.message }}</li>
+              </ul>
+              <details v-if="row.changes.length">
+                <summary>合并后写入 {{ row.changes.length }} 条档案记录（点击展开查看）</summary>
+                <ul class="changes">
+                  <li v-for="(change, i) in row.changes" :key="i">
+                    <strong>{{ change.label }}</strong><span v-if="change.draft">（草稿）</span>：
+                    <span v-for="(field, j) in change.fields" :key="j">{{ j ? '；' : '' }}{{ field.field }}={{ shown(field) }}</span>
+                  </li>
+                </ul>
+              </details>
+            </li>
+          </ul>
+        </div>
+      </section>
+    </template>
   </div>
 </template>
 
 <style scoped>
 .register-page { display: grid; gap: 1rem; }
-.block { display: grid; gap: 0.6rem; }
-.block h2 { font-size: 1.05rem; margin: 0; }
-.choose-form, .columns { border: 1px solid var(--ui-border); border-radius: 6px; padding: 0.6rem 0.9rem; display: grid; gap: 0.35rem; }
-.columns { grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
-.columns legend, .columns .hint { grid-column: 1 / -1; }
-.radio, .check { display: flex; gap: 0.45rem; align-items: baseline; }
-.row { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: end; }
-.row .el-button { margin-left: 0; }
-.plan { display: grid; gap: 0.6rem; }
-.changes, .issues { margin: 0; padding-left: 1.1rem; }
-.issues { color: var(--ui-warning-text, #92400e); }
-.action-error th, .action-error td:nth-child(3) { color: var(--ui-danger, #b91c1c); }
-.action-skip { color: var(--ui-text-3, #6b7280); }
-select { min-height: 32px; font: inherit; }
+.guide { padding: 0.75rem 0.9rem; background: var(--ui-brand-soft, #eff6ff); border: 1px solid var(--ui-border, #dbeafe); border-radius: 6px; font-size: 0.9rem; line-height: 1.55; }
+.guide-list { margin: 0.4rem 0 0; padding-left: 1.2rem; display: grid; gap: 0.25rem; }
+.view-toolbar { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: end; justify-content: space-between; }
+.toolbar-actions { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: end; }
+.sheet-wrap { overflow: auto; max-height: 68vh; border: 1px solid var(--ui-border, #e5e7eb); border-radius: 6px; background: #fff; }
+.sheet-table { border-collapse: collapse; width: max-content; min-width: 100%; font-size: 0.85rem; }
+.sheet-table th { position: sticky; top: 0; z-index: 1; background: #f8fafc; border-bottom: 2px solid var(--ui-border, #d1d5db); border-right: 1px solid #e5e7eb; padding: 0.5rem 0.6rem; text-align: left; font-weight: 600; white-space: nowrap; }
+.sheet-table td.sheet-cell { border-bottom: 1px solid #f1f5f9; border-right: 1px solid #f1f5f9; padding: 0.4rem 0.6rem; vertical-align: top; white-space: pre-line; line-height: 1.4; }
+.sheet-table tbody tr:hover td { background: #f8fafc; }
+.empty-cell { padding: 2rem 1rem; text-align: center; color: var(--ui-text-3, #6b7280); }
+.step-badge { display: inline-block; padding: 1px 8px; border-radius: 999px; font-size: 0.78rem; margin-right: 0.45rem; }
+.step-badge.done { background: #dcfce7; color: #166534; font-weight: 600; }
+.step-badge.req { background: #dbeafe; color: #1d4ed8; font-weight: 600; }
+.step-badge.opt { background: #f3f4f6; color: #4b5563; }
+.block { display: grid; gap: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--ui-border, #e5e7eb); }
+.block h2 { margin: 0; font-size: 1rem; }
+.slot-list { display: grid; gap: 0.65rem; }
+.slot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; }
+.slot-box { min-width: 15rem; padding: 0.35rem 0.65rem; border: 1px solid var(--ui-border, #d1d5db); border-radius: 6px; background: #f9fafb; color: var(--ui-text-3, #6b7280); font-size: 0.875rem; }
+.slot-box.filled { background: #fff; color: var(--ui-text, #111827); border-color: var(--ui-brand, #1d4ed8); }
+.slot-label { font-size: 0.92rem; margin-left: 0.2rem; }
+.row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.recognized-box { padding: 0.65rem 0.85rem; border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: 6px; display: grid; gap: 0.35rem; font-size: 0.9rem; }
+.recognized-list { list-style: none; margin: 0.25rem 0 0; padding: 0; display: grid; gap: 0.3rem; }
+.hint { margin: 0.2rem 0 0; color: var(--ui-text-3, #6b7280); font-size: 0.875rem; }
+.plan { display: grid; gap: 0.75rem; }
+.rows { list-style: none; padding: 0; margin: 0; display: grid; gap: 0.4rem; }
+.rows > li { padding: 0.5rem 0.65rem; border: 1px solid var(--ui-border, #e5e7eb); border-radius: 6px; }
+.head { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
+.tag { padding: 1px 7px; border-radius: 4px; font-size: 0.8rem; background: #e5e7eb; }
+.act-create .tag, .act-update .tag { background: var(--ui-brand-soft, #dbeafe); color: var(--ui-brand, #1d4ed8); }
+.act-error .tag { background: #fee2e2; color: #b91c1c; }
+.reason, .issues { color: #b45309; font-size: 0.875rem; }
+.changes, .issues { margin: 0.3rem 0 0; padding-left: 1.2rem; font-size: 0.875rem; }
 </style>

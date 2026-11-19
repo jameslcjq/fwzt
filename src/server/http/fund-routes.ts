@@ -45,7 +45,8 @@ export function createFundDesktopRouter(db: PlatformDatabase, now: () => number,
     if (response.locals.scope?.role === 'operator') next(); else response.status(403).json({ ok: false, message: '该接口仅限经办令牌' })
   }
   const scopeOf = (response: Response) => response.locals.scope as NonNullable<ReturnType<FundService['readToken']>>
-  const fillUrl = (options.publicBaseUrl ?? '') + '/fund/fill'
+  const baseOrigin = (options.publicBaseUrl || options.trustedOrigin || '').replace(/\/+$/, '')
+  const fillUrl = baseOrigin + '/fund/fill'
 
   // The roster can only be updated here, never created, reactivated or deactivated (the roster itself is maintained by the region administrator).
   router.post('/schools/sync', requireToken, operatorOnly, ...jsonBody('2mb'), (request, response) => {
@@ -74,6 +75,10 @@ export function createFundDesktopRouter(db: PlatformDatabase, now: () => number,
       const school = service.activeByName(year, unitName)
       if (!school) { results.push({ unitName, ok: false, message: '该单位不在服务器当前年度名单中' }); continue }
       if (school.collect_enabled !== 1) { results.push({ unitName, ok: false, message: '该单位未标注采集，请先由地区管理员标注' }); continue }
+      if (options.licenseEnforcement && school.school_uid && !isModuleActive(db, school.school_uid, 'fund', now(), licenseGraceMs)) {
+        results.push({ unitName, ok: false, message: '该单位经费年报模块授权未开通或已到期' })
+        continue
+      }
       const filler = object(item.filler) ?? {}
       const result = validateSubmission({ ...(object(item.controls) ?? {}), filler_name: item.filler_name || filler.name || item.fillerName || '桌面代填',
         filler_phone: item.filler_phone || filler.phone || item.fillerPhone || '00000000000', note: item.note || '' }, { stage: school.stage, scope: school.collect_scope === 'people' ? 'people' : 'full' })
@@ -91,7 +96,35 @@ export function createFundDesktopRouter(db: PlatformDatabase, now: () => number,
     const raw = ['raw', 'detail', 'details'].includes(mode)
     const since = typeof request.query.since === 'string' && request.query.since ? request.query.since : null
     const sinceId = typeof request.query.sinceId === 'string' && request.query.sinceId ? Number(request.query.sinceId) : null
-    const submissions = service.listLatest(year, { raw, since, sinceId }).filter(item => service.allows(scopeOf(response), String(item.unitName)))
+    const scope = scopeOf(response)
+    let submissions: Record<string, unknown>[]
+    if (scope.role === 'school' && !raw) {
+      const ownSchool = service.activeByName(year, scope.unitName)
+      if (ownSchool && ownSchool.merge_center && ownSchool.is_center !== 1) {
+        // Non-center branch member: return its own latest submission rather than an empty list when merged under center.
+        submissions = service.listLatest(year, { raw: true, since, sinceId })
+          .filter(item => service.allows(scope, String(item.unitName)))
+      } else {
+        // Center or standalone school: keep merged totals for center while redacting other member units' personal phone numbers.
+        submissions = service.listLatest(year, { raw: false, since, sinceId })
+          .filter(item => service.allows(scope, String(item.unitName)))
+          .map(item => {
+            const rec = item as Record<string, unknown>
+            if (rec.aggregated !== true || !Array.isArray(rec.members)) return rec
+            const members = (rec.members as Record<string, unknown>[]).map(member => {
+              if (service.allows(scope, String(member.unitName ?? ''))) return member
+              const filler = object(member.filler)
+              return { ...member, filler: { name: filler?.name ?? null, phone: null } }
+            })
+            const ownMember = members.find(member => service.allows(scope, String(member.unitName ?? '')))
+            const topFiller = object(rec.filler)
+            const safeTopFiller = ownMember ? ownMember.filler : { name: topFiller?.name ?? null, phone: null }
+            return { ...rec, filler: safeTopFiller, members }
+          })
+      }
+    } else {
+      submissions = service.listLatest(year, { raw, since, sinceId }).filter(item => service.allows(scope, String(item.unitName)))
+    }
     response.json({ ok: true, year, since, sinceId, cursor: service.cursor(year), mode: raw ? 'raw' : 'merged', count: submissions.length, submissions })
   })
 
