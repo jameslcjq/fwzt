@@ -1,0 +1,15 @@
+[Unit]
+Description=Daily SQLite VACUUM INTO backup for School Service Platform
+
+[Service]
+Type=oneshot
+User=platform
+Group=platform
+ExecStart=/opt/node24/bin/node /opt/platform/backup-daily.mjs
+ReadOnlyPaths=/var/lib/platform
+ReadWritePaths=/var/backups/platform
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+UMask=0077
