@@ -5,6 +5,7 @@ import { importAccounts } from '../src/server/auth/account-preview.js'
 import { startSession } from '../src/server/auth/sessions.js'
 import { openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
+import { currentActiveTerm } from '../src/server/people/academic-terms.js'
 import { importPeople } from '../src/server/people/person-import.js'
 import { deriveRegionKeys } from '../src/server/people/region-keys.js'
 import { initializeRegion } from '../src/server/regions.js'
@@ -65,4 +66,27 @@ test('a term can be created, deduplicated, disabled and used only inside the sam
   await request(app, 'PUT', base + '/' + created.body.termUid + '/active', { ...admin, ...json }, body({ active: false }))
   assert.equal((await write(acad, record(created.body.termUid))).body.message, '任教安排必须选择本校已启用的教务学期')
   assert.equal((await request(app, 'GET', base, fin)).body.length, 1)
+})
+
+test('ended or future custom terms do not hijack currentActiveTerm away from the active current-period preset', t => {
+  const db = openPlatformDatabase(':memory:', 28)
+  t.after(() => db.close())
+  initializeRegion(db, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(db, { uid: 's1', name: '虚构学校1', sources: [school('1')], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  const nov2026 = Date.parse('2026-11-17T04:00:00Z')
+
+  // 1. Ended custom term active alongside presets -> current term stays 2026 年秋季学期
+  db.prepare(`INSERT INTO acad_terms (term_uid, school_uid, term_name, school_year, start_date, end_date, active, created_at, updated_at)
+    VALUES ('custom-ended', 's1', '2025年秋自定义', '2025', '2025-09-01', '2026-01-20', 1, 'x', 'x')`).run()
+  assert.equal(currentActiveTerm(db, 's1', nov2026)?.termUid, 'preset-s1-2026-autumn')
+
+  // 2. Future custom term active alongside presets -> current term STILL stays 2026 年秋季学期
+  db.prepare(`INSERT INTO acad_terms (term_uid, school_uid, term_name, school_year, start_date, end_date, active, created_at, updated_at)
+    VALUES ('custom-future', 's1', '2027年春提前建', '2027', '2027-02-20', '2027-07-05', 1, 'x', 'x')`).run()
+  assert.equal(currentActiveTerm(db, 's1', nov2026)?.termUid, 'preset-s1-2026-autumn')
+
+  // 3. Custom term whose [start_date, end_date] actually covers today DOES take precedence over preset
+  db.prepare(`INSERT INTO acad_terms (term_uid, school_uid, term_name, school_year, start_date, end_date, active, created_at, updated_at)
+    VALUES ('custom-now', 's1', '2026年秋自定义', '2026', '2026-09-01', '2027-01-15', 1, 'x', 'x')`).run()
+  assert.equal(currentActiveTerm(db, 's1', nov2026)?.termUid, 'custom-now')
 })

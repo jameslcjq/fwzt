@@ -31,7 +31,9 @@ export function styleRegisterSheet(sheet: ExcelJS.Worksheet, options: { columns:
 }
 
 // Chinese date for the form's 填报日期 line, e.g. 2026 年 11 月 17 日.
+// Always formatted in China Standard Time (UTC+8, no DST) regardless of the host OS timezone.
+const chinaOffsetMs = 8 * 60 * 60 * 1000
 export function chineseDate(time: number) {
-  const date = new Date(time)
-  return `${date.getFullYear()} 年 ${date.getMonth() + 1} 月 ${date.getDate()} 日`
+  const date = new Date(time + chinaOffsetMs)
+  return `${date.getUTCFullYear()} 年 ${date.getUTCMonth() + 1} 月 ${date.getUTCDate()} 日`
 }

@@ -5,9 +5,10 @@ import { type TravelSettings, validateApplication } from './rules.js'
 // Travel registration storage. Numbers: an application number CLyyyymmdd0001 (per day) and a numeric `seq` that the payroll
 // desktop uses to refer to an application. Deleting is soft. Local time strings match the legacy "YYYY-MM-DD HH:MM:SS".
 const pad = (value: number) => String(value).padStart(2, '0')
+const chinaOffsetMs = 8 * 60 * 60 * 1000
 export const localText = (time: number) => {
-  const d = new Date(time)
-  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`
+  const d = new Date(time + chinaOffsetMs)
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
 }
 
 const settingKeys = ['approvalTitle', 'reimbursementTitle', 'defaultTransport', 'defaultAllowanceStandard', 'approverName', 'handlerName', 'reimbursementSubject', 'noteText'] as const

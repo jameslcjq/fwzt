@@ -131,23 +131,36 @@ export function buildPersonnelSnapshot(db: PlatformDatabase, school: SchoolIdent
   )
   const publications = createPayrollPublications(db).publications(school).filter(item => item.period <= period)
 
-  const rows = people.map(({ person_uid: personUid }) => {
+  const rows: SnapshotPackage['rows'] = []
+  for (const { person_uid: personUid } of people) {
     const basicRow = basic.get(school.schoolUid, personUid)
     const values = JSON.parse(basicRow?.values_json ?? '{}') as Record<string, string>
     const records = db.prepare<[string, string], { record_uid: string }>(
       "SELECT record_uid FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'employment' AND status <> 'voided' ORDER BY coalesce(valid_from, '') DESC, revision DESC",
     ).all(school.schoolUid, personUid)
     const matchedVersions: { validFrom: string; validTo: string | null; status: string }[] = []
+    let hasRecordOnOrBeforeAsOf = false
+    let hasConfirmedFutureStart = false
     for (const { record_uid: recordUid } of records) {
-      const known = db.prepare<[string], { after_json: string }>('SELECT after_json FROM hr_record_versions WHERE record_uid = ? ORDER BY revision DESC').all(recordUid)
-        .map(row => JSON.parse(row.after_json) as { status: string; datePrecision: string; validFrom: string; validTo: string | null; values: EmploymentValues })
-        .find(version => version.status !== 'draft' && version.datePrecision === 'day' && version.validFrom <= asOf)
+      const versions = db.prepare<[string], { after_json: string }>('SELECT after_json FROM hr_record_versions WHERE record_uid = ? ORDER BY revision DESC').all(recordUid)
+        .map(row => JSON.parse(row.after_json) as { status: string; datePrecision: string; validFrom: string | null; validTo: string | null; values: EmploymentValues })
+      const latest = versions[0]
+      if (!latest || !latest.validFrom || latest.validFrom <= asOf || versions.some(v => !v.validFrom || v.validFrom <= asOf)) {
+        hasRecordOnOrBeforeAsOf = true
+      }
+      if (latest && latest.status === 'confirmed' && latest.datePrecision === 'day' && latest.validFrom && latest.validFrom > asOf && latest.values.人员状态 && latest.values.人员状态 !== '待确认') {
+        hasConfirmedFutureStart = true
+      }
+      const known = versions.find(version => version.status !== 'draft' && version.datePrecision === 'day' && Boolean(version.validFrom) && (version.validFrom as string) <= asOf)
       if (known && known.status === 'confirmed' && (!known.validTo || asOf < known.validTo) && known.values.人员状态) {
-        matchedVersions.push({ validFrom: known.validFrom, validTo: known.validTo, status: known.values.人员状态 })
+        matchedVersions.push({ validFrom: known.validFrom as string, validTo: known.validTo, status: known.values.人员状态 })
       }
     }
     matchedVersions.sort((a, b) => ((b.validTo ? '0' : '1') + b.validFrom).localeCompare((a.validTo ? '0' : '1') + a.validFrom))
     const status = matchedVersions[0]?.status
+    // Staff whose earliest confirmed employment at this school starts after asOf (e.g. hired in November when generating
+    // October's snapshot) were not employed during the snapshot period and should be omitted rather than failing the batch.
+    if (!status && !hasRecordOnOrBeforeAsOf && hasConfirmedFutureStart) continue
     if (!status || status === '待确认') throw new Error((values.姓名 ?? '人员') + ' 的期间人员状态尚未核实')
     const allPubRows = publications.flatMap(item => item.rows)
     let code = allPubRows.find(row => row.identity === values.身份证号码 && row.values.人员编号)?.values.人员编号
@@ -161,8 +174,8 @@ export function buildPersonnelSnapshot(db: PlatformDatabase, school: SchoolIdent
         if (code) break
       }
     }
-    return { identity: values.身份证号码, name: values.姓名, code: String(code ?? ''), status }
-  })
+    rows.push({ identity: values.身份证号码, name: values.姓名, code: String(code ?? ''), status })
+  }
   if (!rows.length) throw new Error('暂无确认人员')
   rows.sort((a, b) => (a.identity < b.identity ? -1 : a.identity > b.identity ? 1 : 0))
   const snapshot: SnapshotPackage = { format: 'gongzi.payroll-personnel-snapshot', version: 1, schoolCode: school.code, schoolName: school.name, period, asOf, rows }

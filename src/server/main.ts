@@ -22,8 +22,27 @@ const config = parseProductionConfig(readFileSync(values.config, 'utf8'))
 const credentialsDirectory = process.env.CREDENTIALS_DIRECTORY
 if (!credentialsDirectory) throw new Error('CREDENTIALS_DIRECTORY is not set; start the service through systemd LoadCredential')
 const secrets = readProductionSecrets(config, credentialsDirectory)
+const identityKeys = loadRegionKeys({ regionUid: config.regionUid, credentialsDirectory })
 
 if (existsSync(config.database)) {
+  // Validate region UID and region key against the existing database read-only BEFORE writing backups or migrating,
+  // so a wrong --config or wrong region key never upgrades the database file.
+  const probe = new Database(config.database, { readonly: true, fileMustExist: true })
+  try {
+    const hasTable = (name: string) => Boolean(probe.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = ?").get(name))
+    if (hasTable('region_profile') && hasTable('region_settings')) {
+      const existingRegion = readRegion(probe)
+      if (existingRegion && existingRegion.uid !== config.regionUid) {
+        throw new Error('The database belongs to another region than the configuration')
+      }
+    }
+    if (hasTable('people_key_state') && hasTable('people_persons')) {
+      assertKeysMatchDatabase(probe, identityKeys)
+    }
+  } finally {
+    probe.close()
+  }
+
   const recorded = recordedMigrationVersion(config.database)
   if (recorded > latestMigrationVersion) throw new Error(`The database is at migration ${recorded}, newer than this release (${latestMigrationVersion})`)
   if (recorded < latestMigrationVersion) {
@@ -48,7 +67,6 @@ if (existsSync(config.database)) {
 const db = openPlatformDatabase(config.database, latestMigrationVersion)
 const region = readRegion(db)
 if (region && region.uid !== config.regionUid) throw new Error('The database belongs to another region than the configuration')
-const identityKeys = loadRegionKeys({ regionUid: config.regionUid, credentialsDirectory })
 assertKeysMatchDatabase(db, identityKeys)
 let invoiceDb: Database.Database | undefined
 if (config.invoices?.enabled) {
@@ -59,8 +77,17 @@ if (config.invoices?.enabled) {
   invoiceDb = new Database(config.invoices.database, { fileMustExist: !values.migrate })
   invoiceDb.pragma('journal_mode = WAL')
 }
+const attachmentDirs = [
+  ...(config.attachmentDir ? [{ name: 'attachments', directory: config.attachmentDir }] : []),
+  ...(config.invoices?.enabled ? [{ name: 'invoice-attachments', directory: config.invoices.attachmentDir }] : []),
+]
 const backup = config.backup
-  ? createBackupService(db, { ...config.backup, now: Date.now, ...(invoiceDb ? { extraDatabases: [{ name: 'invoice', db: invoiceDb as never }] } : {}) })
+  ? createBackupService(db, {
+    ...config.backup,
+    now: Date.now,
+    ...(invoiceDb ? { extraDatabases: [{ name: 'invoice', db: invoiceDb as never }] } : {}),
+    ...(attachmentDirs.length ? { attachmentDirs } : {}),
+  })
   : undefined
 
 const app = createPlatformApp({

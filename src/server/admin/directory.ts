@@ -36,15 +36,52 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
   if (!hasPlatformMigration(db, 27)) throw new Error('Directory administration needs migration 027')
   const invoiceTarget = invoiceDb ?? db
   const hasFpglUnits = () => Boolean(invoiceTarget.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'fpgl_units'").get())
-  function syncInvoiceUnit(oldCode: string | undefined, oldName: string, nextCode: string | undefined, nextName: string) {
-    if (!hasFpglUnits()) return
-    const byCode = oldCode
-      ? invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>("SELECT id, name, code FROM fpgl_units WHERE code = ? AND status = 'active'").all(oldCode)
-      : []
-    const target = byCode.length === 1
-      ? byCode[0]
-      : invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>("SELECT id, name, code FROM fpgl_units WHERE name = ? AND status = 'active'").get(oldName)
+  function findInvoiceUnit(schoolUid: string, oldCode: string | undefined, oldName: string, nextCode: string | undefined) {
+    if (!hasFpglUnits()) return undefined
+    const mappedIds = db.prepare<[string], string>(
+      "SELECT source_id FROM migration_school_id_map WHERE source_system = 'fpgl' AND source_table = 'units' AND target_uid = ?",
+    ).pluck().all(schoolUid)
+    for (const id of mappedIds) {
+      const hit = invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>(
+        "SELECT id, name, code FROM fpgl_units WHERE id = ? AND status = 'active'",
+      ).get(id)
+      if (hit) return hit
+    }
+    for (const code of [oldCode, nextCode]) {
+      if (!code) continue
+      const byCode = invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>(
+        "SELECT id, name, code FROM fpgl_units WHERE code = ? AND status = 'active'",
+      ).all(code)
+      if (byCode.length === 1) return byCode[0]
+    }
+    const byOldName = invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>(
+      "SELECT id, name, code FROM fpgl_units WHERE name = ? AND status = 'active'",
+    ).get(oldName)
+    if (byOldName) return byOldName
+    const recentUpdates = db.prepare<[string], string>(
+      "SELECT detail_json FROM audit_admin_events WHERE target_type = 'school' AND target_uid = ? AND action = 'update' ORDER BY rowid DESC LIMIT 5",
+    ).pluck().all(schoolUid)
+    for (const raw of recentUpdates) {
+      try {
+        const parsed = JSON.parse(raw) as { name?: { from?: unknown } }
+        const priorName = typeof parsed.name?.from === 'string' ? parsed.name.from : ''
+        if (!priorName || priorName === oldName) continue
+        const byPrior = invoiceTarget.prepare<[string], { id: string; name: string; code: string | null }>(
+          "SELECT id, name, code FROM fpgl_units WHERE name = ? AND status = 'active'",
+        ).get(priorName)
+        if (byPrior) return byPrior
+      } catch { /* ignore malformed audit detail */ }
+    }
+    return undefined
+  }
+  function rememberInvoiceUnit(schoolUid: string, unitId: string) {
+    db.prepare("INSERT OR IGNORE INTO migration_school_id_map (source_system, source_table, source_id, target_uid) VALUES ('fpgl', 'units', ?, ?)")
+      .run(unitId, schoolUid)
+  }
+  function syncInvoiceUnit(schoolUid: string, oldCode: string | undefined, oldName: string, nextCode: string | undefined, nextName: string) {
+    const target = findInvoiceUnit(schoolUid, oldCode, oldName, nextCode)
     if (!target) return
+    rememberInvoiceUnit(schoolUid, target.id)
     const updatedCode = nextCode !== undefined ? nextCode : target.code
     if (target.name === nextName && target.code === updatedCode) return
     invoiceTarget.prepare('UPDATE fpgl_units SET name = ?, code = ?, updated_at = ? WHERE id = ?')
@@ -138,14 +175,17 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
       if (input.districtUid !== undefined) { setDistrict(schoolUid, input.districtUid); changes.districtUid = input.districtUid }
       if (Object.keys(changes).length) record('school', schoolUid, 'update', changes, actor)
       const newFinanceCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck().get(schoolUid)
-      if (nextName !== current.name || (newFinanceCode && newFinanceCode !== oldFinanceCode)) {
+      // Always attempt idempotent invoice sync when name or codes are saved so a retry after an invoice.db write error recovers cleanly.
+      if (input.name !== undefined || input.codes !== undefined) {
+        const linkedUnit = findInvoiceUnit(schoolUid, oldFinanceCode, current.name, newFinanceCode)
+        if (linkedUnit) rememberInvoiceUnit(schoolUid, linkedUnit.id)
         invoiceSync = { oldCode: oldFinanceCode, oldName: current.name, nextCode: newFinanceCode, nextName }
       }
       return changes
     }).immediate()
     if (invoiceSync) {
       const sync = invoiceSync as { oldCode: string | undefined; oldName: string; nextCode: string | undefined; nextName: string }
-      syncInvoiceUnit(sync.oldCode, sync.oldName, sync.nextCode, sync.nextName)
+      syncInvoiceUnit(schoolUid, sync.oldCode, sync.oldName, sync.nextCode, sync.nextName)
     }
     return result
   }

@@ -209,12 +209,14 @@ export function createBureauSchoolRegistry(db: PlatformDatabase, now: () => numb
               if (!clash) db.prepare('UPDATE fund_schools SET unit_name = ? WHERE uid = ?').run(next.name, f.uid)
             }
           }
+        }
+        if (patch.schoolName !== undefined) {
           const invDb = invoiceDb ?? db
           const hasFpglUnits = Boolean(invDb.prepare("SELECT 1 FROM sqlite_schema WHERE type = 'table' AND name = 'fpgl_units'").get())
           if (hasFpglUnits) {
             const finCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck().get(row.schoolUid)
             if (finCode) {
-              invDb.prepare("UPDATE fpgl_units SET name = ?, updated_at = ? WHERE code = ? AND status = 'active'").run(next.name, new Date(now()).toISOString(), finCode)
+              invDb.prepare("UPDATE fpgl_units SET name = ?, updated_at = ? WHERE code = ? AND status = 'active' AND name <> ?").run(next.name, new Date(now()).toISOString(), finCode, next.name)
             }
           }
         }

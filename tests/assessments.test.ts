@@ -10,6 +10,7 @@ import { startSession } from '../src/server/auth/sessions.js'
 import { latestMigrationVersion, openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
 import { importPeople } from '../src/server/people/person-import.js'
+import { chineseDate } from '../src/server/people/register-style.js'
 import { deriveRegionKeys } from '../src/server/people/region-keys.js'
 import { initializeRegion } from '../src/server/regions.js'
 import { registerSchool } from '../src/server/schools.js'
@@ -325,4 +326,49 @@ test('migration 035 preserves existing assessments/events and isolates assessmen
   const auditRow = db.prepare<[], { kind: string; data_json: string }>("SELECT kind, data_json FROM hr_profile_events WHERE school_uid = 's1' AND kind = 'assessment-unfinalized' ORDER BY rowid DESC LIMIT 1").get()
   assert.ok(auditRow)
   assert.equal(JSON.parse(auditRow.data_json).reason, '教育局复核要求微调')
+})
+
+test('chineseDate always formats in China Standard Time (UTC+8) and batch excellent swap is order-independent', async t => {
+  // 2026-11-16T18:00:00Z is 2026-11-17 02:00 CST (Beijing) even on a UTC server
+  assert.equal(chineseDate(Date.parse('2026-11-16T18:00:00Z')), '2026 年 11 月 17 日')
+  assert.equal(chineseDate(Date.parse('2026-11-17T04:00:00Z')), '2026 年 11 月 17 日')
+
+  const { app, login, personUid, db } = await setup(t)
+  // s3 has 20 staff; set excellentCap = 5% -> cap = 1 person
+  const pw = randomBytes(12).toString('hex')
+  const sl = randomBytes(16).toString('hex')
+  const ph = sl + ':' + pbkdf2Sync(pw, sl, 120_000, 32, 'sha256').toString('hex')
+  importAccounts(db, {
+    regionUid,
+    rows: [{ source: { system: 'travel', table: 'users', id: 'hr3' }, loginName: 'hr3', displayName: 'hr3', passwordHash: ph,
+      disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('3'), role: 'school_hr' }] }],
+  })
+  const sess3 = await startSession(db, 'hr3', pw, Date.parse('2026-11-17T04:00:00Z'), 3650 * day)
+  assert.ok(sess3)
+  const hr3 = { Cookie: '__Host-platform_session=' + sess3.token }
+  const s3Base = '/api/schools/s3/assessments'
+  assert.equal((await request(app, 'PUT', s3Base + '/settings', { ...hr3, ...json }, body({ year: 2025, excellentCap: 5 }))).status, 200)
+
+  const p1 = personUid('虚构丙1')
+  const p2 = personUid('虚构丙2')
+  const p3 = personUid('虚构丙3')
+  // Fill cap = 1 with p1 = 优秀
+  assert.equal((await request(app, 'POST', s3Base, { ...hr3, ...json }, body({ year: 2025, items: [{ personUid: p1, grade: '优秀' }] }))).status, 200)
+
+  // Swap p2 -> 优秀 BEFORE p1 -> 合格 in the same batch: net excellent count stays 1 <= cap, must succeed!
+  const swap = await request(app, 'POST', s3Base, { ...hr3, ...json }, body({
+    year: 2025,
+    items: [
+      { personUid: p2, grade: '优秀', baseRevision: 0 },
+      { personUid: p1, grade: '合格', baseRevision: 1 },
+    ],
+  }))
+  assert.deepEqual([swap.status, swap.body], [200, { changed: 2, unchanged: 0 }])
+
+  // Net exceeding cap (p1 -> 优秀 and p3 -> 优秀 while p2 stays 优秀 -> 3 > 1) must still fail
+  const over = await request(app, 'POST', s3Base, { ...hr3, ...json }, body({
+    year: 2025,
+    items: [{ personUid: p1, grade: '优秀' }, { personUid: p3, grade: '优秀' }],
+  }))
+  assert.equal(over.status, 400)
 })

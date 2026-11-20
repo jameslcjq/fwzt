@@ -29,6 +29,7 @@ interface BackupStatus {
   last_backup_at: string | null
   next_backup_due_at: string | null
   files: { name: string; size: number; created_at: string }[]
+  attachment_mirrors?: { name: string; file_count: number; total_bytes: number; last_synced_at: string | null }[]
 }
 
 const schools = ref<School[]>([])
@@ -278,11 +279,15 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
       </div>
 
       <section v-if="props.backup && backup" class="schools-backup" aria-labelledby="backup-title">
-        <h2 id="backup-title">数据库备份</h2>
+        <h2 id="backup-title">数据与附件备份</h2>
         <dl class="ui-overview">
           <div><dt>最近备份</dt><dd>{{ time(backup.last_backup_at) }}</dd></div>
           <div><dt>下次到期</dt><dd>{{ time(backup.next_backup_due_at) }}</dd></div>
           <div><dt>已保留</dt><dd>{{ backup.file_count }} 份（最多 {{ backup.retention_count }} 份，每 {{ backup.interval_hours }} 小时）</dd></div>
+          <div v-if="backup.attachment_mirrors?.length">
+            <dt>附件镜像</dt>
+            <dd>{{ backup.attachment_mirrors.map(m => `${m.name} ${m.file_count} 个（${size(m.total_bytes)}）`).join('；') }}</dd>
+          </div>
         </dl>
         <ElButton type="primary" :disabled="busy || backup.running" @click="runBackup">立即备份</ElButton>
         <ul v-if="backup.files.length"><li v-for="file in backup.files" :key="file.name">{{ file.name }} · {{ size(file.size) }} · {{ time(file.created_at) }}</li></ul>

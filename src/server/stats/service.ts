@@ -93,10 +93,11 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
     `SELECT s.school_uid AS schoolUid, s.name FROM org_schools s WHERE s.school_uid IN (SELECT value FROM json_each(?))${filterUnverified} ORDER BY s.name, s.school_uid`,
   ).all(list)
   const identityOf = (values: Record<string, unknown>) => String(values.身份证号码 ?? values.证件号码 ?? values.身份证号 ?? '').trim().toUpperCase()
-  // Collect all active archived identities across all queried schools BEFORE scanning migrated rows so alphabetical
-  // school order never double-counts a transferred teacher and empty IDs never suppress other schools' legacy rows.
+  // Collect all active archived identities globally (across all schools, not just the queried subset) AND all
+  // departed archived identities for the queried schools so a transferred-out teacher's stale migrated worksheet
+  // row is never resurrected when querying the former school alone or before transfer-in completes.
   const activeArchiveBySchool = new Map<string, { records: ArchiveRecord[]; row: Record<string, unknown> }[]>()
-  const activeArchiveIdentities = new Set<string>()
+  const globalActiveArchiveIdentities = new Set<string>()
   for (const { schoolUid } of schools) {
     const people = [...(archive.get(schoolUid)?.values() ?? [])]
       .map(records => ({ records, row: archiveStatRow(records) }))
@@ -105,12 +106,51 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
     activeArchiveBySchool.set(schoolUid, people)
     for (const person of people) {
       const id = identityOf(person.row)
-      if (id) activeArchiveIdentities.add(id)
+      if (id) globalActiveArchiveIdentities.add(id)
     }
+  }
+  for (const rawId of db.prepare<[], string | null>(`
+    SELECT coalesce(
+      json_extract(r.values_json, '$.身份证号码'),
+      json_extract(r.values_json, '$.证件号码'),
+      json_extract(r.values_json, '$.身份证号')
+    ) AS id
+    FROM hr_records r
+    JOIN people_school_affiliations a ON a.person_uid = r.person_uid AND a.school_uid = r.school_uid AND a.valid_until IS NULL
+    WHERE r.kind = 'basic' AND r.status = 'confirmed'
+  `).pluck().all()) {
+    const id = String(rawId ?? '').trim().toUpperCase()
+    if (id) globalActiveArchiveIdentities.add(id)
+  }
+  const departedArchiveBySchool = new Map<string, Set<string>>()
+  for (const row of db.prepare<[string], { schoolUid: string; id: string | null }>(`
+    SELECT r.school_uid AS schoolUid, coalesce(
+      json_extract(r.values_json, '$.身份证号码'),
+      json_extract(r.values_json, '$.证件号码'),
+      json_extract(r.values_json, '$.身份证号')
+    ) AS id
+    FROM hr_records r
+    WHERE r.kind = 'basic' AND r.status = 'confirmed'
+      AND r.school_uid IN (SELECT value FROM json_each(?))
+      AND EXISTS (
+        SELECT 1 FROM people_school_affiliations a
+        WHERE a.person_uid = r.person_uid AND a.school_uid = r.school_uid AND a.valid_until IS NOT NULL
+      )
+      AND NOT EXISTS (
+        SELECT 1 FROM people_school_affiliations a
+        WHERE a.person_uid = r.person_uid AND a.school_uid = r.school_uid AND a.valid_until IS NULL
+      )
+  `).all(list)) {
+    const id = String(row.id ?? '').trim().toUpperCase()
+    if (!id) continue
+    let set = departedArchiveBySchool.get(row.schoolUid)
+    if (!set) { set = new Set<string>(); departedArchiveBySchool.set(row.schoolUid, set) }
+    set.add(id)
   }
   for (const { schoolUid, name: school } of schools) {
     const migrated = worksheet.get(schoolUid) ?? []
     const people = activeArchiveBySchool.get(schoolUid) ?? []
+    const departed = departedArchiveBySchool.get(schoolUid)
     const byIdentity = new Map<string, Record<string, unknown>>()
     for (const row of migrated) {
       const id = identityOf(row.values)
@@ -127,20 +167,22 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
       }
     }
     sources.archivePeople += people.length
-    // Not yet in the archive: counted from the migrated row.
+    // Not yet in the archive: counted from the migrated row, excluding anyone archived elsewhere or departed from this school.
     for (const row of migrated) {
       const id = identityOf(row.values)
-      if (id && activeArchiveIdentities.has(id)) continue
+      if (id && (globalActiveArchiveIdentities.has(id) || departed?.has(id))) continue
       rows.push(row)
       sources.migratedPeople += 1
     }
   }
   // 教职工学历 from the migration, for the people still counted from migrated rows.
-  for (const row of db.prepare<[string], string>(`SELECT values_json FROM hr_worksheet_rows WHERE table_name = '教职工学历' AND school_uid IN (SELECT value FROM json_each(?))`).pluck().all(list)) {
-    const values = JSON.parse(row) as Record<string, unknown>
+  for (const row of db.prepare<[string], { schoolUid: string; valuesJson: string }>(
+    `SELECT school_uid AS schoolUid, values_json AS valuesJson FROM hr_worksheet_rows WHERE table_name = '教职工学历' AND school_uid IN (SELECT value FROM json_each(?))`,
+  ).all(list)) {
+    const values = JSON.parse(row.valuesJson) as Record<string, unknown>
     if (typeof values.教职工身份证号 === 'string' && typeof values.学历 === 'string') {
       const id = values.教职工身份证号.trim().toUpperCase()
-      if (id && !activeArchiveIdentities.has(id)) {
+      if (id && !globalActiveArchiveIdentities.has(id) && !departedArchiveBySchool.get(row.schoolUid)?.has(id)) {
         education.push({ identityNumber: values.教职工身份证号, education: values.学历, ...(typeof values.学历类别 === 'string' ? { category: values.学历类别 } : {}) })
       }
     }
@@ -148,7 +190,8 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
   return { rows, education, sources }
 }
 
-const today = (now: number) => new Date(now).toISOString().slice(0, 10)
+const chinaOffsetMs = 8 * 3_600_000
+const today = (now: number) => new Date(now + chinaOffsetMs).toISOString().slice(0, 10)
 
 export function createStatService(db: PlatformDatabase, now: () => number) {
   const customFields = createCustomFields(db, now)

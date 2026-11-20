@@ -9,6 +9,9 @@ import { readAccountGrants } from '../src/server/auth/accounts.js'
 import { readSession, startSession } from '../src/server/auth/sessions.js'
 import { openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
+import Database from 'better-sqlite3'
+import { createDirectory } from '../src/server/admin/directory.js'
+import { loadStatRows } from '../src/server/stats/service.js'
 import { initializeRegion } from '../src/server/regions.js'
 import { registerSchool } from '../src/server/schools.js'
 import { request } from './support/http-fixture.js'
@@ -321,4 +324,81 @@ test('P3-1 & P3-3: viewer overview, stats and completeness exclude unverified an
   const resetOk = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...vendor, Origin: origin })
   assert.equal(resetOk.status, 200)
   assert.equal(typeof resetOk.body.initialPassword, 'string')
+})
+
+test('school rename recovers fpgl_units on retry after a transient invoice.db write failure (with and without finance_code)', t => {
+  const db = openPlatformDatabase(':memory:', 28)
+  const invDb = new Database(':memory:')
+  t.after(() => { db.close(); invDb.close() })
+  seed(db)
+  // Also add a school with NO finance_code
+  registerSchool(db, { uid: 's-nocode', name: '无码旧校', sources: [], identifiers: [] })
+  invDb.exec(`
+    CREATE TABLE fpgl_units (
+      id TEXT PRIMARY KEY, name TEXT NOT NULL, code TEXT, status TEXT NOT NULL DEFAULT 'active',
+      created_at TEXT, updated_at TEXT
+    );
+    INSERT INTO fpgl_units (id, name, code, status, created_at, updated_at)
+    VALUES ('unt_100001', '虚构学校a', '100001', 'active', '2026-01-01', '2026-01-01'),
+           ('unt_nocode', '无码旧校', NULL, 'active', '2026-01-01', '2026-01-01');
+    CREATE TRIGGER block_unit_update BEFORE UPDATE ON fpgl_units
+    BEGIN SELECT RAISE(ABORT, 'simulated invoice write error'); END;
+  `)
+  const dir = createDirectory(db, () => Date.parse('2026-11-20T00:00:00Z'), invDb)
+  const vendorUid = db.prepare<[], string>("SELECT account_uid FROM auth_accounts WHERE login_name = 'vendor'").pluck().get() as string
+  const actor = { accountUid: vendorUid, name: '管理员' }
+
+  // 1. First rename attempt commits platform.db but fails on invoice.db
+  assert.throws(() => dir.updateSchool('s-a', { name: '虚构学校a新名' }, actor), /simulated invoice write error/)
+  assert.throws(() => dir.updateSchool('s-nocode', { name: '无码新校' }, actor), /simulated invoice write error/)
+  assert.equal(invDb.prepare<[], string>("SELECT name FROM fpgl_units WHERE id = 'unt_100001'").pluck().get(), '虚构学校a')
+  assert.equal(invDb.prepare<[], string>("SELECT name FROM fpgl_units WHERE id = 'unt_nocode'").pluck().get(), '无码旧校')
+
+  // 2. Restore invoice.db writes and retry saving the same new name -> invoice.db recovers cleanly
+  invDb.exec('DROP TRIGGER block_unit_update')
+  dir.updateSchool('s-a', { name: '虚构学校a新名' }, actor)
+  dir.updateSchool('s-nocode', { name: '无码新校' }, actor)
+  assert.equal(invDb.prepare<[], string>("SELECT name FROM fpgl_units WHERE id = 'unt_100001'").pluck().get(), '虚构学校a新名')
+  assert.equal(invDb.prepare<[], string>("SELECT name FROM fpgl_units WHERE id = 'unt_nocode'").pluck().get(), '无码新校')
+})
+
+test('transferred-out teacher is excluded from former school single-school stats and unattached departure stats', t => {
+  const { db } = setup(t)
+  const movedId = '110101199105050039'
+  const leftOnlyId = '11010119920606005X'
+  // Both teachers originally had migrated 人事信息 & 教职工学历 rows in s-a
+  db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
+    VALUES ('u-w-moved', 's-a', '人事信息', 'w-moved', NULL, ?, 1, 'fixture', '2026-11-18'),
+           ('u-w-left', 's-a', '人事信息', 'w-left', NULL, ?, 1, 'fixture', '2026-11-18'),
+           ('u-we-moved', 's-a', '教职工学历', 'we-moved', NULL, ?, 1, 'fixture', '2026-11-18'),
+           ('u-we-left', 's-a', '教职工学历', 'we-left', NULL, ?, 1, 'fixture', '2026-11-18')`).run(
+    JSON.stringify({ 姓名: '虚构调入新校', 身份证号码: movedId, 性别: '男' }),
+    JSON.stringify({ 姓名: '虚构仅调出', 身份证号码: leftOnlyId, 性别: '女' }),
+    JSON.stringify({ 教职工身份证号: movedId, 学历: '大学本科' }),
+    JSON.stringify({ 教职工身份证号: leftOnlyId, 学历: '大学本科' }),
+  )
+  db.prepare(`INSERT INTO people_persons (person_uid, identity_digest, identity_cipher, name, revision, created_at)
+    VALUES ('p-m', ?, 'v1.c', '虚构调入新校', 1, 1), ('p-l', ?, 'v1.c', '虚构仅调出', 1, 1)`).run('c'.repeat(64), 'd'.repeat(64))
+  // p-m transferred from s-a to s-b; p-l transferred out of s-a and has not joined another school yet
+  db.prepare(`INSERT INTO people_school_affiliations (person_uid, school_uid, valid_from, valid_until)
+    VALUES ('p-m', 's-a', 1, 100), ('p-m', 's-b', 101, NULL), ('p-l', 's-a', 1, 100)`).run()
+  db.prepare(`INSERT INTO hr_records (record_uid, person_uid, school_uid, kind, revision, status, date_precision, valid_from, valid_to, values_json, attachments_json, basis)
+    VALUES ('rm-b', 'p-m', 's-b', 'basic', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '调入'),
+           ('rm-e', 'p-m', 's-b', 'employment', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '调入'),
+           ('rl-b', 'p-l', 's-a', 'basic', 1, 'confirmed', 'day', '2020-01-01', NULL, ?, '[]', '原档'),
+           ('rl-e', 'p-l', 's-a', 'employment', 1, 'confirmed', 'day', '2026-01-01', NULL, ?, '[]', '调出')`).run(
+    JSON.stringify({ 姓名: '虚构调入新校', 身份证号码: movedId, 性别: '男' }),
+    JSON.stringify({ 人员状态: '在职' }),
+    JSON.stringify({ 姓名: '虚构仅调出', 身份证号码: leftOnlyId, 性别: '女' }),
+    JSON.stringify({ 人员状态: '调出' }),
+  )
+
+  const onlyA = loadStatRows(db, ['s-a'])
+  const onlyB = loadStatRows(db, ['s-b'])
+  const bothAB = loadStatRows(db, ['s-a', 's-b'])
+  assert.equal(onlyA.rows.length, 0)
+  assert.equal(onlyA.education.length, 0)
+  assert.equal(onlyB.rows.length, 1)
+  assert.equal(bothAB.rows.length, 1)
+  assert.equal(bothAB.rows[0].school, '虚构学校b')
 })

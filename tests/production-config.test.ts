@@ -5,9 +5,11 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test, type TestContext } from 'node:test'
 import Database from 'better-sqlite3'
-import { openPlatformDatabase } from '../src/server/database.js'
+import { initializeRegion } from '../src/server/regions.js'
+import { createBackupService } from '../src/server/backup.js'
+import { openPlatformDatabase, recordedMigrationVersion } from '../src/server/database.js'
 import { generateRegionKeyLine } from '../src/server/people/region-keys.js'
-import { credentialNames, parseProductionConfig, readCredential, readProductionSecrets } from '../src/server/production-config.js'
+import { credentialNames, isCredentialModeAllowed, parseProductionConfig, readCredential, readProductionSecrets } from '../src/server/production-config.js'
 
 // D-60: the production configuration holds no secrets and rejects typos; secrets are single-line credential files.
 const example = readFileSync(join(process.cwd(), 'ops', 'platform.example.json'), 'utf8')
@@ -164,4 +166,116 @@ test('P3-1: main.ts enforces --migrate on fresh/outdated DBs, writes pre-migrati
   } finally {
     checkInv.close()
   }
+})
+
+test('LoadCredential POSIX ACL mode check allows systemd 0440 in root 0550 dir and rejects insecure modes', () => {
+  const systemdDir = { uid: 0, mode: 0o040550 }
+  const tmpDir = { uid: 0, mode: 0o041777 }
+  const userDir = { uid: 999, mode: 0o040550 }
+  // Ubuntu 24.04 systemd 255 LoadCredential= for non-root service user
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100440 }, { currentUid: 999, credentialsDir: systemdDir }), true)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100400 }, { currentUid: 999, credentialsDir: systemdDir }), true)
+  // Reject world-readable, writable, executable, or wrong parent directory
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100444 }, { currentUid: 999, credentialsDir: systemdDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100640 }, { currentUid: 999, credentialsDir: systemdDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100450 }, { currentUid: 999, credentialsDir: systemdDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100440 }, { currentUid: 999, credentialsDir: tmpDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100440 }, { currentUid: 999, credentialsDir: userDir }), false)
+  // Reject 0440 for explicit file, root process, or self-owned file
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100440 }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100440 }, { currentUid: 0, credentialsDir: systemdDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 999, mode: 0o100440 }, { currentUid: 999, credentialsDir: systemdDir }), false)
+  assert.equal(isCredentialModeAllowed({ uid: 0, mode: 0o100400 }, { currentUid: 0 }), true)
+})
+
+test('main.ts refuses mismatched regionUid or region key BEFORE migrating an outdated database', t => {
+  const root = mkdtempSync(join(tmpdir(), 'platform-main-precheck-'))
+  t.after(() => rmSync(root, { recursive: true, force: true }))
+  const dbPath = join(root, 'data', 'platform.db')
+  const backupDir = join(root, 'backups')
+  const webDir = join(root, 'web')
+  mkdirSync(join(root, 'data'), { recursive: true })
+  mkdirSync(webDir, { recursive: true })
+
+  const oldDb = openPlatformDatabase(dbPath, 34)
+  initializeRegion(oldDb, { uid: 'real-region', name: '原地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  oldDb.prepare("INSERT INTO people_key_state (singleton, key_id, changed_at) VALUES (1, 'deadbeef', 1)").run()
+  oldDb.close()
+
+  const mainJs = join(process.cwd(), 'dist', 'src', 'server', 'main.js')
+  const makeCfg = (regionUid: string) => {
+    const p = join(root, `cfg-${regionUid}.json`)
+    writeFileSync(p, JSON.stringify({
+      regionUid, trustedOrigin: 'https://precheck.invalid', listen: { host: '127.0.0.1', port: 54_321 },
+      database: dbPath, webDirectory: webDir, sessionTtlHours: 8,
+      backup: { directory: backupDir, intervalHours: 24, retention: 2 },
+      bureau: { archive: false, collect: false, schools: false, registryAuth: false },
+      hr: true, travel: { enabled: false, integration: false }, fund: { enabled: false },
+      invoices: null, licensing: { enforcement: false, claimKeys: {} },
+    }))
+    return p
+  }
+
+  // Case 1: wrong regionUid in config (with a key matching the wrong regionUid) must fail BEFORE upgrading v34 -> v35
+  const wrongRegionCreds = credentials(t, { [credentialNames.regionKey]: generateRegionKeyLine('wrong-region') })
+  const wrongRegionRun = spawnSync(process.execPath, [mainJs, '--config', makeCfg('wrong-region'), '--migrate'], {
+    env: { ...process.env, CREDENTIALS_DIRECTORY: wrongRegionCreds }, encoding: 'utf8', timeout: 10_000,
+  })
+  assert.notEqual(wrongRegionRun.status, 0)
+  assert.match(wrongRegionRun.stderr, /another region/)
+  assert.equal(recordedMigrationVersion(dbPath), 34)
+  assert.equal(existsSync(backupDir), false)
+
+  // Case 2: right regionUid, wrong region key must also fail BEFORE upgrading v34 -> v35
+  const wrongKeyCreds = credentials(t, { [credentialNames.regionKey]: generateRegionKeyLine('real-region') })
+  const wrongKeyRun = spawnSync(process.execPath, [mainJs, '--config', makeCfg('real-region'), '--migrate'], {
+    env: { ...process.env, CREDENTIALS_DIRECTORY: wrongKeyCreds }, encoding: 'utf8', timeout: 10_000,
+  })
+  assert.notEqual(wrongKeyRun.status, 0)
+  assert.match(wrongKeyRun.stderr, /key id does not match/)
+  assert.equal(recordedMigrationVersion(dbPath), 34)
+  assert.equal(existsSync(backupDir), false)
+})
+
+test('backup service incrementally mirrors attachment directories alongside SQLite backups for full restore', t => {
+  const root = mkdtempSync(join(tmpdir(), 'platform-backup-attachments-'))
+  const dbPath = join(root, 'data', 'platform.db')
+  const attDir = join(root, 'data', 'attachments')
+  const invAttDir = join(root, 'data', 'invoice-attachments')
+  const backupDir = join(root, 'backups')
+  mkdirSync(join(attDir, 's1', 'ab'), { recursive: true })
+  mkdirSync(join(invAttDir, 'web'), { recursive: true })
+  writeFileSync(join(attDir, 's1', 'ab', 'abcdef1234'), Buffer.from('%PDF-1.4 sample-hr'))
+  writeFileSync(join(attDir, 's1', 'ab', 'partial.tmp-999'), Buffer.from('ignore-me'))
+  writeFileSync(join(invAttDir, 'web', 'att_001.pdf'), Buffer.from('%PDF-1.4 sample-inv'))
+
+  const db = openPlatformDatabase(dbPath, 1)
+  t.after(() => { db.close(); rmSync(root, { recursive: true, force: true }) })
+  let clock = Date.parse('2026-11-20T01:00:00Z')
+  const svc = createBackupService(db, {
+    directory: backupDir, intervalHours: 24, retention: 1, now: () => clock,
+    attachmentDirs: [
+      { name: 'attachments', directory: attDir },
+      { name: 'invoice-attachments', directory: invAttDir },
+    ],
+  })
+
+  svc.runNow('manual')
+  const hrMirror = join(backupDir, 'files', 'attachments', 's1', 'ab', 'abcdef1234')
+  const invMirror = join(backupDir, 'files', 'invoice-attachments', 'web', 'att_001.pdf')
+  assert.equal(readFileSync(hrMirror, 'utf8'), '%PDF-1.4 sample-hr')
+  assert.equal(readFileSync(invMirror, 'utf8'), '%PDF-1.4 sample-inv')
+  assert.equal(existsSync(join(backupDir, 'files', 'attachments', 's1', 'ab', 'partial.tmp-999')), false)
+
+  // Add a second attachment and run again with retention=1: old DB backup is pruned, both attachments remain mirrored
+  clock += 60_000
+  writeFileSync(join(attDir, 's1', 'ab', 'second5678'), Buffer.from('%PDF-1.4 second-hr'))
+  svc.runNow('manual')
+  const st = svc.status()
+  assert.equal(st.file_count, 1)
+  assert.deepEqual(
+    st.attachment_mirrors?.map(m => [m.name, m.file_count]),
+    [['attachments', 2], ['invoice-attachments', 1]],
+  )
+  assert.equal(readFileSync(join(backupDir, 'files', 'attachments', 's1', 'ab', 'second5678'), 'utf8'), '%PDF-1.4 second-hr')
 })

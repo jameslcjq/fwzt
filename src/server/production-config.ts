@@ -114,6 +114,26 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
   return config
 }
 
+export interface CredentialStat {
+  mode: number
+  uid: number
+}
+
+// Explicit files, root processes and self-owned files must never grant group/other bits.
+// For non-root services reading from systemd LoadCredential= ($CREDENTIALS_DIRECTORY), systemd grants read-only
+// access to root-owned credentials via a POSIX ACL (u:<service>:r--), which stat() reflects in the group read bit
+// (0440) inside a root-owned non-world-accessible, non-group-writable directory (e.g. 0550/0500/0750).
+export function isCredentialModeAllowed(
+  file: CredentialStat,
+  options: { currentUid?: number; credentialsDir?: CredentialStat } = {},
+): boolean {
+  if (!options.credentialsDir || options.currentUid === undefined || options.currentUid === 0 || file.uid === options.currentUid) {
+    return (file.mode & 0o077) === 0
+  }
+  const dir = options.credentialsDir
+  return dir.uid === 0 && (dir.mode & 0o027) === 0 && file.uid === 0 && (file.mode & 0o237) === 0
+}
+
 // Reads one secret from the credentials directory. Secrets are never logged; errors name only the credential.
 export function readCredential(directory: string, name: string, required: true): string
 export function readCredential(directory: string, name: string, required: false): string | undefined
@@ -125,7 +145,12 @@ export function readCredential(directory: string, name: string, required: boolea
     return undefined
   }
   if (!info.isFile()) throw new ConfigError('Credential is not a file: ' + name)
-  if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) throw new ConfigError('Credential must not be readable by group or others: ' + name)
+  if (process.platform !== 'win32') {
+    const dirInfo = statSync(directory)
+    if (!isCredentialModeAllowed(info, { currentUid: process.getuid?.(), credentialsDir: dirInfo })) {
+      throw new ConfigError('Credential must not be readable by group or others: ' + name)
+    }
+  }
   const value = readFileSync(file, 'utf8').replace(/\r?\n$/, '')
   if (!value || /[\r\n]/.test(value)) throw new ConfigError('Credential must be one non-empty line: ' + name)
   return value

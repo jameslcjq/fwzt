@@ -1,5 +1,6 @@
-import { existsSync, mkdirSync, readdirSync, statSync, unlinkSync } from 'node:fs'
-import { join, resolve } from 'node:path'
+import { randomUUID } from 'node:crypto'
+import { copyFileSync, existsSync, mkdirSync, readdirSync, renameSync, statSync, unlinkSync } from 'node:fs'
+import { dirname, join, relative, resolve } from 'node:path'
 import type { PlatformDatabase } from './database.js'
 
 export type BackupReason = 'manual' | 'scheduled' | 'startup'
@@ -9,15 +10,22 @@ export interface ExtraBackupDatabase {
   db: PlatformDatabase
 }
 
+export interface AttachmentBackupDir {
+  name: string
+  directory: string
+}
+
 export interface BackupOptions {
   directory: string
   intervalHours: number
   retention: number
   now: () => number
   extraDatabases?: readonly ExtraBackupDatabase[]
+  attachmentDirs?: readonly AttachmentBackupDir[]
 }
 
 export interface BackupFile { name: string; size: number; created_at: string }
+export interface AttachmentMirrorStatus { name: string; file_count: number; total_bytes: number; last_synced_at: string | null }
 
 const prefix = 'platform-backup-'
 const extension = '.sqlite'
@@ -38,13 +46,80 @@ export function createBackupService(db: PlatformDatabase, options: BackupOptions
   }
   const directory = resolve(options.directory)
   const extraDatabases = options.extraDatabases ?? []
+  const seenExtras = new Set<string>()
   for (const extra of extraDatabases) {
-    if (!/^[a-z0-9_-]{1,32}$/i.test(extra.name)) throw new Error('Invalid extra backup database name')
+    if (!/^[a-z0-9_-]{1,32}$/i.test(extra.name) || seenExtras.has(extra.name)) throw new Error('Invalid extra backup database name')
+    seenExtras.add(extra.name)
     if (extra.db.memory === false && resolve(options.directory) === resolve(extra.db.name, '..')) {
       throw new Error('The backup directory must not be the live database directory')
     }
   }
+  const attachmentDirs = (options.attachmentDirs ?? []).map(item => ({ name: item.name, directory: resolve(item.directory) }))
+  const seenAttachmentNames = new Set<string>()
+  for (const item of attachmentDirs) {
+    if (!/^[a-z0-9_-]{1,32}$/i.test(item.name) || seenAttachmentNames.has(item.name)) throw new Error('Invalid attachment backup directory name')
+    seenAttachmentNames.add(item.name)
+    const relFromBackup = relative(directory, item.directory)
+    const relToBackup = relative(item.directory, directory)
+    if (relFromBackup === '' || (!relFromBackup.startsWith('..') && relFromBackup !== '') || (!relToBackup.startsWith('..') && relToBackup !== '')) {
+      throw new Error('The backup directory must not overlap an attachment directory')
+    }
+  }
   let running = false
+  const mirrorSyncedAt = new Map<string, string>()
+
+  function mirrorRoot(name: string) {
+    return join(directory, 'files', name)
+  }
+
+  function walkRegularFiles(rootDir: string, currentDir = rootDir): { fullPath: string; relPath: string; size: number }[] {
+    if (!existsSync(currentDir)) return []
+    const out: { fullPath: string; relPath: string; size: number }[] = []
+    for (const entry of readdirSync(currentDir, { withFileTypes: true })) {
+      if (entry.name.includes('.tmp-')) continue
+      const fullPath = join(currentDir, entry.name)
+      if (entry.isDirectory()) {
+        out.push(...walkRegularFiles(rootDir, fullPath))
+      } else if (entry.isFile()) {
+        const info = statSync(fullPath)
+        out.push({ fullPath, relPath: relative(rootDir, fullPath), size: info.size })
+      }
+    }
+    return out
+  }
+
+  function syncAttachmentMirrors(syncTimeIso: string) {
+    for (const item of attachmentDirs) {
+      const targetRoot = mirrorRoot(item.name)
+      mkdirSync(targetRoot, { recursive: true })
+      for (const file of walkRegularFiles(item.directory)) {
+        const dest = join(targetRoot, file.relPath)
+        if (existsSync(dest)) {
+          const existing = statSync(dest)
+          if (existing.isFile() && existing.size === file.size) continue
+        }
+        mkdirSync(dirname(dest), { recursive: true })
+        const temp = dest + '.tmp-' + randomUUID()
+        try {
+          copyFileSync(file.fullPath, temp)
+          renameSync(temp, dest)
+        } catch (error) {
+          try { if (existsSync(temp)) unlinkSync(temp) } catch { /* ignore temp cleanup */ }
+          throw error
+        }
+      }
+      mirrorSyncedAt.set(item.name, syncTimeIso)
+    }
+  }
+
+  function attachmentMirrorStatuses(): AttachmentMirrorStatus[] {
+    return attachmentDirs.map(item => {
+      const targetRoot = mirrorRoot(item.name)
+      const list = walkRegularFiles(targetRoot)
+      const totalBytes = list.reduce((sum, f) => sum + f.size, 0)
+      return { name: item.name, file_count: list.length, total_bytes: totalBytes, last_synced_at: mirrorSyncedAt.get(item.name) ?? null }
+    })
+  }
 
   function filesForPrefix(filePrefix: string): BackupFile[] {
     if (!existsSync(directory)) return []
@@ -83,12 +158,14 @@ export function createBackupService(db: PlatformDatabase, options: BackupOptions
       const list = extraFiles(extra.name)
       return { name: extra.name, file_count: list.length, last_backup_at: list[0]?.created_at ?? null, files: list.slice(0, 20) }
     })
+    const mirrors = attachmentMirrorStatuses()
     return {
       running, interval_hours: options.intervalHours, retention_count: options.retention, file_count: all.length,
       last_backup_at: latest?.created_at ?? null,
       next_backup_due_at: latest ? new Date(Date.parse(latest.created_at) + options.intervalHours * 3_600_000).toISOString() : null,
       files: all.slice(0, 20),
       ...(extras.length ? { extra_databases: extras } : {}),
+      ...(mirrors.length ? { attachment_mirrors: mirrors } : {}),
     }
   }
 
@@ -111,6 +188,7 @@ export function createBackupService(db: PlatformDatabase, options: BackupOptions
         extra.db.prepare('VACUUM INTO ?').run(extraTarget)
         written.push(extraTarget)
       }
+      syncAttachmentMirrors(new Date(options.now()).toISOString())
       prune()
       const info = statSync(target)
       return { name, size: info.size, created_at: info.mtime.toISOString() }

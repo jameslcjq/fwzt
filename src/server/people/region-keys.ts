@@ -2,6 +2,7 @@ import { createHash, hkdfSync, randomBytes, timingSafeEqual } from 'node:crypto'
 import { readFileSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PlatformDatabase } from '../database.js'
+import { isCredentialModeAllowed } from '../production-config.js'
 import { decryptIdentityNumber } from './identity-cipher.js'
 import { identityNumberDigest } from './identity-number.js'
 import { assertKeyId } from './key-state.js'
@@ -52,8 +53,11 @@ export function loadRegionKeys(source: RegionKeySource): PersonKeys & { check: s
   if (!path) throw new Error('No region key location was provided')
   const info = statSync(path)
   if (!info.isFile()) throw new Error('The region key location is not a file')
-  if (process.platform !== 'win32' && (info.mode & 0o077) !== 0) {
-    throw new Error('The region key file must not be readable by group or others')
+  if (process.platform !== 'win32') {
+    const dirInfo = !source.file && source.credentialsDirectory ? statSync(source.credentialsDirectory) : undefined
+    if (!isCredentialModeAllowed(info, { currentUid: process.getuid?.(), credentialsDir: dirInfo })) {
+      throw new Error('The region key file must not be readable by group or others')
+    }
   }
   const { master, check } = parseRegionKeyLine(readFileSync(path, 'utf8'), source.regionUid)
   return { ...deriveRegionKeys(master, source.regionUid), check }

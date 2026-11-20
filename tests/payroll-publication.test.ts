@@ -116,3 +116,20 @@ test('an employment record that starts after month end or has ended is not used'
   assert.throws(() => buildPersonnelSnapshot(db, school, '2026-10', now), /尚未核实/)
   assert.throws(() => buildPersonnelSnapshot(db, school, '2026-11', now), /虚构乙 的期间人员状态尚未核实/)
 })
+
+test('a new hire whose confirmed employment starts after the snapshot month is excluded from earlier snapshots instead of failing the batch', t => {
+  const { db, person, record } = setup(t)
+  record(person('虚构甲'), 'basic', { 姓名: '虚构甲', 身份证号码: alice })
+  record(person('虚构乙'), 'basic', { 姓名: '虚构乙', 身份证号码: bob })
+  record(person('虚构甲'), 'employment', { 人员状态: '在职' }, { validFrom: '2020-01-01' })
+  // 虚构乙 joins in November 2026
+  record(person('虚构乙'), 'employment', { 人员状态: '在职' }, { validFrom: '2026-11-01' })
+
+  const oct = buildPersonnelSnapshot(db, school, '2026-10', now)
+  assert.equal(oct.asOf, '2026-10-31')
+  assert.deepEqual(oct.rows.map(r => [r.name, r.status]), [['虚构甲', '在职']])
+
+  const nov = buildPersonnelSnapshot(db, school, '2026-11', now)
+  assert.equal(nov.asOf, '2026-11-30')
+  assert.deepEqual(nov.rows.map(r => [r.name, r.status]), [['虚构乙', '在职'], ['虚构甲', '在职']])
+})

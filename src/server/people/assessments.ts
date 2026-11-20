@@ -113,25 +113,38 @@ export function createAssessments(db: PlatformDatabase, now: () => number) {
         if (!members.has(item.personUid)) throw new Error('人员不在本校或已退休，不参加本年度考核')
       }
       // The cap is a percentage of the eligible staff (default 30, editable 0..100).
+      // Validate optimistic revisions and check the batch's NET final excellent count before writing so swapping
+      // one person down and another up in the same submission never depends on item ordering.
       const total = members.size
       const cap = Math.floor((config?.excellent_cap ?? defaultExcellentCap) / 100 * total)
-      let excellentNow = db.prepare<[string, number], { n: number }>("SELECT count(*) AS n FROM hr_assessments WHERE school_uid = ? AND year = ? AND grade = '优秀'").get(schoolUid, year)?.n ?? 0
-      let changed = 0, unchanged = 0
+      const excellentNow = db.prepare<[string, number], { n: number }>("SELECT count(*) AS n FROM hr_assessments WHERE school_uid = ? AND year = ? AND grade = '优秀'").get(schoolUid, year)?.n ?? 0
+      let excellentDelta = 0
+      let unchanged = 0
+      const planned: {
+        item: AssessmentInput
+        remark: string | null
+        current: { assessment_uid: string; grade: string; remark: string | null; revision: number } | undefined
+      }[] = []
       for (const item of items) {
         const remark = item.remark?.trim() || null
         const current = find.get(schoolUid, item.personUid, year)
         if (item.baseRevision !== undefined && item.baseRevision !== (current?.revision ?? 0)) throw new AssessmentConflictError('考核已被他人修改，请刷新后重新核对')
+        if (current && current.grade === item.grade && current.remark === remark) { unchanged += 1; continue }
         const wasExcellent = current?.grade === '优秀'
         const willBeExcellent = item.grade === '优秀'
-        if (current && current.grade === item.grade && current.remark === remark) { unchanged += 1; continue }
-        const nextExcellent = excellentNow - (wasExcellent ? 1 : 0) + (willBeExcellent ? 1 : 0)
-        if (nextExcellent > cap) {
-          const pct = config?.excellent_cap ?? defaultExcellentCap
-          if (cap === 0 && total > 0 && pct > 0) {
-            throw new Error(`优秀人数不能超过上限（0 人）：本校应考核 ${total} 人，按当前 ${pct}% 比例向下取整折算为 0 人；若中心校或教育局已分配优秀名额，请先在“优秀比例”中调高比例`)
-          }
-          throw new Error(`优秀人数不能超过上限（${cap} 人），当前已达 ${excellentNow} 人`)
+        excellentDelta += (willBeExcellent ? 1 : 0) - (wasExcellent ? 1 : 0)
+        planned.push({ item, remark, current })
+      }
+      const finalExcellent = excellentNow + excellentDelta
+      if (finalExcellent > cap) {
+        const pct = config?.excellent_cap ?? defaultExcellentCap
+        if (cap === 0 && total > 0 && pct > 0) {
+          throw new Error(`优秀人数不能超过上限（0 人）：本校应考核 ${total} 人，按当前 ${pct}% 比例向下取整折算为 0 人；若中心校或教育局已分配优秀名额，请先在“优秀比例”中调高比例`)
         }
+        throw new Error(`优秀人数不能超过上限（${cap} 人），当前已达 ${excellentNow} 人`)
+      }
+      let changed = 0
+      for (const { item, remark, current } of planned) {
         const revision = (current?.revision ?? 0) + 1
         const uid = current?.assessment_uid ?? 'asm_' + randomUUID()
         const after = { year, grade: item.grade, remark, revision }
@@ -144,7 +157,6 @@ export function createAssessments(db: PlatformDatabase, now: () => number) {
         }
         db.prepare('INSERT INTO hr_assessment_events (event_uid, assessment_uid, revision, before_json, after_json, actor_account_uid, actor_name, recorded_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)')
           .run('asme_' + randomUUID(), uid, revision, current ? JSON.stringify({ year, grade: current.grade, remark: current.remark, revision: current.revision }) : null, JSON.stringify(after), actor.accountUid, actor.name, stamp)
-        excellentNow = nextExcellent
         changed += 1
       }
       return { changed, unchanged }
