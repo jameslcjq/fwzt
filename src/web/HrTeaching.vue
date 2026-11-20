@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import QrCodeBox from './QrCodeBox.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
@@ -646,8 +647,13 @@ onMounted(() => { void run(load) })
     <SidePanel v-if="selfLink.open" title="教师自助任课填报与档案查询链接" @close="selfLink.open = false">
       <div class="panel-stack">
         <p class="hint-text">
-          将下方链接发到学校教师群，教师输入<strong>本人 18 位身份证号码</strong>即可进入“本学期任课填报”，添加本人多条任课记录后<strong>直接自动入库</strong>；如教师核对发现填错，可由人事在本页面点击该教师“修改任课”调整。
+          将下方链接发到学校教师群，教师输入<strong>本人姓名和身份证号码后 6 位</strong>即可进入“本学期任课填报”，添加本人多条任课记录后<strong>直接自动入库</strong>；如教师核对发现填错，可由人事在本页面点击该教师“修改任课”调整。
         </p>
+        <QrCodeBox
+          :url="selfServiceUrl"
+          caption="教师微信或手机扫码即可自助填报本学期任课与查询档案"
+          download-name="教师自助任课填报二维码"
+        />
         <label class="ui-field">
           <span>学校专属自助链接</span>
           <ElInput :model-value="selfServiceUrl" readonly />

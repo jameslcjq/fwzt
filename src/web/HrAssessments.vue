@@ -369,27 +369,18 @@ onBeforeUnmount(() => {
     <!-- 顶部栏：年度切换 + 统计概览 + 预览/导出 + 定稿 -->
     <div class="top-bar">
       <div class="year-switcher">
-        <span class="year-label">考核年度</span>
-        <div class="year-pills" role="tablist" aria-label="快捷切换考核年度">
-          <button
-            v-for="opt in yearOptions"
-            :key="opt.year"
-            type="button"
-            class="year-pill"
-            :class="{ active: year === opt.year, finalized: opt.finalized }"
-            :disabled="busy"
-            @click="switchYear(opt.year)"
-          >
-            <span>{{ opt.year }} 年度</span>
-            <small v-if="opt.finalized" class="year-pill-tag is-fin">已定稿</small>
-            <small v-else-if="opt.isDefault" class="year-pill-tag is-cur">当前应考</small>
-            <small v-else-if="opt.gradedCount > 0" class="year-pill-tag">{{ opt.gradedCount }}人</small>
-          </button>
-        </div>
-        <form class="year-form" @submit.prevent="run(load)">
-          <ElInput id="assessment-year" v-model.number="year" type="number" min="2000" max="2200" :disabled="busy" style="width: 5.5rem" size="small" />
-          <ElButton size="small" native-type="submit" :disabled="busy">跳转</ElButton>
-        </form>
+        <label for="assessment-year" class="year-label">考核年度</label>
+        <select
+          id="assessment-year"
+          class="year-select"
+          :value="year"
+          :disabled="busy"
+          @change="switchYear(Number(($event.target as HTMLSelectElement).value))"
+        >
+          <option v-for="opt in yearOptions" :key="opt.year" :value="opt.year">
+            {{ opt.year }} 年度{{ opt.finalized ? '（已定稿' + (opt.gradedCount > 0 ? ' · ' + opt.gradedCount + '人' : '') + '）' : opt.isDefault ? '（当前应考' + (opt.gradedCount > 0 ? ' · 已评' + opt.gradedCount + '人' : '') + '）' : opt.gradedCount > 0 ? '（已评' + opt.gradedCount + '人）' : '' }}
+          </option>
+        </select>
       </div>
 
       <div v-if="summary" class="stat-pills">
@@ -700,6 +691,18 @@ onBeforeUnmount(() => {
   font-size: 0.875rem;
   font-weight: 600;
   color: #374151;
+}
+
+.year-select {
+  min-height: 32px;
+  padding: 0.25rem 0.65rem;
+  font: inherit;
+  font-size: 0.875rem;
+  color: #1f2937;
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  cursor: pointer;
 }
 
 .stat-pills {

@@ -37,8 +37,8 @@ function submit() {
     formError.value = '请完整填写密码。'
     return
   }
-  if ([...replacement.value].length < 15 || new TextEncoder().encode(replacement.value).length > 72) {
-    formError.value = '新密码至少 15 个字符，最多 72 个 UTF-8 字节。'
+  if ([...replacement.value].length < 8 || new TextEncoder().encode(replacement.value).length > 72) {
+    formError.value = '新密码至少 8 个字符，最多 72 个 UTF-8 字节。'
     return
   }
   if (replacement.value !== confirmation.value) {
@@ -71,7 +71,7 @@ function submit() {
           <label for="portal-new">新密码</label>
           <ElInput id="portal-new" v-model="replacement" type="password" autocomplete="new-password"
             aria-describedby="password-rules" required :disabled="busy" />
-          <small id="password-rules">至少 15 个字符，最多 72 个 UTF-8 字节。</small>
+          <small id="password-rules">至少 8 个字符，最多 72 个 UTF-8 字节。</small>
         </div>
         <div class="ui-field">
           <label for="portal-confirm">确认新密码</label>

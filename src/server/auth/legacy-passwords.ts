@@ -8,7 +8,7 @@ const bcryptFormat = /^\$2[aby]\$(?:0[4-9]|[12][0-9]|3[01])\$[./A-Za-z0-9]{53}$/
 const derive = promisify(pbkdf2)
 
 export function isValidNewPassword(password: string): boolean {
-  return Buffer.byteLength(password, 'utf8') <= 72 && [...password].length >= 15
+  return Buffer.byteLength(password, 'utf8') <= 72 && [...password].length >= 8
 }
 
 export function hashNewPassword(password: string): Promise<string> {

@@ -85,7 +85,7 @@ async function setup(t: TestContext) {
   const session = await startSession(db, 'hr1', password, now, day)
   assert.ok(session)
   const hrHeaders = { Cookie: '__Host-platform_session=' + session.token, Origin: origin, 'Content-Type': 'application/json' }
-  return { db, app, hrHeaders, person1 }
+  return { db, app, hrHeaders, person1, keys, regionUid }
 }
 
 test('teacher self-service link management, identity query, pending modifications, and HR approval/rejection', async t => {
@@ -120,14 +120,21 @@ test('teacher self-service link management, identity query, pending modification
   assert.equal(wrongNameRes.status, 400)
   assert.match((wrongNameRes.body as { message: string }).message, /姓名与身份证号码不匹配/)
 
-  // 4. Query succeeds for active teacher of the school with ONLY identity number (lowercase 'x' normalized automatically)
-  const queryRes = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+  // 4. Query rejects missing name, and succeeds with name + last 6 digits (lowercase 'x' normalized, identity masked in response)
+  const noNameRes = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
     slug: settings.slug, identity: aliceId.toLowerCase(),
   }))
+  assert.equal(noNameRes.status, 400)
+
+  const queryRes = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+    slug: settings.slug, name: '虚构甲', identity: aliceId.slice(-6).toLowerCase(),
+  }))
   assert.equal(queryRes.status, 200)
-  const queried = queryRes.body as { personUid: string; name: string; records: { kind: string; values: Record<string, unknown> }[] }
+  const queried = queryRes.body as { personUid: string; name: string; identity: string; records: { kind: string; values: Record<string, unknown> }[] }
   assert.equal(queried.personUid, person1)
+  assert.ok(queried.identity.includes('********'), 'self-service response must mask full identity number')
   assert.equal(queried.records.length, 1)
+  assert.ok(String(queried.records[0].values.身份证号码).includes('********'))
   assert.equal(queried.records[0].values.联系电话, '13800000001')
 
   // 5. Teacher cannot modify locked fields (姓名, 身份证号码) or locked kinds (employment, appointment)
@@ -485,4 +492,52 @@ test('P2-10: approving a request targeting a voided record fails without resurre
   assert.equal(batch.body.failures.length, 1)
   const bAfter = JSON.parse(db.prepare<[], string>("SELECT values_json FROM hr_records WHERE record_uid = 'basic-b'").pluck().get()!)
   assert.equal(bAfter.联系电话, '13900001234')
+})
+
+test('self-service name + last-6 verification: lockout after 5 failures and disambiguation on rare collision', async t => {
+  const { db, app, hrHeaders, keys, regionUid } = await setup(t)
+  const settingsRes = await request(app, 'GET', '/api/schools/s1/self-service/settings', hrHeaders)
+  const slug = (settingsRes.body as { slug: string }).slug
+
+  // 5 consecutive wrong last-6 attempts for 虚构甲 trigger a 15-minute per-person lockout (429)
+  for (let i = 0; i < 5; i++) {
+    const res = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+      slug, name: '虚构甲', identity: '00000' + i,
+    }))
+    assert.equal(res.status, 400)
+  }
+  const locked = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+    slug, name: '虚构甲', identity: aliceId.slice(-6),
+  }))
+  assert.equal(locked.status, 429)
+  assert.match(String((locked.body as { message?: string }).message), /15 分钟/)
+
+  // Add two same-name teachers with identical last-6 digits -> last-6 asks for full 18, full 18 succeeds
+  const idDup1 = '11010119910506001X'
+  const idDup2 = '11010219920506001X'
+  const now = Date.parse('2026-11-19T00:00:00Z')
+  importPeople(
+    db,
+    {
+      regionUid,
+      rows: [
+        { source: { system: 'fixture', table: 'people', id: 'dup1' }, schoolSource: school('1'), name: '重名师', identity: idDup1 },
+        { source: { system: 'fixture', table: 'people', id: 'dup2' }, schoolSource: school('1'), name: '重名师', identity: idDup2 },
+      ],
+    },
+    keys,
+    now,
+    'fixture',
+  )
+  const collide = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+    slug, name: '重名师', identity: '06001x',
+  }))
+  assert.equal(collide.status, 400)
+  assert.match(String((collide.body as { message?: string }).message), /完整 18 位/)
+
+  const disambiguated = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
+    slug, name: '重名师', identity: idDup2,
+  }))
+  assert.equal(disambiguated.status, 200)
+  assert.equal((disambiguated.body as { identity: string }).identity, '110102********001X')
 })

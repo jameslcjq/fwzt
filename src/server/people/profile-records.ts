@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { decryptIdentityNumber, encryptIdentityNumber } from './identity-cipher.js'
 import { normalizeIdentityNumber, identityNumberDigest } from './identity-number.js'
+import { cstYear } from './payroll-settings.js'
 import { assertKeyId } from './key-state.js'
 import type { PersonKeys } from './person-import.js'
 import { canonical, hashRecord, validateRecord, type ProfileRecordData } from './profile-rules.js'
@@ -162,6 +163,23 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
           if (!normalized.ok || identityNumberDigest(normalized.value, options.keys.digestKey) !== holder.identity_digest) throw new Error('姓名证件变更须使用身份更正流程')
         }
         if (records.some(record => record.kind === 'basic' && record.recordUid !== recordUid)) throw new Error('基本资料只能维护一份')
+        // Preserve hidden legacy fields when omitted by everyday forms, and track 工作年限核定年份 for annual +1.
+        if (old) {
+          for (const keep of ['财政单位编码', '单位名称'] as const) {
+            if (data.values[keep] === undefined && old.values[keep] !== undefined) data.values[keep] = old.values[keep]
+          }
+        }
+        const nextYears = data.values.工作年限 == null ? '' : String(data.values.工作年限).trim()
+        const prevYears = old?.values.工作年限 == null ? '' : String(old.values.工作年限).trim()
+        if (nextYears) {
+          if (nextYears !== prevYears && !data.values.工作年限核定年份) {
+            data.values.工作年限核定年份 = String(cstYear(now))
+          } else if (!data.values.工作年限核定年份 && old?.values.工作年限核定年份) {
+            data.values.工作年限核定年份 = old.values.工作年限核定年份
+          }
+        } else {
+          delete data.values.工作年限核定年份
+        }
       }
       if (data.kind === 'credential' && data.status === 'voided' &&
           records.some(record => record.kind === 'registration' && record.status !== 'voided' && record.values.资格记录号 === recordUid)) {
@@ -365,5 +383,47 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
     }).immediate()
   }
 
-  return { list, versions, write, correctIdentity, transferOut }
+  // Removes a person from this school (e.g. mistyped/test entry or departed when the other school is not on the platform):
+  // ends their active school affiliation (releasing their identity number) and voids their non-voided records at this
+  // school while keeping immutable version and event history intact.
+  function removePerson(
+    schoolUid: string,
+    actor: Actor,
+    personUid: string,
+    input: { reason?: unknown },
+    now: number,
+  ) {
+    const reason = typeof input.reason === 'string' ? input.reason.trim() : ''
+    if (!reason || reason.length > 500) throw new Error('请填写删除原因（500 字以内）')
+    if (/(?:^|[^\d])\d{17}[\dXx](?!\d)/.test(reason)) throw new Error('删除原因中不能包含疑似身份证号码')
+
+    return db.transaction(() => {
+      const holder = person.get(schoolUid, personUid)
+      if (!holder) throw new Error('本校人员不存在或已移出')
+      const liveRecords = byPerson.all(schoolUid, personUid).map(decode).filter(r => r.status !== 'voided')
+      const stamp = new Date(now).toISOString()
+      for (const old of liveRecords) {
+        const revision = old.revision + 1
+        const before = {
+          personUid: old.personUid, recordUid: old.recordUid, revision: old.revision, kind: old.kind,
+          attachments: old.attachments, values: old.values, validFrom: old.validFrom, validTo: old.validTo,
+          datePrecision: old.datePrecision, status: old.status, basis: old.basis, source: old.source,
+        }
+        const after = { ...before, revision, status: 'voided' as const, basis: '删除人员：' + reason }
+        db.prepare('UPDATE hr_records SET revision = ?, status = ?, basis = ? WHERE record_uid = ? AND school_uid = ?')
+          .run(revision, 'voided', after.basis, old.recordUid, schoolUid)
+        db.prepare(`INSERT INTO hr_record_versions (event_uid, record_uid, revision, before_json, after_json, actor_account_uid, actor_name, request_uid, recorded_at, payload_hash)
+          VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`)
+          .run(randomUUID(), old.recordUid, revision, JSON.stringify(canonical(before)), JSON.stringify(canonical(after)), actor.accountUid, actor.name, stamp, hashRecord(after))
+      }
+      db.prepare(
+        'UPDATE people_school_affiliations SET valid_until = CASE WHEN ? > valid_from THEN ? ELSE valid_from + 1 END WHERE person_uid = ? AND school_uid = ? AND valid_until IS NULL',
+      ).run(now, now, personUid, schoolUid)
+      db.prepare('INSERT INTO people_events (person_uid, action, actor, occurred_at, detail) VALUES (?, ?, ?, ?, ?)')
+        .run(personUid, 'end_affiliation', actor.name, now, JSON.stringify({ school_uid: schoolUid, action: 'remove_person', reason }))
+      return { personUid, name: holder.name, voidedRecords: liveRecords.length }
+    }).immediate()
+  }
+
+  return { list, versions, write, correctIdentity, transferOut, removePerson }
 }

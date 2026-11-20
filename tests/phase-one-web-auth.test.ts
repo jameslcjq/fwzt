@@ -237,7 +237,7 @@ test('password change rejects short, oversized and reused credentials and accept
   const cookie = sessionCookie(login.headers.get('set-cookie'))
   const headers = { ...jsonHeaders, Cookie: cookie }
   for (const [candidate, error] of [
-    ['课'.repeat(14), 'invalid_new_password'],
+    ['课'.repeat(7), 'invalid_new_password'],
     ['课'.repeat(25), 'invalid_new_password'],
     [password, 'password_reused'],
   ] as const) {

@@ -28,8 +28,8 @@ export function createAssessments(db: PlatformDatabase, now: () => number) {
   // Latest known employment status in THIS school decides who is excluded; a person with no employment record is still assessed.
   const retiredBy = (schoolUid: string, personUid: string) => {
     for (const row of stamps.all(schoolUid, personUid)) {
-      const status = String((JSON.parse(row.values_json) as Record<string, unknown>)['人员状态'] ?? '')
-      if (status.includes('退休')) return true
+      const status = String((JSON.parse(row.values_json) as Record<string, unknown>)['人员状态'] ?? '').trim()
+      if (status.includes('退休') || status === '调出' || status === '其他') return true
       if (status) return false
     }
     return false
@@ -223,8 +223,6 @@ export function createAssessments(db: PlatformDatabase, now: () => number) {
 
     const yearSet = new Set<number>([
       defaultYear,
-      defaultYear - 1,
-      defaultYear - 2,
       ...countsByYear.keys(),
       ...[...finalizedByYear.entries()].filter(([, fin]) => fin).map(([y]) => y),
       ...(activeYear && isAssessmentYear(activeYear) ? [activeYear] : []),

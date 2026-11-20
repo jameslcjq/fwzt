@@ -5,6 +5,8 @@ import { canManageBureauSchools } from '../bureau/school-registry.js'
 import type { PlatformDatabase } from '../database.js'
 import { createLookups, LookupError } from '../admin/lookups.js'
 import { createCustomFields, CustomFieldError } from '../people/custom-fields.js'
+import { createPayrollSettings, PayrollSettingError } from '../people/payroll-settings.js'
+import { financeHrFieldCatalog } from '../../shared/payroll.js'
 import { readSessionCookie } from './auth-routes.js'
 
 // 人事设置 for the platform and bureau administrators (2026-11-18): the region's custom HR fields (A9), the 对照表 (Q7),
@@ -13,6 +15,7 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   const router = express.Router()
   const fields = createCustomFields(db, now)
   const lookups = createLookups(db, now)
+  const payrollSettings = createPayrollSettings(db, now)
   const gate: RequestHandler = (request, response, next) => {
     response.set('Cache-Control', 'no-store')
     const cookie = readSessionCookie(request.headers.cookie)
@@ -29,7 +32,7 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   const status = { invalid: 400, conflict: 409, not_found: 404, in_use: 409 } as const
   const handle = (work: (request: Request, response: Response) => unknown): RequestHandler => (request, response, next) => {
     try { response.json(work(request, response) ?? { ok: true }) } catch (error) {
-      if (error instanceof CustomFieldError || error instanceof LookupError) response.status(status[error.code]).json({ error: error.code, message: error.message })
+      if (error instanceof CustomFieldError || error instanceof LookupError || error instanceof PayrollSettingError) response.status(status[error.code]).json({ error: error.code, message: error.message })
       else next(error)
     }
   }
@@ -44,7 +47,11 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   router.get('/custom-fields', handle(() => ({ fields: fields.list() })))
   router.post('/custom-fields', json, handle((request, response) => {
     const input = body(request)
-    const created = fields.create({ kind: input.kind, name: input.name, type: input.type, options: input.options, notes: input.notes, sortOrder: input.sortOrder }, actor(response))
+    const created = fields.create({
+      kind: input.kind, name: input.name, type: input.type, options: input.options,
+      lookupTableUid: input.lookupTableUid, lookupKeyColumn: input.lookupKeyColumn, lookupExportColumns: input.lookupExportColumns,
+      notes: input.notes, sortOrder: input.sortOrder,
+    }, actor(response))
     logSettingEvent('custom_field:' + created.fieldUid, 'create', { kind: created.kind, name: created.name, type: created.type }, actor(response))
     return created
   }))
@@ -75,6 +82,30 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   router.put('/lookups/:uid/rows', json, handle((request, response) => ({ rows: lookups.replaceRows(String(request.params.uid), body(request).rows, actor(response)) })))
   router.delete('/lookups/:uid', handle((request, response) => lookups.remove(String(request.params.uid), actor(response))))
   router.post('/lookups-import-desktop', json, handle((request, response) => ({ imported: lookups.importDesktopSeeds(request.body, actor(response)) })))
+
+  // Finance-visible HR fields and technical grade promotion reminder rules (migration 037).
+  router.get('/finance-hr-fields', handle(() => ({
+    catalog: financeHrFieldCatalog,
+    selected: payrollSettings.getFinanceVisibleHrFields(),
+  })))
+  router.put('/finance-hr-fields', json, handle((request, response) => {
+    const selected = payrollSettings.setFinanceVisibleHrFields(body(request).fields, {
+      accountUid: String(response.locals.accountUid ?? '') || null,
+      name: actor(response),
+    })
+    return { catalog: financeHrFieldCatalog, selected }
+  }))
+
+  router.get('/grade-promotion-rules', handle(() => ({
+    rules: payrollSettings.getGradePromotionRules(),
+  })))
+  router.put('/grade-promotion-rules', json, handle((request, response) => {
+    const rules = payrollSettings.setGradePromotionRules(body(request).rules, {
+      accountUid: String(response.locals.accountUid ?? '') || null,
+      name: actor(response),
+    })
+    return { rules }
+  }))
 
   // Region-wide terms: the same 学年 + 学期 in every active school. Existing ones are left as they are.
   router.get('/terms', handle(() => ({ terms: db.prepare<[], { schoolYear: string; termName: string; schools: number; active: number }>(`

@@ -10,6 +10,7 @@ import { chineseDate, styleRegisterSheet } from '../people/register-style.js'
 import { buildBasicInfoRegister } from '../people/basic-info-register.js'
 import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
+import { createPayrollLedger } from '../people/payroll-ledger.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
 import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
@@ -136,6 +137,32 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const { school, accountUid } = access(response)
       const own = bindings.ownPayroll(school, accountUid, options.identityKeys, publications)
       if (!own) { response.status(404).json({ error: 'not_bound', message: '你的账号还没有和本校人员对应，请联系学校人事办理' }); return }
+      if (hasPlatformMigration(db, 37)) {
+        const bound = db.prepare<[string, string], { identity_digest: string }>(`
+          SELECT p.identity_digest FROM auth_person_bindings b JOIN people_persons p ON p.person_uid = b.person_uid
+          WHERE b.account_uid = ? AND b.school_uid = ?
+        `).get(accountUid, school.schoolUid)
+        if (bound) {
+          const ledger = createPayrollLedger(db, { now: options.now, identityKeys: options.identityKeys })
+          const ledgerPeriods = ledger.ownPublishedPayroll(school.schoolUid, bound.identity_digest)
+          const covered = new Set(ledgerPeriods.map(p => p.period))
+          const ledgerItems = ledgerPeriods.flatMap(p =>
+            p.rows.map(r => ({
+              period: p.period,
+              publishedAt: p.publishedAt ?? '',
+              category: r.category,
+              batch: r.batch,
+              values: r.values,
+            })),
+          )
+          const merged = [
+            ...ledgerItems,
+            ...own.items.filter(item => !covered.has(item.period)),
+          ].sort((a, b) => b.period.localeCompare(a.period))
+          response.json({ name: own.name, items: merged })
+          return
+        }
+      }
       response.json(own)
     })
 
@@ -165,6 +192,12 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     const body = request.body as { reason?: unknown; date?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
     response.json(records.transferOut(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
+  })
+  router.post('/people/:personUid/remove', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    const { school, accountUid, accountName } = access(response)
+    const body = request.body as { reason?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    response.json(records.removePerson(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
   })
   router.get('/records/:recordUid/versions', gate.requireSchool(readers, 'hr'), (request, response) => {
     const { school, roles } = access(response)
@@ -604,6 +637,55 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
     return true
   }
 
+  // Per-person failure lockout to prevent brute-forcing 6-digit ID suffixes: 5 consecutive failures -> 15 min lock.
+  const FAIL_WINDOW_MS = 15 * 60_000
+  const FAIL_LOCK_MS = 15 * 60_000
+  const FAIL_LIMIT = 5
+  const personFailures = new Map<string, { stamps: number[]; lockedUntil: number }>()
+  const lockKeyOf = (schoolUid: string, rawName: unknown) => {
+    const clean = typeof rawName === 'string' ? rawName.trim() : ''
+    return clean ? `${schoolUid}\0${clean}` : ''
+  }
+  const checkPersonLock = (schoolUid: string, rawName: unknown, response: Response): boolean => {
+    const key = lockKeyOf(schoolUid, rawName)
+    if (!key) return true
+    const time = options.now()
+    const entry = personFailures.get(key)
+    if (entry && entry.lockedUntil > time) {
+      response.status(429).json({ error: 'too_many_requests', message: '连续核验失败次数过多，请 15 分钟后再试' })
+      return false
+    }
+    if (entry && entry.lockedUntil <= time && entry.stamps.every(s => time - s >= FAIL_WINDOW_MS)) {
+      personFailures.delete(key)
+    }
+    return true
+  }
+  const recordPersonFailure = (schoolUid: string, rawName: unknown) => {
+    const key = lockKeyOf(schoolUid, rawName)
+    if (!key) return
+    const time = options.now()
+    if (personFailures.size >= 4096) {
+      for (const [k, v] of personFailures) {
+        if (v.lockedUntil <= time && v.stamps.every(s => time - s >= FAIL_WINDOW_MS)) personFailures.delete(k)
+      }
+      if (personFailures.size >= 4096) {
+        const oldest = personFailures.keys().next().value
+        if (oldest !== undefined) personFailures.delete(oldest)
+      }
+    }
+    const existing = personFailures.get(key)
+    const recent = (existing?.stamps ?? []).filter(s => time - s < FAIL_WINDOW_MS)
+    recent.push(time)
+    const lockedUntil = recent.length >= FAIL_LIMIT ? time + FAIL_LOCK_MS : 0
+    personFailures.set(key, { stamps: recent, lockedUntil })
+  }
+  const clearPersonFailure = (schoolUid: string, rawName: unknown) => {
+    const key = lockKeyOf(schoolUid, rawName)
+    if (key) personFailures.delete(key)
+  }
+  const isVerifyFailure = (err: unknown) =>
+    err instanceof Error && /姓名与身份证号码|请输入本人/.test(err.message)
+
   router.get('/school', (request, response) => {
     response.set('Cache-Control', 'no-store')
     const slug = typeof request.query.s === 'string' ? request.query.s : ''
@@ -625,7 +707,15 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
       return
     }
     if (!checkSchoolRate(school.schoolUid, response)) return
-    response.json(selfService.queryOwnProfile(slug, body.name, body.identity))
+    if (!checkPersonLock(school.schoolUid, body.name, response)) return
+    try {
+      const result = selfService.queryOwnProfile(slug, body.name, body.identity)
+      clearPersonFailure(school.schoolUid, body.name)
+      response.json(result)
+    } catch (err) {
+      if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+      throw err
+    }
   })
 
   router.post('/requests', express.json({ limit: '64kb', inflate: false }), (request, response) => {
@@ -640,14 +730,21 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
       return
     }
     if (!checkSchoolRate(school.schoolUid, response)) return
-    const created = selfService.submitRequest(slug, body.name, body.identity, {
-      kind: body.kind,
-      targetRecordUid: body.targetRecordUid,
-      values: body.values,
-      validFrom: body.validFrom,
-      validTo: body.validTo,
-    })
-    response.status(201).json({ request: created })
+    if (!checkPersonLock(school.schoolUid, body.name, response)) return
+    try {
+      const created = selfService.submitRequest(slug, body.name, body.identity, {
+        kind: body.kind,
+        targetRecordUid: body.targetRecordUid,
+        values: body.values,
+        validFrom: body.validFrom,
+        validTo: body.validTo,
+      })
+      clearPersonFailure(school.schoolUid, body.name)
+      response.status(201).json({ request: created })
+    } catch (err) {
+      if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+      throw err
+    }
   })
 
   router.post('/teaching', express.json({ limit: '64kb', inflate: false }), (request, response) => {
@@ -662,11 +759,50 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
       return
     }
     if (!checkSchoolRate(school.schoolUid, response)) return
-    const result = selfService.submitTeaching(slug, body.name, body.identity, {
-      termUid: body.termUid,
-      items: body.items,
-    })
-    response.status(201).json(result)
+    if (!checkPersonLock(school.schoolUid, body.name, response)) return
+    try {
+      const result = selfService.submitTeaching(slug, body.name, body.identity, {
+        termUid: body.termUid,
+        items: body.items,
+      })
+      clearPersonFailure(school.schoolUid, body.name)
+      response.status(201).json(result)
+    } catch (err) {
+      if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+      throw err
+    }
+  })
+
+  // Teacher self-service payroll query: requires BOTH non-empty name and ID last 6 (or full 18) matching an active school member.
+  router.post('/payroll', express.json({ limit: '16kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!checkClientRate(request, response)) return
+    const body = request.body as { slug?: unknown; name?: unknown; identity?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const slug = typeof body.slug === 'string' ? body.slug : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school || !eligibleRead(school.schoolUid)) {
+      response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块未开通' })
+      return
+    }
+    if (!checkSchoolRate(school.schoolUid, response)) return
+    if (!checkPersonLock(school.schoolUid, body.name, response)) return
+    if (!options.identityKeys) {
+      response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥，暂不支持工资查询' })
+      return
+    }
+    let verified: ReturnType<typeof selfService.verifyTeacher>
+    try {
+      verified = selfService.verifyTeacher(slug, body.name, body.identity)
+      clearPersonFailure(school.schoolUid, body.name)
+    } catch (err) {
+      if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+      throw err
+    }
+    const periods = hasPlatformMigration(db, 37)
+      ? createPayrollLedger(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedPayroll(school.schoolUid, verified.identityDigest)
+      : []
+    response.json({ schoolName: verified.schoolName, personName: verified.personName, periods })
   })
 
   router.use(handleError)

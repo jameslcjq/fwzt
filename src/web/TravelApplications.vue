@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
+import QrCodeBox from './QrCodeBox.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
@@ -105,6 +106,16 @@ function saveSettings() {
   })
 }
 
+async function copyRegisterLink() {
+  if (!registerLink.value) return
+  try {
+    await navigator.clipboard.writeText(registerLink.value)
+    notice.value = '已复制差旅扫码登记链接。'
+  } catch {
+    notice.value = '请选中链接框中的地址复制。'
+  }
+}
+
 async function resetQr() {
   if (!await confirmAction({ title: '重置扫码登记二维码？', message: '重置后，已经印出去或发出去的旧二维码立即失效，需要换用新二维码。', confirm: '重置二维码', danger: true })) return
   void run(async () => {
@@ -157,8 +168,16 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
           <div class="ui-field"><label for="ts-approver">审批人</label><ElInput id="ts-approver" v-model="settingsForm.approverName" :disabled="busy" /></div>
           <div class="ui-field"><label for="ts-handler">经办人</label><ElInput id="ts-handler" v-model="settingsForm.handlerName" :disabled="busy" /></div>
           <ElButton type="primary" :disabled="busy" @click="saveSettings">保存设置</ElButton>
+          <QrCodeBox
+            :url="registerLink"
+            caption="教师扫码即可填写差旅登记表"
+            download-name="差旅扫码登记二维码"
+          />
           <div class="ui-field"><label for="ts-link">教师扫码登记链接</label><ElInput id="ts-link" :model-value="registerLink" readonly /></div>
-          <ElButton :disabled="busy" @click="resetQr">重置二维码链接</ElButton>
+          <div class="qr-actions">
+            <ElButton type="primary" :disabled="!registerLink" @click="copyRegisterLink">复制链接</ElButton>
+            <ElButton :disabled="busy" @click="resetQr">重置二维码链接</ElButton>
+          </div>
         </template>
       </section>
     </div>
@@ -179,6 +198,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
 .filter-bar .el-button { margin-left: 0; }
 .filter-bar input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .settings .el-button { margin-left: 0; }
+.qr-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .settings, .edit-panel { padding: 1rem; display: grid; gap: 0.75rem; max-width: 50rem; }
 .settings h3, .edit-panel h3 { margin: 0; font-size: 0.95rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }

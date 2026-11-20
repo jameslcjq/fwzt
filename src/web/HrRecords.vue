@@ -5,12 +5,13 @@ import AttachmentPanel from './AttachmentPanel.vue'
 import DateField from './DateField.vue'
 import HrCompleteness from './HrCompleteness.vue'
 import PersonnelSheetView, { type SheetColumn, type SheetRow } from './PersonnelSheetView.vue'
+import QrCodeBox from './QrCodeBox.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
 import { askReason, confirmAction } from './dialog'
 import { navigate, route } from './router'
-import { dateFields, definitions, fieldOptions, kindLabels, type RecordKind } from '../shared/profile-fields'
+import { dateFields, definitions, fieldOptions, hiddenBasicFields, kindLabels, type RecordKind } from '../shared/profile-fields'
 import { describeSchoolError, SchoolApiError, schoolRequest } from './school-api'
 
 // 人事档案: displayed in the exact style of E:\工资报账 WorksheetView.vue:
@@ -45,18 +46,63 @@ const academicTerms = ref<{ termUid: string; termName: string; schoolYear: strin
 
 interface CustomField { kind: RecordKind; name: string; type: 'text' | 'number' | 'date' | 'select'; options: string[] }
 const customFields = ref<CustomField[]>([])
-const fieldsOf = (kind: RecordKind) => [...definitions[kind].fields, ...customFields.value.filter(field => field.kind === kind).map(field => field.name)]
+const hiddenBasicSet = new Set(hiddenBasicFields)
+const fieldsOf = (kind: RecordKind) => [
+  ...definitions[kind].fields.filter(field => kind !== 'basic' || !hiddenBasicSet.has(field)),
+  ...customFields.value.filter(field => field.kind === kind).map(field => field.name),
+]
 const customOf = (kind: RecordKind, name: string) => customFields.value.find(field => field.kind === kind && field.name === name)
 const optionsOf = (kind: RecordKind, name: string) => fieldOptions[name] ?? (customOf(kind, name)?.type === 'select' ? customOf(kind, name)?.options : undefined)
 const isDate = (kind: RecordKind, name: string) => dateFields.includes(name) || customOf(kind, name)?.type === 'date'
 
 const people = ref<Person[]>([])
+const showInactive = ref(false)
 const sheetTitle = ref('人事档案')
 const sheetColumns = ref<SheetColumn[]>([])
 const sheetRows = ref<SheetRow[]>([])
+const statusOfPerson = computed(() => new Map(people.value.map(p => [p.personUid, (p.status ?? '').trim()])))
+const isInactiveStatus = (s: string) => Boolean(s) && s !== '在职'
+const inactiveCount = computed(() => sheetRows.value.filter(r => isInactiveStatus(statusOfPerson.value.get(r.personUid) ?? '')).length)
+const visibleSheetRows = computed(() =>
+  showInactive.value
+    ? sheetRows.value
+    : sheetRows.value.filter(r => !isInactiveStatus(statusOfPerson.value.get(r.personUid) ?? '')),
+)
 const records = ref<Rec[]>([])
 const personAssessments = ref<PersonAssessment[]>([])
-const viewMode = ref<'sheet' | 'completeness'>('sheet')
+const viewMode = ref<'sheet' | 'completeness' | 'reminders'>('sheet')
+interface PromotionItem {
+  personUid: string; name: string; fromLevel: string; toLevel: string; category: string
+  appointedSince: string; yearsRequired: number; unqualifiedYears: number; dueMonth: string
+  status: 'due_this_year' | 'reached' | 'overdue'
+}
+interface PromotionMissing { personUid: string; name: string; fromLevel: string; toLevel: string; category: string }
+interface HrReconcileSummary {
+  period: string | null
+  pendingCashout: { personUid: string; name: string; hrPostLevel: string; appointedSince: string; payrollPostLevel: string }[]
+  payrollAhead: { personUid: string; name: string; hrPostLevel: string; payrollPostLevel: string | null; hrSalaryGrade: string; payrollSalaryGrade: string | null }[]
+  highRiskRetiredPaid: { personUid: string; name: string; hrStatus: string }[]
+  activeNotPaid: { personUid: string; name: string; hrStatus: string; postLevel: string }[]
+  paidNoHrRecord: { rowUid: string; name: string; categoryName: string }[]
+}
+const promotionYear = ref(new Date().getFullYear())
+const promotionItems = ref<PromotionItem[]>([])
+const promotionMissing = ref<PromotionMissing[]>([])
+const hrReconcile = ref<HrReconcileSummary | null>(null)
+const reminderTotalCount = computed(() =>
+  promotionItems.value.length + (hrReconcile.value?.pendingCashout.length ?? 0) + (hrReconcile.value?.highRiskRetiredPaid.length ?? 0),
+)
+async function loadReminders() {
+  const [promo, rec] = await Promise.all([
+    schoolRequest(props.schoolUid, `payroll-ledger/grade-promotions?year=${promotionYear.value}`).catch(() => null),
+    schoolRequest(props.schoolUid, 'payroll-ledger/reconcile').catch(() => null),
+  ])
+  if (isRecord(promo)) {
+    promotionItems.value = Array.isArray(promo.items) ? (promo.items as PromotionItem[]) : []
+    promotionMissing.value = Array.isArray(promo.missingDates) ? (promo.missingDates as PromotionMissing[]) : []
+  }
+  if (isRecord(rec)) hrReconcile.value = rec as unknown as HrReconcileSummary
+}
 const incompleteCount = ref<number | null>(null)
 const completenessTick = ref(0)
 const focusField = ref<string | null>(null)
@@ -66,7 +112,7 @@ const error = ref('')
 const notice = ref('')
 
 // ---- Which person is selected in the right-hand detail card ----
-const personUid = computed(() => { const r = route.value; return r.name === 'school' && r.page === 'records' ? r.sub : null })
+const personUid = computed(() => { const r = route.value; return r.name === 'school' && r.page === 'records' && r.sub !== 'teaching' ? r.sub : null })
 const person = computed(() => people.value.find(item => item.personUid === personUid.value))
 const openPerson = (uid: string | null) => navigate({ name: 'school', schoolUid: props.schoolUid, page: 'records', sub: uid })
 
@@ -404,6 +450,58 @@ async function transferOutPerson() {
     await Promise.all([loadSheetAndPeople(), refreshIncompleteBadge()])
   })
 }
+async function removePerson() {
+  if (!person.value || !personUid.value) return
+  const targetName = person.value.name
+  const reason = await askReason({
+    title: `删除 ${targetName}？`,
+    message: '删除后该人员将从本校名单、统计、考核和排课中移除，本校档案置为作废并释放其身份证号（历史版本仍留痕）。',
+    confirm: '确认删除',
+    label: '删除原因',
+    placeholder: '例如：误录人员、离职或对方学校未使用本系统',
+  })
+  if (reason === null) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'people/' + encodeURIComponent(personUid.value!) + '/remove', {
+      method: 'POST',
+      body: { reason },
+    })
+    openPerson(null)
+    completenessTick.value += 1
+    notice.value = `已删除 ${targetName}。`
+    await Promise.all([loadSheetAndPeople(), refreshIncompleteBadge()])
+  })
+}
+async function deleteRecord(record: Rec) {
+  if (!personUid.value) return
+  const ok = await confirmAction({
+    title: `删除这条${kindLabels[record.kind]}记录？`,
+    message: '删除后该记录不再显示，也不再计入统计与导出（历史版本留痕保留）。',
+    confirm: '删除',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'records', {
+      method: 'POST',
+      body: {
+        kind: record.kind,
+        personUid: personUid.value,
+        recordUid: record.recordUid,
+        baseRevision: record.revision,
+        values: record.values,
+        status: 'voided',
+        datePrecision: record.datePrecision,
+        validFrom: record.validFrom,
+        validTo: record.validTo,
+        basis: '删除记录',
+      },
+    })
+    completenessTick.value += 1
+    notice.value = `已删除该条${kindLabels[record.kind]}记录。`
+    await Promise.all([loadRecords(), loadSheetAndPeople(), refreshIncompleteBadge()])
+  })
+}
 function showHistory(record: Rec) {
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'records/' + encodeURIComponent(record.recordUid) + '/versions')
@@ -711,7 +809,7 @@ onMounted(() => {
     if (Array.isArray(terms)) academicTerms.value = terms.filter(isRecord) as unknown as typeof academicTerms.value
     const custom = await schoolRequest(props.schoolUid, 'custom-fields').catch(() => null)
     if (isRecord(custom) && Array.isArray(custom.fields)) customFields.value = custom.fields.filter(isRecord) as unknown as CustomField[]
-    await Promise.all([loadRecords(), loadSelfService(), refreshIncompleteBadge()])
+    await Promise.all([loadRecords(), loadSelfService(), refreshIncompleteBadge(), loadReminders()])
   })
 })
 </script>
@@ -746,10 +844,96 @@ onMounted(() => {
           {{ incompleteCount === 0 ? '齐备' : `${incompleteCount} 人有缺项` }}
         </span>
       </button>
+      <button
+        type="button"
+        role="tab"
+        :aria-selected="viewMode === 'reminders'"
+        :class="['mode-tab', viewMode === 'reminders' ? 'is-active' : '']"
+        @click="viewMode = 'reminders'; void loadReminders()"
+      >
+        晋小档与人薪提醒
+        <span v-if="reminderTotalCount > 0" class="mode-badge is-warn">{{ reminderTotalCount }} 项提醒</span>
+      </button>
+    </div>
+
+    <div v-if="viewMode === 'reminders'" class="hr-reminders-panel">
+      <div class="ui-panel-head" style="margin-bottom:0.75rem;">
+        <div>
+          <h2 style="margin:0;font-size:1rem;">{{ promotionYear }} 年专业技术岗晋小档提醒</h2>
+          <p class="ui-muted" style="margin:0.25rem 0 0;font-size:0.85rem;">仅统计在职专业技术岗层级内晋档（初级满2年、中级满3年、高级满4年；跨大类与管理/工勤岗不提醒；考核不合格顺延1年，无记录默认合格）。</p>
+        </div>
+        <div class="ui-actions">
+          <ElButton size="small" @click="promotionYear -= 1; void loadReminders()">{{ promotionYear - 1 }}年</ElButton>
+          <ElButton size="small" @click="promotionYear = new Date().getFullYear(); void loadReminders()">今年</ElButton>
+          <ElButton size="small" @click="promotionYear += 1; void loadReminders()">{{ promotionYear + 1 }}年</ElButton>
+        </div>
+      </div>
+
+      <table v-if="promotionItems.length" class="ui-table">
+        <thead>
+          <tr><th>姓名</th><th>大类</th><th>当前级别</th><th>拟进级别</th><th>聘用时间</th><th>满期月份</th><th>状态</th><th>操作</th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="item in promotionItems" :key="item.personUid">
+            <td>{{ item.name }}</td>
+            <td>{{ item.category }}</td>
+            <td>{{ item.fromLevel }}</td>
+            <td><strong>{{ item.toLevel }}</strong></td>
+            <td>{{ item.appointedSince }}</td>
+            <td>{{ item.dueMonth }}<span v-if="item.unqualifiedYears > 0" class="ui-muted">（含{{ item.unqualifiedYears }}年不合格顺延）</span></td>
+            <td>{{ item.status === 'overdue' ? '往年超期未进' : item.status === 'reached' ? '已满年限' : '年内将满' }}</td>
+            <td><ElButton size="small" link type="primary" @click="openFromCompleteness({ personUid: item.personUid })">查看档案</ElButton></td>
+          </tr>
+        </tbody>
+      </table>
+      <p v-else class="ui-muted">{{ promotionYear }} 年暂无达到层级内晋小档年限的专业技术岗人员。</p>
+
+      <div v-if="promotionMissing.length" style="margin-top:0.75rem;">
+        <p class="ui-muted" style="font-size:0.88rem;">
+          以下 {{ promotionMissing.length }} 人缺少“岗位等级聘用时间”，暂无法核算进档年限：
+          <span v-for="(m, idx) in promotionMissing" :key="m.personUid">
+            {{ idx ? '、' : '' }}<a href="#" @click.prevent="openFromCompleteness({ personUid: m.personUid })">{{ m.name }}（{{ m.fromLevel }}）</a>
+          </span>
+        </p>
+      </div>
+
+      <div v-if="hrReconcile && hrReconcile.period" style="margin-top:1.25rem;padding-top:1rem;border-top:1px solid var(--ui-border,#e5e7eb);">
+        <h2 style="margin:0 0 0.5rem;font-size:1rem;">人薪核对提醒（对比 {{ hrReconcile.period }} 月工资，不含工资金额）</h2>
+        <p v-if="!hrReconcile.pendingCashout.length && !hrReconcile.payrollAhead.length && !hrReconcile.highRiskRetiredPaid.length && !hrReconcile.activeNotPaid.length && !hrReconcile.paidNoHrRecord.length" class="ui-muted">
+          当前月份人事档案与工资名单及执行档次一致。
+        </p>
+        <div v-if="hrReconcile.highRiskRetiredPaid.length" style="margin-bottom:0.75rem;">
+          <strong style="color:#b91c1c;">高风险：已退休/调出仍在发工资（{{ hrReconcile.highRiskRetiredPaid.length }} 人）</strong>
+          <ul style="margin:0.25rem 0 0 1.25rem;">
+            <li v-for="r in hrReconcile.highRiskRetiredPaid" :key="r.personUid">
+              <a href="#" @click.prevent="openFromCompleteness({ personUid: r.personUid })">{{ r.name }}</a>（人事状态：{{ r.hrStatus }}）
+            </li>
+          </ul>
+        </div>
+        <div v-if="hrReconcile.pendingCashout.length" style="margin-bottom:0.75rem;">
+          <strong>已聘未兑资 / 待兑现（{{ hrReconcile.pendingCashout.length }} 人）</strong>
+          <ul style="margin:0.25rem 0 0 1.25rem;">
+            <li v-for="r in hrReconcile.pendingCashout" :key="r.personUid">
+              <a href="#" @click.prevent="openFromCompleteness({ personUid: r.personUid })">{{ r.name }}</a>：人事现聘 {{ r.hrPostLevel }}（{{ r.appointedSince || '未填时间' }}），工资仍按 {{ r.payrollPostLevel }} 执行
+            </li>
+          </ul>
+        </div>
+        <div v-if="hrReconcile.payrollAhead.length" style="margin-bottom:0.75rem;">
+          <strong>工资已调档、人事档案待更新（{{ hrReconcile.payrollAhead.length }} 人）</strong>
+          <ul style="margin:0.25rem 0 0 1.25rem;">
+            <li v-for="r in hrReconcile.payrollAhead" :key="r.personUid">
+              <a href="#" @click.prevent="openFromCompleteness({ personUid: r.personUid })">{{ r.name }}</a>：人事（{{ r.hrPostLevel || '未填' }} / {{ r.hrSalaryGrade || '未填' }}）→ 工资执行（{{ r.payrollPostLevel || '未匹配' }} / {{ r.payrollSalaryGrade || '未匹配' }}）
+            </li>
+          </ul>
+        </div>
+        <div v-if="hrReconcile.paidNoHrRecord.length" style="margin-bottom:0.75rem;">
+          <strong>工资表有、人事未建档（{{ hrReconcile.paidNoHrRecord.length }} 人）</strong>：{{ hrReconcile.paidNoHrRecord.map(r => r.name).join('、') }}
+        </div>
+      </div>
     </div>
 
     <HrCompleteness
-      v-if="viewMode === 'completeness'"
+      v-else-if="viewMode === 'completeness'"
       :school-uid="schoolUid"
       :can-write="canAttach"
       :refresh-tick="completenessTick"
@@ -764,7 +948,7 @@ onMounted(() => {
       v-else
       :title="sheetTitle"
       :columns="sheetColumns"
-      :rows="sheetRows"
+      :rows="visibleSheetRows"
       :loading="busy"
       :selected-uid="personUid"
       @select="row => openPerson(row ? row.personUid : null)"
@@ -772,6 +956,9 @@ onMounted(() => {
       @refresh="run(loadSheetAndPeople)"
     >
       <template #header-actions>
+        <ElButton v-if="inactiveCount > 0 || showInactive" plain :type="showInactive ? 'primary' : 'default'" :disabled="busy" @click="showInactive = !showInactive">
+          {{ showInactive ? '仅看在职' : `显示非在职（${inactiveCount}）` }}
+        </ElButton>
         <ElButton v-if="canAttach" plain :disabled="busy" @click="openSelfServiceLink">教师自助查询链接</ElButton>
         <ElButton
           v-if="canAttach"
@@ -791,6 +978,7 @@ onMounted(() => {
         <ElButton v-if="canWrite" size="small" plain :disabled="busy" @click="startEdit('appointment', appRec)">编辑岗位聘任</ElButton>
         <ElButton v-if="canAttach" size="small" plain :disabled="busy" @click="openIdentityEdit">更正姓名/证件号</ElButton>
         <ElButton v-if="canAttach" size="small" type="warning" plain :disabled="busy" @click="transferOutPerson">调出本校</ElButton>
+        <ElButton v-if="canAttach" size="small" type="danger" plain :disabled="busy" @click="removePerson">删除</ElButton>
       </template>
 
       <template #detail-body="{ row }">
@@ -835,6 +1023,7 @@ onMounted(() => {
                 <ElButton v-if="empRec && canWrite" size="small" text @click="verifyRecord(empRec)">核实</ElButton>
                 <ElButton v-if="empRec" size="small" text @click="showHistory(empRec)">历史</ElButton>
                 <ElButton v-if="empRec" size="small" text @click="attachmentsOf = empRec">附件</ElButton>
+                <ElButton v-if="empRec && canWrite" size="small" text type="danger" @click="deleteRecord(empRec)">删除</ElButton>
               </div>
             </div>
             <div class="pd-kv-grid">
@@ -860,6 +1049,7 @@ onMounted(() => {
                 <ElButton v-if="canWrite" size="small" text type="primary" @click="startEdit('appointment', appRec)">{{ appRec ? '编辑' : '新增' }}</ElButton>
                 <ElButton v-if="appRec" size="small" text @click="showHistory(appRec)">历史</ElButton>
                 <ElButton v-if="appRec" size="small" text @click="attachmentsOf = appRec">附件</ElButton>
+                <ElButton v-if="appRec && canWrite" size="small" text type="danger" @click="deleteRecord(appRec)">删除</ElButton>
               </div>
             </div>
             <div class="pd-kv-grid">
@@ -883,7 +1073,7 @@ onMounted(() => {
               <h3 class="pd-section-title">任课情况（一人多条任课记录）</h3>
               <div class="pd-sec-actions">
                 <ElButton v-if="canWrite" size="small" text type="primary" @click="openTeachingEdit">维护任课</ElButton>
-                <ElButton size="small" text type="primary" @click="navigate({ name: 'school', schoolUid, page: 'teaching', sub: null })">前往任课情况</ElButton>
+                <ElButton size="small" text type="primary" @click="navigate({ name: 'school', schoolUid, page: 'records', sub: 'teaching' })">前往任课情况</ElButton>
               </div>
             </div>
             <div v-if="!teachingRecs.length" class="pd-muted pd-empty-tip">暂无任课记录（可由教师在自助端填报直接入库，或点右上角“维护任课”录入）</div>
@@ -960,6 +1150,7 @@ onMounted(() => {
                       <ElButton v-if="canWrite" size="small" text @click="verifyRecord(r)">核实</ElButton>
                       <ElButton size="small" text @click="showHistory(r)">历史</ElButton>
                       <ElButton size="small" text @click="attachmentsOf = r">附件</ElButton>
+                      <ElButton v-if="canWrite" size="small" text type="danger" @click="deleteRecord(r)">删除</ElButton>
                     </td>
                   </tr>
                 </tbody>
@@ -988,6 +1179,7 @@ onMounted(() => {
                       <ElButton v-if="canWrite" size="small" text type="primary" @click="startEdit('title', r)">编辑</ElButton>
                       <ElButton size="small" text @click="showHistory(r)">历史</ElButton>
                       <ElButton size="small" text @click="attachmentsOf = r">附件</ElButton>
+                      <ElButton v-if="canWrite" size="small" text type="danger" @click="deleteRecord(r)">删除</ElButton>
                     </td>
                   </tr>
                 </tbody>
@@ -1021,6 +1213,7 @@ onMounted(() => {
                       <ElButton v-if="canWrite" size="small" text @click="verifyRecord(r)">核实</ElButton>
                       <ElButton size="small" text @click="showHistory(r)">历史</ElButton>
                       <ElButton size="small" text @click="attachmentsOf = r">附件</ElButton>
+                      <ElButton v-if="canWrite" size="small" text type="danger" @click="deleteRecord(r)">删除</ElButton>
                     </td>
                   </tr>
                 </tbody>
@@ -1049,6 +1242,7 @@ onMounted(() => {
                     <td class="pd-td-actions">
                       <ElButton v-if="canWrite" size="small" text type="primary" @click="startEdit('registration', r)">编辑</ElButton>
                       <ElButton size="small" text @click="showHistory(r)">历史</ElButton>
+                      <ElButton v-if="canWrite" size="small" text type="danger" @click="deleteRecord(r)">删除</ElButton>
                     </td>
                   </tr>
                 </tbody>
@@ -1083,6 +1277,7 @@ onMounted(() => {
                       <ElButton v-if="canWrite" size="small" text type="primary" @click="startEdit('experience', r)">编辑</ElButton>
                       <ElButton v-if="canWrite" size="small" text @click="verifyRecord(r)">核实</ElButton>
                       <ElButton size="small" text @click="showHistory(r)">历史</ElButton>
+                      <ElButton v-if="canWrite" size="small" text type="danger" @click="deleteRecord(r)">删除</ElButton>
                     </td>
                   </tr>
                 </tbody>
@@ -1261,6 +1456,11 @@ onMounted(() => {
             <span>当前状态：</span>
             <strong :class="selfService.enabled ? 'is-on' : 'is-off'">{{ selfService.enabled ? '已开启自助查询与提交' : '已暂停自助查询' }}</strong>
           </div>
+          <QrCodeBox
+            :url="selfServiceUrl"
+            caption="教师扫码即可自助查询档案、填报任课或提交修改"
+            download-name="教师自助查询与填报二维码"
+          />
           <label class="ui-field">
             <span>学校专属自助查询地址</span>
             <ElInput :model-value="selfServiceUrl" readonly />

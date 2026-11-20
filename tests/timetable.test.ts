@@ -139,7 +139,8 @@ test('dual mode: when smart timetable is NOT enabled, Excel/row import and teach
     { 'Content-Type': 'application/json' },
     JSON.stringify({
       slug,
-      identity: idT2,
+      name: '李数学',
+      identity: idT2.slice(-6),
       items: [{ 年级: '一年级', 班级: '1班', 学科: '数学', 周课时: 4, 是否班主任: '否' }],
     }),
   )
@@ -325,7 +326,8 @@ test('dual mode: when smart timetable is NOT enabled, Excel/row import and teach
     { 'Content-Type': 'application/json' },
     JSON.stringify({
       slug,
-      identity: idT3,
+      name: '王英语',
+      identity: idT3.slice(-6),
       items: [{ 年级: '一年级', 班级: '1班', 学科: '英语', 周课时: 3, 是否班主任: '否' }],
     }),
   )
@@ -351,7 +353,7 @@ test('dual mode: when smart timetable is NOT enabled, Excel/row import and teach
     'POST',
     '/api/public/hr/query',
     { 'Content-Type': 'application/json' },
-    JSON.stringify({ slug, identity: idT1 }),
+    JSON.stringify({ slug, name: '张语文', identity: idT1.slice(-6) }),
   )
   assert.equal(selfQueryRes.status, 200)
   const selfData = selfQueryRes.body as {
@@ -477,7 +479,8 @@ test('Smart Timetable conflict detection, teacher sync, place/remove cell, draft
     { 'Content-Type': 'application/json' },
     JSON.stringify({
       slug,
-      identity: idT3,
+      name: '王英语',
+      identity: idT3.slice(-6),
       items: [{ 年级: '一年级', 班级: '2班', 学科: '数学', 周课时: 4, 是否班主任: '是' }],
     }),
   )

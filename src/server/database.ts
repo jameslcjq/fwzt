@@ -35,16 +35,18 @@ import { academicTimetableMigration } from './migrations/032-academic-timetable.
 import { hrCompletenessConfigMigration } from './migrations/033-hr-completeness-config.js'
 import { subjectSpecialtiesMigration } from './migrations/034-subject-specialties.js'
 import { crossSchoolHrAndAssessmentsMigration } from './migrations/035-cross-school-hr-and-assessments.js'
+import { customFieldLookupLinkMigration } from './migrations/036-custom-field-lookup-link.js'
+import { payrollLedgerAndAnnualReportMigration } from './migrations/037-payroll-ledger-and-annual-report.js'
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
 type MigrationSpec = { version: number; name: string; sql: string; disableForeignKeys?: boolean }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37
 const migrations = ([
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
   peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
-  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration, fixesAndGuardsMigration, standardReferenceLookupsMigration, hrSelfServiceMigration, academicTimetableMigration, hrCompletenessConfigMigration, subjectSpecialtiesMigration, crossSchoolHrAndAssessmentsMigration,
+  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration, fixesAndGuardsMigration, standardReferenceLookupsMigration, hrSelfServiceMigration, academicTimetableMigration, hrCompletenessConfigMigration, subjectSpecialtiesMigration, crossSchoolHrAndAssessmentsMigration, customFieldLookupLinkMigration, payrollLedgerAndAnnualReportMigration,
 ] as readonly MigrationSpec[]).map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),

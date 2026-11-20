@@ -1,9 +1,10 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { definitions, type DatePrecision, type RecordKind } from '../../shared/profile-fields.js'
 import { createAcademicTerms, currentActiveTerm } from './academic-terms.js'
 import { createAssessments } from './assessments.js'
 import { createCustomFields } from './custom-fields.js'
+import { decryptIdentityNumber } from './identity-cipher.js'
 import { identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import { createProfileRecords, type Actor, type ProfileRecord } from './profile-records.js'
@@ -162,30 +163,92 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     return { schoolUid: row.school_uid, schoolName: row.name }
   }
 
+  const maskIdentity = (full: string) =>
+    full.length === 18 ? `${full.slice(0, 6)}********${full.slice(14)}` : '********'
+
+  const maskValuesIdentity = (values: Record<string, string | number | null> | null) => {
+    if (!values || typeof values.身份证号码 !== 'string' || !values.身份证号码) return values
+    return { ...values, 身份证号码: maskIdentity(values.身份证号码) }
+  }
+
   function verifyTeacher(slug: string, rawName: unknown, rawIdentity: unknown) {
     const school = schoolBySlug(slug)
     if (!school) throw new Error('该校自助查询链接无效或已暂停')
     if (!options.keys) throw new Error('本实例未加载地区密钥，暂不支持身份证核验')
-    const normalized = normalizeIdentityNumber(rawIdentity)
-    if (!normalized.ok) throw new Error('请输入正确的 18 位身份证号码')
-    const digest = identityNumberDigest(normalized.value, options.keys.digestKey)
-    const person = db.prepare<[string, string], { person_uid: string; name: string }>(`
-      SELECT p.person_uid, p.name
+    const inputName = typeof rawName === 'string' ? rawName.trim() : ''
+    if (!inputName) throw new Error('请输入本人姓名')
+    const rawIdText = typeof rawIdentity === 'string' ? rawIdentity.trim().toUpperCase() : ''
+    const isLast6 = /^\d{5}[\dX]$/.test(rawIdText)
+    const normalizedFull = isLast6 ? null : normalizeIdentityNumber(rawIdentity)
+    if (!isLast6 && !normalizedFull?.ok) {
+      throw new Error('请输入本人身份证号码后 6 位（或完整 18 位）')
+    }
+
+    if (normalizedFull?.ok) {
+      const digest = identityNumberDigest(normalizedFull.value, options.keys.digestKey)
+      const person = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
+        SELECT p.person_uid, p.name, p.identity_digest
+        FROM people_persons p
+        JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
+        WHERE p.identity_digest = ?
+      `).get(school.schoolUid, digest)
+      if (!person || person.name !== inputName) {
+        throw new Error('姓名与身份证号码不匹配，请核对后重试')
+      }
+      return {
+        schoolUid: school.schoolUid,
+        schoolName: school.schoolName,
+        personUid: person.person_uid,
+        personName: person.name,
+        identity: normalizedFull.value,
+        maskedIdentity: maskIdentity(normalizedFull.value),
+        identityDigest: person.identity_digest,
+      }
+    }
+
+    // Match by school + exact name, then verify last 6 characters of decrypted 18-digit identity number.
+    const candidates = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string; identity_cipher: string }>(`
+      SELECT p.person_uid, p.name, p.identity_digest, p.identity_cipher
       FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
-      WHERE p.identity_digest = ?
-    `).get(school.schoolUid, digest)
-    if (!person) throw new Error('未查到匹配的本校在册人员，请核对 18 位身份证号码')
-    const inputName = typeof rawName === 'string' ? rawName.trim() : ''
-    if (inputName && inputName !== person.name) {
-      throw new Error('输入的姓名与身份证号码不匹配，请核对后重试')
+      WHERE p.name = ?
+    `).all(school.schoolUid, inputName)
+
+    const inputBuf = Buffer.from(rawIdText, 'ascii')
+    const matched: { personUid: string; personName: string; identity: string; identityDigest: string }[] = []
+    for (const candidate of candidates) {
+      let full: string
+      try {
+        full = decryptIdentityNumber(candidate.identity_cipher, options.keys.encryptionKey)
+      } catch {
+        continue
+      }
+      if (full.length !== 18) continue
+      const suffixBuf = Buffer.from(full.slice(-6).toUpperCase(), 'ascii')
+      if (suffixBuf.length === inputBuf.length && timingSafeEqual(suffixBuf, inputBuf)) {
+        matched.push({
+          personUid: candidate.person_uid,
+          personName: candidate.name,
+          identity: full,
+          identityDigest: candidate.identity_digest,
+        })
+      }
     }
+    if (matched.length === 0) {
+      throw new Error('姓名与身份证号码后 6 位不匹配，请核对后重试')
+    }
+    if (matched.length > 1) {
+      throw new Error('本校存在同名且身份证号码后 6 位相同的人员，请输入完整 18 位身份证号码验证')
+    }
+    const found = matched[0]
     return {
       schoolUid: school.schoolUid,
       schoolName: school.schoolName,
-      personUid: person.person_uid,
-      personName: person.name,
-      identity: normalized.value,
+      personUid: found.personUid,
+      personName: found.personName,
+      identity: found.identity,
+      maskedIdentity: maskIdentity(found.identity),
+      identityDigest: found.identityDigest,
     }
   }
 
@@ -220,13 +283,21 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
       records,
       pendingKinds,
     )
+    const maskedRecords = records.map(r =>
+      r.kind === 'basic' ? { ...r, values: maskValuesIdentity(r.values) ?? r.values } : r,
+    )
+    const maskedRequests = requests.map(req =>
+      req.kind === 'basic'
+        ? { ...req, before: maskValuesIdentity(req.before), after: maskValuesIdentity(req.after) ?? req.after }
+        : req,
+    )
     return {
       schoolName: verified.schoolName,
       personUid: verified.personUid,
       name: verified.personName,
-      identity: verified.identity,
-      records,
-      requests,
+      identity: verified.maskedIdentity,
+      records: maskedRecords,
+      requests: maskedRequests,
       assessments,
       activeTerm,
       terms,
@@ -272,8 +343,11 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
       if (rawValues.姓名 !== undefined && String(rawValues.姓名).trim() !== '' && String(rawValues.姓名).trim() !== verified.personName) {
         throw new Error('姓名不可自助修改，如需更正请联系学校人事')
       }
-      if (rawValues.身份证号码 !== undefined && String(rawValues.身份证号码).trim() !== '' && String(rawValues.身份证号码).trim() !== verified.identity) {
-        throw new Error('身份证号码不可自助修改，如需更正请联系学校人事')
+      if (rawValues.身份证号码 !== undefined) {
+        const submittedId = String(rawValues.身份证号码).trim()
+        if (submittedId !== '' && submittedId !== verified.identity && submittedId !== verified.maskedIdentity) {
+          throw new Error('身份证号码不可自助修改，如需更正请联系学校人事')
+        }
       }
     } else if (typeof input.targetRecordUid === 'string' && input.targetRecordUid.trim() !== '') {
       const targetUid = input.targetRecordUid.trim()
@@ -1032,6 +1106,7 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     getSettings,
     updateSettings,
     schoolBySlug,
+    verifyTeacher,
     queryOwnProfile,
     submitRequest,
     submitTeaching,

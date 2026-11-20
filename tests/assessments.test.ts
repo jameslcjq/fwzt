@@ -371,4 +371,9 @@ test('chineseDate always formats in China Standard Time (UTC+8) and batch excell
     items: [{ personUid: p1, grade: '优秀' }, { personUid: p3, grade: '优秀' }],
   }))
   assert.equal(over.status, 400)
+
+  // listYears omits empty past years (2024/2023 without records) and keeps current year + years with records
+  const s3List = await request(app, 'GET', s3Base + '?year=2025', hr3)
+  assert.equal(s3List.status, 200)
+  assert.deepEqual((s3List.body.years as { year: number }[]).map(y => y.year), [2025])
 })

@@ -6,7 +6,7 @@ export type DatePrecision = 'day' | 'month' | 'year' | 'unknown'
 export type Department = 'hr' | 'academic'
 
 export const definitions: Record<RecordKind, { label: string; department: Department; fields: string[]; required: string[] }> = {
-  basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '工作年限', '应计学龄', '进入教师行业时间', '本县入编时间', '进本单位时间', '核定工龄调整依据', '普通话等级', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
+  basic: { label: '基本资料', department: 'hr', fields: ['姓名', '身份证号码', '证件类型', '曾用名', '财政单位编码', '性别', '出生日期', '民族', '籍贯', '政治面貌', '入党时间', '联系电话', '现住址', '参加工作时间', '工作年限', '工作年限核定年份', '应计学龄', '进入教师行业时间', '本县入编时间', '进本单位时间', '核定工龄调整依据', '普通话等级', '单位名称', '备注'], required: ['姓名', '身份证号码'] },
   // 毕业院校 and 专业 may be blank (2026-11-18, Q2): the bureau's register sometimes leaves one out, and it is kept blank.
   education: { label: '学历经历', department: 'hr', fields: ['学习形式', '入学日期', '毕业日期', '学历', '学位', '毕业院校', '专业', '证书号', '取得状态', '核实状态'], required: ['学习形式', '学历', '取得状态', '核实状态'] },
   credential: { label: '教师资格', department: 'hr', fields: ['学段', '学科', '证书号码', '取得日期', '证书状态', '核实状态'], required: ['学段', '学科', '证书号码', '证书状态', '核实状态'] },
@@ -31,8 +31,8 @@ export const enumerations: Record<string, string[]> = {
   岗位类别: ['教学岗', '行政岗', '工勤岗'],
   普通话等级: ['一级甲等', '一级乙等', '二级甲等', '二级乙等', '三级甲等', '三级乙等'],
 }
-// What the pages offer as choices: the closed lists above plus the degree levels the server accepts for 学历.
-export const fieldOptions: Record<string, string[]> = { ...enumerations, 学历: Object.keys(degreeRanks) }
+// What the pages offer as choices: the closed lists above plus the degree levels the server accepts for 学历 and 人员状态.
+export const fieldOptions: Record<string, string[]> = { ...enumerations, 学历: Object.keys(degreeRanks), 人员状态: ['在职', '退休', '调出', '其他'] }
 export const dateFields = ['出生日期', '入党时间', '参加工作时间', '进入教师行业时间', '本县入编时间', '进本单位时间', '岗位等级聘用时间', '入学日期', '毕业日期', '取得日期', '获得日期', '办理日期']
 
 export const ethnicGroups: readonly string[] = [
@@ -47,3 +47,7 @@ export const ethnicGroups: readonly string[] = [
 
 export const kindLabels: Record<RecordKind, string> = Object.fromEntries(
   (Object.keys(definitions) as RecordKind[]).map(kind => [kind, definitions[kind].label])) as Record<RecordKind, string>
+
+// Fields hidden from everyday basic-profile forms: school finance code & unit name are inherited from the school,
+// and 工作年限核定年份 is maintained automatically when 工作年限 is saved or imported.
+export const hiddenBasicFields: readonly string[] = ['财政单位编码', '单位名称', '工作年限核定年份']

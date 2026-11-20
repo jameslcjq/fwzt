@@ -24,7 +24,7 @@ watch(view, async current => {
 
 const errorMessages: Record<string, string> = {
   invalid_body: '请完整填写必填项。',
-  invalid_new_password: '新密码至少 15 个字符，最多 72 个 UTF-8 字节。',
+  invalid_new_password: '新密码至少 8 个字符，最多 72 个 UTF-8 字节。',
   password_reused: '新密码必须与当前密码不同。',
   origin_not_allowed: '请从当前门户页面重新操作。',
   body_too_large: '输入内容过长，请缩短后重试。',

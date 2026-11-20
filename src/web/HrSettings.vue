@@ -1,33 +1,41 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import DateField from './DateField.vue'
 import FormFields from './FormFields.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
 import { isRecord } from './api'
 import { definitions, type RecordKind } from '../shared/profile-fields'
+import type { FinanceHrFieldOption, GradePromotionRule } from '../shared/payroll'
 
-// 人事设置 (2026-11-18, doc/人事档案对照表与导入导出方案): for the platform and county administrators. Three tabs:
-// - 自定义字段: fields the region adds to a kind of HR record (A9); schools fill them but cannot add them.
-// - 对照表: value maps (标准值 ↔ the written forms in a register) and reference tables, including those copied from the
-//   工资报账 desktop's lookup-seeds.json (Q7).
-// - 学期: one 学年 + 学期 created for every school at once, so register imports can file 任教安排 (Q6).
+// 人事设置 (2026-11-18, doc/人事档案对照表与导入导出方案): for the platform and county administrators.
 const emit = defineEmits<{ close: []; expired: [] }>()
-type Tab = 'fields' | 'lookups' | 'terms' | 'forms'
+type Tab = 'fields' | 'lookups' | 'forms' | 'payroll'
 const tab = ref<Tab>('fields')
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
 
-interface Field { fieldUid: string; kind: RecordKind; name: string; type: string; options: string[]; active: boolean; notes: string | null; inUse: number }
+interface Field {
+  fieldUid: string; kind: RecordKind; name: string; type: string; options: string[]; active: boolean; notes: string | null; inUse: number
+  lookupTableUid: string | null; lookupTableName: string | null; lookupKeyColumn: string | null; lookupExportColumns: string[]
+}
 interface Table { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string[]; description: string | null; rows: number }
-interface Term { schoolYear: string; termName: string; schools: number; active: number }
 const fields = ref<Field[]>([])
 const tables = ref<Table[]>([])
-const terms = ref<Term[]>([])
-const schoolCount = ref(0)
+const financeFieldCatalog = ref<FinanceHrFieldOption[]>([])
+const financeSelectedFields = ref<string[]>([])
+const promotionRules = ref<GradePromotionRule[]>([])
+const financeFieldGroups = computed(() => {
+  const groups = new Map<string, FinanceHrFieldOption[]>()
+  for (const item of financeFieldCatalog.value) {
+    const list = groups.get(item.group) ?? []
+    list.push(item)
+    groups.set(item.group, list)
+  }
+  return Array.from(groups.entries())
+})
 const typeNames: Record<string, string> = { text: '文字', number: '数字', date: '日期', select: '从选项中选' }
 const kinds = Object.entries(definitions).map(([kind, definition]) => ({ kind: kind as RecordKind, label: definition.label }))
 
@@ -46,24 +54,88 @@ async function run(action: () => Promise<void>) {
   try { await action() } catch (failure) { if (!(failure instanceof Error && failure.message === 'expired')) error.value = failure instanceof Error ? failure.message : '暂时无法办理。' } finally { busy.value = false }
 }
 async function load() {
-  const [f, l, t] = await Promise.all([call('custom-fields'), call('lookups'), call('terms')])
+  const [f, l, finFields, promo] = await Promise.all([
+    call('custom-fields'),
+    call('lookups'),
+    call('finance-hr-fields').catch(() => null),
+    call('grade-promotion-rules').catch(() => null),
+  ])
   fields.value = f.fields as Field[]
   tables.value = l.tables as Table[]
-  terms.value = t.terms as Term[]
-  schoolCount.value = Number(t.schools ?? 0)
+  if (finFields) {
+    financeFieldCatalog.value = (finFields.catalog as FinanceHrFieldOption[]) ?? []
+    financeSelectedFields.value = (finFields.selected as string[]) ?? []
+  }
+  if (promo) {
+    promotionRules.value = (promo.rules as GradePromotionRule[]) ?? []
+  }
+}
+function toggleFinanceField(key: string) {
+  if (key === 'basic.姓名') return
+  const set = new Set(financeSelectedFields.value)
+  if (set.has(key)) set.delete(key)
+  else set.add(key)
+  financeSelectedFields.value = Array.from(set)
+}
+function saveFinanceFields() {
+  void run(async () => {
+    const res = await call('finance-hr-fields', 'PUT', { fields: financeSelectedFields.value })
+    financeSelectedFields.value = (res.selected as string[]) ?? financeSelectedFields.value
+    notice.value = '已保存财务可见的人事字段配置。'
+  })
+}
+function savePromotionRules() {
+  void run(async () => {
+    const res = await call('grade-promotion-rules', 'PUT', { rules: promotionRules.value })
+    promotionRules.value = (res.rules as GradePromotionRule[]) ?? promotionRules.value
+    notice.value = '已保存专业技术岗晋小档年限规则。'
+  })
 }
 onMounted(() => { void run(load) })
 
 // ---- 自定义字段 ----
-const fieldForm = reactive({ open: false, fieldUid: '', kind: 'basic' as RecordKind, name: '', type: 'text', optionsText: '', notes: '', active: true, inUse: 0 })
+const fieldForm = reactive({
+  open: false, fieldUid: '', kind: 'basic' as RecordKind, name: '', type: 'text',
+  optionSource: 'manual' as 'manual' | 'lookup',
+  optionsText: '', lookupTableUid: '', lookupKeyColumn: '', lookupExportColumns: [] as string[],
+  notes: '', active: true, inUse: 0,
+})
+const selectedLookupTable = computed(() => tables.value.find(t => t.tableUid === fieldForm.lookupTableUid) ?? null)
+const lookupExportableColumns = computed(() =>
+  (selectedLookupTable.value?.columns ?? []).filter(col => col !== fieldForm.lookupKeyColumn),
+)
+function onLookupTableChange() {
+  const cols = selectedLookupTable.value?.columns ?? []
+  fieldForm.lookupKeyColumn = cols[0] ?? ''
+  fieldForm.lookupExportColumns = []
+}
+function onLookupKeyColumnChange() {
+  fieldForm.lookupExportColumns = fieldForm.lookupExportColumns.filter(col => col !== fieldForm.lookupKeyColumn)
+}
 function openField(field?: Field) {
-  Object.assign(fieldForm, { open: true, fieldUid: field?.fieldUid ?? '', kind: field?.kind ?? 'basic', name: field?.name ?? '', type: field?.type ?? 'text',
-    optionsText: field?.options.join('、') ?? '', notes: field?.notes ?? '', active: field?.active ?? true, inUse: field?.inUse ?? 0 })
+  const isLookup = Boolean(field?.lookupTableUid)
+  Object.assign(fieldForm, {
+    open: true, fieldUid: field?.fieldUid ?? '', kind: field?.kind ?? 'basic', name: field?.name ?? '', type: field?.type ?? 'text',
+    optionSource: isLookup ? 'lookup' : 'manual',
+    optionsText: isLookup ? '' : (field?.options.join('、') ?? ''),
+    lookupTableUid: field?.lookupTableUid ?? '',
+    lookupKeyColumn: field?.lookupKeyColumn ?? '',
+    lookupExportColumns: [...(field?.lookupExportColumns ?? [])],
+    notes: field?.notes ?? '', active: field?.active ?? true, inUse: field?.inUse ?? 0,
+  })
 }
 const options = () => fieldForm.optionsText.split(/[,，、\n]/).map(item => item.trim()).filter(Boolean)
 function saveField() {
   void run(async () => {
-    const payload = { type: fieldForm.type, options: fieldForm.type === 'select' ? options() : [], notes: fieldForm.notes.trim() || null }
+    const useLookup = fieldForm.type === 'select' && fieldForm.optionSource === 'lookup'
+    const payload = {
+      type: fieldForm.type,
+      options: fieldForm.type === 'select' && !useLookup ? options() : [],
+      lookupTableUid: useLookup ? (fieldForm.lookupTableUid || null) : null,
+      lookupKeyColumn: useLookup ? (fieldForm.lookupKeyColumn || null) : null,
+      lookupExportColumns: useLookup ? fieldForm.lookupExportColumns : [],
+      notes: fieldForm.notes.trim() || null,
+    }
     if (fieldForm.fieldUid) await call('custom-fields/' + encodeURIComponent(fieldForm.fieldUid), 'PUT', { ...payload, active: fieldForm.active })
     else await call('custom-fields', 'POST', { ...payload, kind: fieldForm.kind, name: fieldForm.name.trim() })
     notice.value = fieldForm.fieldUid ? '字段已保存。' : '字段已新增，各校的档案表单里马上能填。'
@@ -128,16 +200,6 @@ function importSeeds(event: Event) {
   })
   if (seedInput.value) seedInput.value.value = ''
 }
-
-// ---- 学期 ----
-const termForm = reactive({ schoolYear: '', termName: '第一学期', startDate: '', endDate: '' })
-function createTerm() {
-  void run(async () => {
-    const data = await call('terms', 'POST', { schoolYear: termForm.schoolYear.trim(), termName: termForm.termName.trim(), startDate: termForm.startDate || null, endDate: termForm.endDate || null })
-    notice.value = Number(data.created) ? '已为 ' + data.created + ' 所学校建立“' + termForm.schoolYear + ' ' + termForm.termName + '”。' : '各校都已经有这个学期，没有重复建立。'
-    await load()
-  })
-}
 </script>
 
 <template>
@@ -147,7 +209,7 @@ function createTerm() {
       <p v-if="error && !fieldForm.open && !editor.open" class="ui-error" role="alert">{{ error }}</p>
       <ToastNotice v-model="notice" />
       <div class="tabs" role="tablist" aria-label="设置内容">
-        <button v-for="[key, label] in ([['fields', '自定义字段（' + fields.length + '）'], ['lookups', '对照表（' + tables.length + '）'], ['forms', '表格列定义']] as [Tab, string][])" :key="key"
+        <button v-for="[key, label] in ([['fields', '自定义字段（' + fields.length + '）'], ['lookups', '对照表（' + tables.length + '）'], ['forms', '表格列定义'], ['payroll', '财务与晋档设置']] as [Tab, string][])" :key="key"
           type="button" role="tab" :aria-selected="tab === key" :class="{ active: tab === key }" @click="tab = key">{{ label }}</button>
       </div>
 
@@ -159,7 +221,14 @@ function createTerm() {
           <tbody>
             <tr v-for="field in fields" :key="field.fieldUid">
               <td>{{ definitions[field.kind]?.label ?? field.kind }}</td><th scope="row">{{ field.name }}</th>
-              <td>{{ typeNames[field.type] }}<template v-if="field.type === 'select'">：{{ field.options.join('、') }}</template></td>
+              <td>
+                {{ typeNames[field.type] }}
+                <template v-if="field.type === 'select' && field.lookupTableUid">
+                  ：关联对照表“{{ field.lookupTableName || '未知' }}”的「{{ field.lookupKeyColumn }}」列
+                  <template v-if="field.lookupExportColumns.length">（导出带出：{{ field.lookupExportColumns.join('、') }}）</template>
+                </template>
+                <template v-else-if="field.type === 'select'">：{{ field.options.join('、') }}</template>
+              </td>
               <td>{{ field.inUse }} 条</td><td>{{ field.active ? '使用中' : '已停用' }}</td>
               <td class="actions"><ElButton size="small" :disabled="busy" @click="openField(field)">编辑</ElButton><ElButton v-if="!field.inUse" size="small" :disabled="busy" @click="removeField(field)">删除</ElButton></td>
             </tr>
@@ -196,28 +265,42 @@ function createTerm() {
         </table></div>
       </section>
 
-      <section v-else-if="tab === 'terms'" class="tab-body">
-        <p class="hint">在这里设的学期会同时建到全县 {{ schoolCount }} 所学校。导入登记表里的任教班级和课时要先有学期，没有学期时任教这一列不导入。已经有同名学期的学校不重复建立。</p>
-        <form class="term-form" @submit.prevent="createTerm">
-          <div class="ui-field"><label for="term-year">学年<small class="required">必填</small></label><ElInput id="term-year" v-model="termForm.schoolYear" placeholder="2025-2026" maxlength="9" /></div>
-          <div class="ui-field"><label for="term-name">学期<small class="required">必填</small></label>
-            <select id="term-name" v-model="termForm.termName"><option>第一学期</option><option>第二学期</option></select></div>
-          <div class="ui-field"><label for="term-start">开始日期</label><DateField id="term-start" v-model="termForm.startDate" /></div>
-          <div class="ui-field"><label for="term-end">结束日期</label><DateField id="term-end" v-model="termForm.endDate" /></div>
-          <ElButton type="primary" native-type="submit" :disabled="busy || !termForm.schoolYear.trim()">为全县学校建立</ElButton>
-        </form>
-        <p class="hint">填了开始日期的学期，导入的任教安排直接按这个日期记为已确认；没填的先存为草稿。</p>
-        <div class="ui-table-wrap"><table>
-          <thead><tr><th scope="col">学年</th><th scope="col">学期</th><th scope="col">已建学校</th><th scope="col">其中启用</th></tr></thead>
-          <tbody>
-            <tr v-for="term in terms" :key="term.schoolYear + term.termName"><th scope="row">{{ term.schoolYear }}</th><td>{{ term.termName }}</td><td>{{ term.schools }}</td><td>{{ term.active }}</td></tr>
-            <tr v-if="!terms.length"><td colspan="4" class="hint">还没有学期。</td></tr>
-          </tbody>
-        </table></div>
+      <section v-else-if="tab === 'forms'" class="tab-body">
+        <FormFields @close="emit('close')" @expired="emit('expired')" />
       </section>
 
       <section v-else class="tab-body">
-        <FormFields @close="emit('close')" @expired="emit('expired')" />
+        <h2 class="sub">财务可见的人事字段（只读）</h2>
+        <p class="hint">勾选学校财务在“工资管理 → 人事信息”里可只读查看的人事字段，维护权限仍归学校人事。</p>
+        <div v-for="[group, items] in financeFieldGroups" :key="group" style="margin-bottom:0.75rem;">
+          <strong style="display:block;margin-bottom:0.35rem;">{{ group }}</strong>
+          <div style="display:flex;flex-wrap:wrap;gap:0.5rem 1.25rem;">
+            <label v-for="item in items" :key="item.key" style="display:inline-flex;align-items:center;gap:0.35rem;cursor:pointer;">
+              <input type="checkbox" :checked="financeSelectedFields.includes(item.key)" :disabled="item.key === 'basic.姓名'" @change="toggleFinanceField(item.key)">
+              <span>{{ item.label }}</span>
+            </label>
+          </div>
+        </div>
+        <div style="margin-bottom:1.5rem;">
+          <ElButton type="primary" :disabled="busy" @click="saveFinanceFields">保存财务可见字段</ElButton>
+        </div>
+
+        <h2 class="sub">专业技术岗晋小档年限规则</h2>
+        <p class="hint">仅针对在职专业技术岗层级内晋小档做当年提醒；初级到中级、中级到高级及管理/工勤岗不提醒；考核不合格顺延 1 年，无考核记录默认合格。</p>
+        <div class="ui-table-wrap"><table>
+          <thead><tr><th scope="col">职称大类</th><th scope="col">起始级别</th><th scope="col">拟进级别</th><th scope="col">满年限（年）</th></tr></thead>
+          <tbody>
+            <tr v-for="rule in promotionRules" :key="rule.fromLevel">
+              <td>{{ rule.category }}</td>
+              <td>{{ rule.fromLevel }}</td>
+              <td>{{ rule.toLevel }}</td>
+              <td><input v-model.number="rule.yearsRequired" type="number" min="1" max="20" style="width:5rem;padding:0.25rem 0.4rem;"></td>
+            </tr>
+          </tbody>
+        </table></div>
+        <div style="margin-top:0.75rem;">
+          <ElButton type="primary" :disabled="busy" @click="savePromotionRules">保存晋档年限规则</ElButton>
+        </div>
       </section>
     </div>
 
@@ -230,9 +313,46 @@ function createTerm() {
         <div class="ui-field"><label for="ff-type">填写方式</label>
           <select id="ff-type" v-model="fieldForm.type" :disabled="fieldForm.inUse > 0"><option v-for="(label, key) in typeNames" :key="key" :value="key">{{ label }}</option></select>
           <small v-if="fieldForm.inUse" class="hint">已有 {{ fieldForm.inUse }} 条资料填了这个字段，不能改填写方式。</small></div>
-        <div v-if="fieldForm.type === 'select'" class="ui-field"><label for="ff-options">选项<small class="required">必填</small></label>
-          <ElInput id="ff-options" v-model="fieldForm.optionsText" type="textarea" :rows="3" placeholder="用顿号或换行分开，例如：国干、职工" />
-          <small class="hint">已经有人选的选项不能去掉。</small></div>
+        <template v-if="fieldForm.type === 'select'">
+          <div class="ui-field">
+            <label for="ff-opt-src">选项来源</label>
+            <select id="ff-opt-src" v-model="fieldForm.optionSource">
+              <option value="manual">手动填写选项</option>
+              <option value="lookup">关联对照表（实时同步选项，导出可带出其他列）</option>
+            </select>
+          </div>
+          <div v-if="fieldForm.optionSource === 'manual'" class="ui-field">
+            <label for="ff-options">选项<small class="required">必填</small></label>
+            <ElInput id="ff-options" v-model="fieldForm.optionsText" type="textarea" :rows="3" placeholder="用顿号或换行分开，例如：国干、职工" />
+            <small class="hint">已经有人选的选项不能去掉。</small>
+          </div>
+          <template v-else>
+            <div class="ui-field">
+              <label for="ff-lookup-table">关联对照表<small class="required">必填</small></label>
+              <select id="ff-lookup-table" v-model="fieldForm.lookupTableUid" @change="onLookupTableChange">
+                <option value="">请选择对照表</option>
+                <option v-for="t in tables" :key="t.tableUid" :value="t.tableUid">{{ t.name }}（{{ t.kind === 'reference' ? '参考表' : '值对照' }} · {{ t.rows }} 行）</option>
+              </select>
+            </div>
+            <div v-if="selectedLookupTable" class="ui-field">
+              <label for="ff-lookup-key">下拉选项列<small class="required">必填</small></label>
+              <select id="ff-lookup-key" v-model="fieldForm.lookupKeyColumn" @change="onLookupKeyColumnChange">
+                <option v-for="col in selectedLookupTable.columns" :key="col" :value="col">{{ col }}</option>
+              </select>
+              <small class="hint">学校填表时的下拉项将自动取自这一列，对照表更新后全县同步生效。</small>
+            </div>
+            <div v-if="selectedLookupTable && lookupExportableColumns.length" class="ui-field">
+              <span>导出时顺带带出的同表其他列（可选）</span>
+              <div class="export-col-checks">
+                <label v-for="col in lookupExportableColumns" :key="col" class="check">
+                  <input v-model="fieldForm.lookupExportColumns" type="checkbox" :value="col">
+                  <span>{{ col }}</span>
+                </label>
+              </div>
+              <small class="hint">导出人事档案总表时，按人员所选值自动从对照表带出勾选的列（只读动态取值）。</small>
+            </div>
+          </template>
+        </template>
         <div class="ui-field"><label for="ff-notes">说明</label><ElInput id="ff-notes" v-model="fieldForm.notes" maxlength="200" /></div>
         <label v-if="fieldForm.fieldUid" class="check"><input v-model="fieldForm.active" type="checkbox"> 使用中（停用后表单里不再出现，已填的内容保留）</label>
       </form>
@@ -284,6 +404,7 @@ function createTerm() {
 select { min-height: 36px; padding: 0.3rem 0.5rem; font: inherit; border: 1px solid var(--ui-border-strong, #d1d5db); border-radius: var(--ui-control-radius, 6px); }
 .side-form { display: grid; gap: 0.9rem; }
 .check { display: flex; gap: 0.5rem; align-items: center; }
+.export-col-checks { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.35rem 0; }
 .edit-table input { width: 100%; min-width: 6rem; padding: 0.25rem 0.4rem; font: inherit; border: 1px solid var(--ui-border-strong, #d1d5db); border-radius: 4px; }
 .link { border: 0; background: none; color: var(--ui-brand); cursor: pointer; font: inherit; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }

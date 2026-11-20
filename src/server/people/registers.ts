@@ -8,6 +8,7 @@ import { chineseDate, styleRegisterSheet } from './register-style.js'
 import { formatNumericCell, readXlsWorkbook, type SheetCellInfo, type XlsSheet } from './xls-reader.js'
 import { normalizeJobLevelForDisplay } from '../stats/normalize.js'
 import { readRegion } from '../regions.js'
+import { computeEffectiveWorkingYears, cstYear, parseYearPrefix } from './payroll-settings.js'
 
 // The bureau's registers as views of the HR master file (doc/人事档案对照表与导入导出方案-20261118.md §3–§4):
 // 附件1《在编教职工基本信息登记表》 and 附件4《年度考核结果登记表》. Each column says how it is read from the person's
@@ -38,7 +39,7 @@ export interface ImportChange {
   link?: { field: string; toColumnChange: number }
 }
 export interface ImportIssue { column: string; message: string; warning?: boolean }
-export interface Ctx { lookups: ReturnType<typeof createLookups>; customFields: CustomField[]; fileName: string }
+export interface Ctx { lookups: ReturnType<typeof createLookups>; customFields: CustomField[]; fileName: string; now?: () => number }
 export interface RegisterColumn {
   id: string
   header: string[]                 // header path, top to bottom, as on the template
@@ -88,6 +89,20 @@ const latest = (list: readonly ProfileRecord[]) =>
     || b.revision - a.revision,
   )[0]
 const current = (person: PersonFile, kind: RecordKind) => latest(live(person, kind))
+const readEffectiveWorkingYears = (person: PersonFile, ctx?: Ctx): string => {
+  const b = basic(person)
+  const raw = text(b.工作年限)
+  if (!raw) return ''
+  const emp = current(person, 'employment')
+  const computed = computeEffectiveWorkingYears({
+    rawYears: raw,
+    baseYear: b.工作年限核定年份,
+    targetYear: cstYear(ctx?.now ? ctx.now() : Date.now()),
+    status: emp?.values.人员状态,
+    inactiveYear: parseYearPrefix(emp?.validFrom),
+  })
+  return computed == null ? raw : String(computed)
+}
 const rank = (value: unknown) => degreeRanks[text(value)] ?? 0
 
 // Dates are stored as 2024-09-01 / 2024-09 / 2024. The templates write 20240901 (YYYYMMDD), 202409 (YYYYMM) or 2024.09 (YYYY.MM).
@@ -620,7 +635,7 @@ export const registerForms: Record<RegisterForm, { title: (school: string, year:
       plain('partyJoined', ['基本资料', '入党时间'], 'basic', '入党时间', { date: 'YYYYMMDD', width: 10 }),
       plain('putonghua', ['基本资料', '普通话等级'], 'basic', '普通话等级', { importMap: '普通话等级', width: 9 }),
       plain('workStart', ['基本资料', '参加工作时间'], 'basic', '参加工作时间', { date: 'YYYYMMDD', width: 10 }),
-      plain('workingYears', ['基本资料', '工作年限'], 'basic', '工作年限', { width: 7 }),
+      { ...plain('workingYears', ['基本资料', '工作年限'], 'basic', '工作年限', { width: 7 }), read: readEffectiveWorkingYears },
       plain('schoolingYears', ['基本资料', '应计学龄'], 'basic', '应计学龄', { width: 8 }),
       plain('teachingStart', ['基本资料', '进入教师行业时间'], 'basic', '进入教师行业时间', { date: 'YYYYMMDD', width: 10 }),
       plain('countyEstablished', ['基本资料', '本县入编时间'], 'basic', '本县入编时间', { date: 'YYYYMM', width: 9 }),
@@ -819,7 +834,7 @@ export const registerForms: Record<RegisterForm, { title: (school: string, year:
         id: 'workingYears',
         header: ['工作年限'],
         width: 8,
-        read: person => text(basic(person).工作年限),
+        read: readEffectiveWorkingYears,
         write: cell => {
           const raw = cell.trim().replace(/\.0$/, '')
           if (!raw || raw === '--' || raw === '—') return { changes: [], issues: [] }
@@ -904,23 +919,71 @@ export const registerForms: Record<RegisterForm, { title: (school: string, year:
   },
 }
 
+const lookupRowIndexCache = new WeakMap<Ctx, Map<string, Map<string, Record<string, string>>>>()
+
+function lookupRowFor(ctx: Ctx, tableUid: string, keyColumn: string, keyValue: string): Record<string, string> | undefined {
+  if (!keyValue) return undefined
+  let byTable = lookupRowIndexCache.get(ctx)
+  if (!byTable) {
+    byTable = new Map()
+    lookupRowIndexCache.set(ctx, byTable)
+  }
+  const cacheKey = tableUid + '\0' + keyColumn
+  let index = byTable.get(cacheKey)
+  if (!index) {
+    index = new Map()
+    for (const row of ctx.lookups.rows(tableUid)) {
+      const k = (row.values[keyColumn] ?? '').trim()
+      if (k && !index.has(k)) index.set(k, row.values)
+    }
+    byTable.set(cacheKey, index)
+  }
+  return index.get(keyValue)
+}
+
+function lookupDerivedColumn(field: CustomField, exportCol: string, leafTitle: string): RegisterColumn {
+  return {
+    id: `custom_${field.fieldUid}__lookup_${exportCol}`,
+    header: [definitions[field.kind].label, leafTitle],
+    width: 12,
+    read: (person, ctx) => {
+      const raw = field.kind === 'basic' ? basic(person)[field.name] : current(person, field.kind)?.values[field.name]
+      const keyValue = text(raw).trim()
+      if (!keyValue || !field.lookupTableUid || !field.lookupKeyColumn) return ''
+      return lookupRowFor(ctx, field.lookupTableUid, field.lookupKeyColumn, keyValue)?.[exportCol] ?? ''
+    },
+  }
+}
+
 // Resolves a register's columns with any region-level overrides or custom columns saved in form_fields (migration 018),
-// and for 人事档案总表 (master) automatically includes any active region custom fields from hr_custom_fields (migration 028).
+// and for 人事档案总表 (master) automatically includes any active region custom fields from hr_custom_fields (migration 028),
+// plus any lookup-table columns configured to be exported alongside a linked custom field (migration 036).
 export function resolveRegisterColumns(db: PlatformDatabase | undefined, form: RegisterForm, now: () => number = Date.now): RegisterColumn[] {
   const base = registerForms[form].columns
   if (!db) return base
   const customList = createCustomFields(db, now).list().filter(item => item.active)
-  const withMasterCustoms = form === 'master'
-    ? [
-        ...base,
-        ...customList
-          .filter(field => !base.some(col => col.header.at(-1) === field.name))
-          .map(field => plain('custom_' + field.fieldUid, [definitions[field.kind].label, field.name], field.kind, field.name, {
-            ...(field.type === 'date' ? { date: 'YYYYMMDD' as const } : {}),
-            width: 10,
-          })),
-      ]
-    : base
+  let withMasterCustoms: RegisterColumn[] = base
+  if (form === 'master') {
+    const usedLeafs = new Set(base.map(col => col.header.at(-1) ?? ''))
+    const appended: RegisterColumn[] = []
+    for (const field of customList) {
+      if (!base.some(col => col.header.at(-1) === field.name)) {
+        usedLeafs.add(field.name)
+        appended.push(plain('custom_' + field.fieldUid, [definitions[field.kind].label, field.name], field.kind, field.name, {
+          ...(field.type === 'date' ? { date: 'YYYYMMDD' as const } : {}),
+          width: 10,
+        }))
+      }
+      if (field.lookupTableUid && field.lookupKeyColumn && field.lookupExportColumns.length) {
+        for (const exportCol of field.lookupExportColumns) {
+          const leaf = usedLeafs.has(exportCol) ? `${field.name}·${exportCol}` : exportCol
+          usedLeafs.add(leaf)
+          appended.push(lookupDerivedColumn(field, exportCol, leaf))
+        }
+      }
+    }
+    withMasterCustoms = [...base, ...appended]
+  }
   if (!hasPlatformMigration(db, 18)) return withMasterCustoms
   const region = readRegion(db)
   if (!region) return withMasterCustoms
@@ -988,7 +1051,7 @@ function masterAtomicViewColumns(db: PlatformDatabase, now: () => number): Regis
     col('partyJoined', ['基本资料', '入党时间'], 10, p => text(basic(p).入党时间)),
     col('putonghua', ['基本资料', '普通话等级'], 9, p => text(basic(p).普通话等级)),
     col('workStart', ['基本资料', '参加工作时间'], 10, p => text(basic(p).参加工作时间)),
-    col('workingYears', ['基本资料', '工作年限'], 7, p => text(basic(p).工作年限)),
+    col('workingYears', ['基本资料', '工作年限'], 7, p => readEffectiveWorkingYears(p, { now } as Ctx)),
     col('schoolingYears', ['基本资料', '应计学龄'], 8, p => text(basic(p).应计学龄)),
     col('countyEstablished', ['基本资料', '本县入编时间'], 10, p => text(basic(p).本县入编时间)),
     col('unitJoined', ['基本资料', '进本单位时间'], 10, p => text(basic(p).进本单位时间)),

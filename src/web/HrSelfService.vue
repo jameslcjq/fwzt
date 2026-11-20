@@ -129,7 +129,60 @@ const profile = reactive({
   completenessSummary: { applicableCount: 0, missingCount: 0, selfEditableMissingCount: 0 },
 })
 
-const activeTab = ref<'basic' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+const activeTab = ref<'basic' | 'payroll' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+
+interface SelfPayrollRow {
+  name: string
+  category: string
+  batch: string
+  department: string
+  netPay: number
+  values: Record<string, string | number | null>
+}
+interface SelfPayrollPeriod {
+  period: string
+  publishedAt: string | null
+  rows: SelfPayrollRow[]
+}
+const payrollPeriods = ref<SelfPayrollPeriod[]>([])
+const payrollLoading = ref(false)
+const payrollLoaded = ref(false)
+const payrollError = ref('')
+const showZeroPayrollItems = ref(false)
+
+async function loadSelfPayroll() {
+  if (payrollLoading.value) return
+  payrollLoading.value = true
+  payrollError.value = ''
+  try {
+    const queryName = auth.name.trim()
+    const res = await fetch('/api/public/hr/payroll', {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, name: queryName, identity: auth.identity }),
+    })
+    const data = await res.json().catch(() => null) as { periods?: SelfPayrollPeriod[]; message?: string } | null
+    if (!res.ok) throw new Error(data?.message || '暂时无法查询工资明细')
+    payrollPeriods.value = Array.isArray(data?.periods) ? data.periods : []
+    payrollLoaded.value = true
+  } catch (err) {
+    payrollError.value = err instanceof Error ? err.message : '暂时无法查询工资明细'
+  } finally {
+    payrollLoading.value = false
+  }
+}
+
+function visiblePayrollEntries(values: Record<string, string | number | null>) {
+  return Object.entries(values).filter(([key, val]) => {
+    if (key === '实发合计') return false
+    if (showZeroPayrollItems.value) return val !== null && val !== ''
+    if (typeof val === 'number') return val !== 0
+    const text = String(val ?? '').trim()
+    return text !== '' && text !== '0' && text !== '0.0' && text !== '0.00'
+  })
+}
 
 const teachingDrafts = ref<TeachingDraftRow[]>([
   { 年级: '一年级', 班级: '1班', 学科: '语文', 周课时: 6, 是否班主任: '否' },
@@ -160,9 +213,14 @@ onMounted(async () => {
 
 async function queryProfile() {
   if (busy.value) return
+  const name = auth.name.trim()
   const identity = auth.identity.trim().toUpperCase()
+  if (!name) {
+    error.value = '请输入您的姓名'
+    return
+  }
   if (!identity) {
-    error.value = '请输入您的 18 位身份证号码'
+    error.value = '请输入您的身份证号码后 6 位（或完整 18 位）'
     return
   }
   busy.value = true
@@ -173,18 +231,18 @@ async function queryProfile() {
       credentials: 'omit',
       cache: 'no-store',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ slug, identity }),
+      body: JSON.stringify({ slug, name, identity }),
     })
     const data = await res.json().catch(() => ({})) as Record<string, unknown>
     if (!res.ok) {
-      error.value = String(data.message ?? '未查到匹配的本校在册人员，请核对 18 位身份证号码')
+      error.value = String(data.message ?? '姓名与身份证号码后 6 位不匹配，请核对后重试')
       return
     }
+    auth.name = name
     auth.identity = identity
     profile.personUid = String(data.personUid ?? '')
     profile.name = String(data.name ?? '')
-    auth.name = profile.name
-    profile.identity = String(data.identity ?? identity)
+    profile.identity = String(data.identity ?? '')
     profile.records = Array.isArray(data.records) ? data.records as Rec[] : []
     profile.requests = Array.isArray(data.requests) ? data.requests as ChangeReq[] : []
     profile.assessments = Array.isArray(data.assessments) ? data.assessments as PersonAssessment[] : []
@@ -202,6 +260,10 @@ async function queryProfile() {
         selfEditableMissingCount: Number(s.selfEditableMissingCount ?? 0),
       }
     }
+    payrollPeriods.value = []
+    payrollLoaded.value = false
+    payrollError.value = ''
+    activeTab.value = 'basic'
     verified.value = true
   } catch {
     error.value = '网络异常，请稍后重试'
@@ -212,9 +274,20 @@ async function queryProfile() {
 
 function logoutQuery() {
   verified.value = false
+  auth.name = ''
   auth.identity = ''
+  profile.personUid = ''
+  profile.name = ''
+  profile.identity = ''
   profile.records = []
   profile.requests = []
+  profile.assessments = []
+  profile.myTimetable = null
+  profile.missingItems = []
+  payrollPeriods.value = []
+  payrollLoaded.value = false
+  payrollError.value = ''
+  activeTab.value = 'basic'
   error.value = ''
   notice.value = ''
 }
@@ -532,8 +605,8 @@ const statusText: Record<ChangeReq['status'], string> = {
     <section v-if="!verified" class="self-auth-wrap">
       <div class="self-auth-card">
         <div class="self-school-badge">{{ schoolName || '学校人事档案' }}</div>
-        <h1 class="self-auth-title">教师人事档案查询与任课填报</h1>
-        <p class="self-auth-sub">请输入本人 18 位身份证号码，即可查询档案、填报本学期任课或申请完善个人资料。</p>
+        <h1 class="self-auth-title">教师自助查询与填报</h1>
+        <p class="self-auth-sub">请输入本人姓名和身份证号码后 6 位，即可查询个人档案、工资明细、填报本学期任课或申请完善资料。</p>
 
         <p v-if="pageState === 'loading'" class="self-status">正在加载学校信息…</p>
         <p v-else-if="pageState === 'missing'" class="ui-error" role="alert">
@@ -542,11 +615,15 @@ const statusText: Record<ChangeReq['status'], string> = {
         <form v-else class="self-auth-form" @submit.prevent="queryProfile">
           <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
           <label class="ui-field">
-            <span>18 位身份证号码</span>
-            <ElInput v-model="auth.identity" placeholder="请输入 18 位身份证号码（末位 X 不分大小写）" maxlength="18" />
+            <span>姓名</span>
+            <ElInput v-model="auth.name" placeholder="请输入本人姓名" maxlength="30" />
+          </label>
+          <label class="ui-field">
+            <span>身份证号码后 6 位</span>
+            <ElInput v-model="auth.identity" placeholder="请输入身份证后 6 位（末位 X 不分大小写；重名冲突时可输完整 18 位）" maxlength="18" />
           </label>
           <ElButton type="primary" native-type="submit" :loading="busy" style="width: 100%; margin-top: 0.5rem">
-            查询本人档案与任课
+            核验并进入
           </ElButton>
         </form>
       </div>
@@ -616,6 +693,7 @@ const statusText: Record<ChangeReq['status'], string> = {
 
       <nav class="self-tabs">
         <button type="button" :class="{ active: activeTab === 'basic' }" @click="activeTab = 'basic'">基本信息与编制聘任</button>
+        <button type="button" :class="{ active: activeTab === 'payroll' }" @click="activeTab = 'payroll'; void loadSelfPayroll()">工资查询</button>
         <button type="button" :class="{ active: activeTab === 'teaching' }" @click="activeTab = 'teaching'">
           {{ profile.smartTimetableEnabled ? '本学期任课与课表' : '本学期任课填报' }}
           <span v-if="profile.smartTimetableEnabled" class="self-badge is-ok">智能排课生成</span>
@@ -631,8 +709,43 @@ const statusText: Record<ChangeReq['status'], string> = {
         </button>
       </nav>
 
+      <!-- Tab: Self-Service Payroll Slips -->
+      <div v-if="activeTab === 'payroll'" class="self-tab-body">
+        <div class="self-section-card">
+          <div class="self-section-head">
+            <div>
+              <h3>我的工资明细</h3>
+              <span class="self-section-hint">仅显示学校财务已发布的月份；默认折叠金额为 0 的项目</span>
+            </div>
+            <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.86rem;cursor:pointer;">
+              <input v-model="showZeroPayrollItems" type="checkbox">
+              <span>显示全部项目（含 0 元项）</span>
+            </label>
+          </div>
+          <p v-if="payrollError" class="ui-error" role="alert">{{ payrollError }}</p>
+          <p v-else-if="payrollLoading" class="ui-muted">正在加载工资明细…</p>
+          <p v-else-if="payrollLoaded && !payrollPeriods.length" class="ui-muted">暂无已发布的个人工资记录，请联系学校财务确认本月工资条是否已发布。</p>
+          <div v-else style="display:grid;gap:0.9rem;">
+            <div v-for="period in payrollPeriods" :key="period.period" style="border:1px solid #e5e7eb;border-radius:8px;padding:0.85rem;background:#fff;">
+              <div v-for="(row, rIdx) in period.rows" :key="rIdx" :style="rIdx > 0 ? 'margin-top:0.85rem;padding-top:0.85rem;border-top:1px dashed #e5e7eb;' : ''">
+                <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.6rem;">
+                  <strong>{{ period.period }} · {{ row.category }}{{ row.batch ? '（' + row.batch + '）' : '' }}</strong>
+                  <span style="font-size:1.05rem;font-weight:700;color:#1d4ed8;">实发合计：{{ Number(row.netPay ?? 0).toFixed(2) }} 元</span>
+                </div>
+                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:0.45rem 0.75rem;font-size:0.88rem;">
+                  <div v-for="[k, v] in visiblePayrollEntries(row.values)" :key="k" style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.25rem 0.4rem;background:#f8fafc;border-radius:4px;">
+                    <span style="color:#475569;">{{ k }}</span>
+                    <strong>{{ typeof v === 'number' ? v.toFixed(2) : v }}</strong>
+                  </div>
+                </div>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
       <!-- Tab 1: Basic Info + Read-Only Employment & Appointment -->
-      <div v-if="activeTab === 'basic'" class="self-tab-body">
+      <div v-else-if="activeTab === 'basic'" class="self-tab-body">
         <div class="self-section-card">
           <div class="self-section-head">
             <div>

@@ -45,7 +45,7 @@ const tools = computed<Tool[]>(() => [
   // The platform administrator's main job is schools and accounts, so it comes first for them.
   ...(props.data.platformAdmin ? [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }] : []),
   // 人事设置 (2026-11-18): custom HR fields, 对照表 and the county's terms, for the platform and county administrators.
-  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义、全县学期。', enabled: props.data.accountAdmin === true },
+  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义。', enabled: props.data.accountAdmin === true },
   { key: 'overview', label: '各校概况', description: '各校人数、编制、档案完整率与全县缺漏汇总明细，可按片区查看和导出。只读。', enabled: props.data.viewer === true },
   { key: 'stats', label: '统计分析', description: '全县或片区的人事统计报表与自定义透视，可按学校分列、导出。只读。', enabled: props.data.viewer === true },
   { key: 'archive', label: '教育局报表', description: '查阅各校上报的报表、月度统计、财务汇总和监管概览。', enabled: props.data.bureauArchive === true },

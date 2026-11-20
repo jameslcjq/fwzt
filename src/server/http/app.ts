@@ -20,6 +20,7 @@ import { createHrSettingsRouter } from './hr-settings-routes.js'
 import { createRegisterRouter } from './register-routes.js'
 import { createFundService } from '../fund/service.js'
 import { createHrPublicRouter, createHrRouter } from './hr-routes.js'
+import { createPayrollLedgerRouter } from './payroll-routes.js'
 import { createTimetableRouter } from './timetable-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
@@ -121,6 +122,9 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.hr === true) {
     if (!db.readonly && hasMigration.get(32)) {
       app.use('/api/schools/:schoolUid/timetable', createTimetableRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
+    }
+    if (!db.readonly && hasMigration.get(37)) {
+      app.use('/api/schools/:schoolUid/payroll-ledger', createPayrollLedgerRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
     }
     app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys, attachmentDir: options.attachmentDir }))
     if (hasMigration.get(31)) {

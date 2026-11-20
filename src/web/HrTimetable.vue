@@ -1271,7 +1271,7 @@ onMounted(() => {
           <ElButton size="small" text @click="navigate({ name: 'school', schoolUid, page: 'specialties', sub: null })">
             专职教师设置 →
           </ElButton>
-          <ElButton size="small" text @click="navigate({ name: 'school', schoolUid, page: 'teaching', sub: null })">
+          <ElButton size="small" text @click="navigate({ name: 'school', schoolUid, page: 'records', sub: 'teaching' })">
             查看任课情况 →
           </ElButton>
         </div>

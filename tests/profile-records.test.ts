@@ -346,3 +346,20 @@ test('P2-11: closed historical backfill does not truncate ongoing employment, an
   assert.equal(truncated?.valid_to, '2026-09-01')
   assert.match(truncated?.basis ?? '', /原始入职依据/)
 })
+
+test('removePerson ends school affiliation, voids school records with immutable versions, and releases identity number', async t => {
+  const { db, app, login, person, rec, write } = await setup(t)
+  const hr1 = await login('hr1')
+  const uid = person('虚构甲')
+  assert.equal((await write(hr1, rec('basic', uid, { 姓名: '虚构甲', 身份证号码: alice }))).status, 200)
+  assert.equal((await write(hr1, rec('employment', uid, employment('在职'), { validFrom: '2020-09-01', validTo: null }))).status, 200)
+
+  const removed = await request(app, 'POST', `/api/schools/s1/people/${uid}/remove`, { ...hr1, ...json }, body({ reason: '误录删除' }))
+  assert.equal(removed.status, 200)
+  assert.equal(removed.body.voidedRecords, 2)
+  assert.equal(db.prepare<[string], number>("SELECT count(*) FROM people_school_affiliations WHERE school_uid = 's1' AND person_uid = ? AND valid_until IS NULL").pluck().get(uid), 0)
+  assert.equal(db.prepare<[string], number>("SELECT count(*) FROM hr_records WHERE school_uid = 's1' AND person_uid = ? AND status <> 'voided'").pluck().get(uid), 0)
+  const listed = await request(app, 'GET', '/api/schools/s1/people', hr1)
+  assert.equal(listed.status, 200)
+  assert.equal((listed.body as { personUid: string }[]).some(p => p.personUid === uid), false)
+})

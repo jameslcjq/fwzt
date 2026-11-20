@@ -67,6 +67,23 @@ export function createLookups(db: PlatformDatabase, now: () => number) {
         seen.set(row.写法, row.标准值)
       }
     }
+    if (hasPlatformMigration(db, 36)) {
+      const linkedFields = db.prepare<[string], { kind: string; name: string; lookup_key_column: string | null }>(
+        'SELECT kind, name, lookup_key_column FROM hr_custom_fields WHERE lookup_table_uid = ? AND lookup_key_column IS NOT NULL',
+      ).all(tableUid)
+      for (const lf of linkedFields) {
+        if (!lf.lookup_key_column) continue
+        const nextValues = new Set(cleaned.map(r => (r[lf.lookup_key_column!] ?? '').trim()).filter(Boolean))
+        const safeName = lf.name.replace(/"/g, '')
+        const used = db.prepare<[string, string, string, string], string>(
+          "SELECT DISTINCT CAST(json_extract(values_json, '$.\"' || ? || '\"') AS TEXT) FROM hr_records WHERE kind = ? AND status <> 'voided' AND json_extract(values_json, '$.\"' || ? || '\"') IS NOT NULL AND json_extract(values_json, '$.\"' || ? || '\"') <> ''",
+        ).pluck().all(safeName, lf.kind, safeName, safeName)
+        const missing = used.filter(v => !nextValues.has(v))
+        if (missing.length) {
+          throw new LookupError('conflict', `自定义字段“${lf.name}”已有档案使用值“${missing.slice(0, 5).join('、')}”，不能从对照表中删除这些项`)
+        }
+      }
+    }
     db.transaction(() => {
       db.prepare('DELETE FROM core_lookup_rows WHERE table_uid = ?').run(tableUid)
       const insert = db.prepare('INSERT INTO core_lookup_rows (row_uid, table_uid, sort_order, values_json) VALUES (?, ?, ?, ?)')
@@ -107,6 +124,14 @@ export function createLookups(db: PlatformDatabase, now: () => number) {
   }
   function remove(tableUid: string, actor: string) {
     const target = table(tableUid)
+    if (hasPlatformMigration(db, 36)) {
+      const linked = db.prepare<[string], { name: string }>(
+        'SELECT name FROM hr_custom_fields WHERE lookup_table_uid = ? ORDER BY name',
+      ).all(tableUid)
+      if (linked.length) {
+        throw new LookupError('conflict', '该对照表正被自定义字段“' + linked.map(r => r.name).join('、') + '”关联，请先解除关联后再删除')
+      }
+    }
     db.transaction(() => {
       db.prepare('DELETE FROM core_lookup_rows WHERE table_uid = ?').run(tableUid)
       db.prepare('DELETE FROM core_lookup_tables WHERE table_uid = ?').run(tableUid)
