@@ -15,7 +15,7 @@ User=platform
 Group=platform
 Environment=NODE_ENV=production
 WorkingDirectory=/opt/platform
-ExecStart=/usr/bin/node /opt/platform/dist/src/server/main.js --config /etc/platform/platform.json
+ExecStart=/opt/node24/bin/node /opt/platform/dist/src/server/main.js --config /etc/platform/platform.json
 LoadCredential=region-key:/etc/platform/region.key
 LoadCredential=travel-integration-token:/etc/platform/credentials/travel-integration-token
 LoadCredential=fund-api-token:/etc/platform/credentials/fund-api-token
