@@ -2,6 +2,7 @@
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import type { PortalGrant, PortalWorkspace } from './api'
 import AccountAdmin from './AccountAdmin.vue'
+import BureauAccounts from './BureauAccounts.vue'
 import HrSettings from './HrSettings.vue'
 import SchoolOverview from './SchoolOverview.vue'
 import StatsPage from './StatsPage.vue'
@@ -46,7 +47,8 @@ const tools = computed<Tool[]>(() => [
   // System administrator (platform_admin): strictly accounts/units, system backups, and license center link.
   { key: 'accounts', label: '学校与账号', description: '学校信息、片区、全县账号与岗位权限、密码重置。', enabled: props.data.accountAdmin === true },
   { key: 'backups', label: '数据备份', description: '查看系统数据与附件自动备份状态，或立即手动触发备份。', enabled: props.data.bureauBackup === true },
-  // Education bureau (bureau_admin / viewers): business supervision, reports, statistics, HR settings and fund collection.
+  // Education bureau (bureau_admin / viewers): business supervision, reports, statistics, HR settings, fund collection and bureau accounts.
+  { key: 'bureau-accounts', label: '教育局账号', description: '管理教育局本级及片区浏览账号、分配岗位、重置密码和停用账号。', enabled: props.data.bureauAccounts === true },
   { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义。', enabled: props.data.hrSettings === true },
   { key: 'overview', label: '各校概况', description: '各校人数、编制、档案完整率与全县缺漏汇总明细，可按片区查看和导出。只读。', enabled: props.data.viewer === true },
   { key: 'stats', label: '统计分析', description: '全县或片区的人事统计报表与自定义透视，可按学校分列、导出。只读。', enabled: props.data.viewer === true },
@@ -224,6 +226,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <FundAdmin v-else-if="openTool?.key === 'fund'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <FormFields v-else-if="openTool?.key === 'forms'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <AccountAdmin v-else-if="openTool?.key === 'accounts'" @close="go({ name: 'home' })" @expired="emit('expired')" />
+        <BureauAccounts v-else-if="openTool?.key === 'bureau-accounts'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <HrSettings v-else-if="openTool?.key === 'hr-settings'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <SchoolOverview v-else-if="openTool?.key === 'overview'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <section v-else-if="openTool?.key === 'stats'" class="ui-panel stats-tool"><StatsPage base="/api/platform/view" :multi-school="true" title="统计分析" @close="go({ name: 'home' })" @expired="emit('expired')" /></section>

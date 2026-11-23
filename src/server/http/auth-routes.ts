@@ -4,7 +4,7 @@ import { changeSessionPassword, readSession, revokeSession, startSession } from 
 import { canReadBureauArchive } from '../bureau/report-archive.js'
 import { canCollectBureauForms } from '../bureau/public-form-preview.js'
 import { canManageBureauSchools, isPlatformAdmin } from '../bureau/school-registry.js'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { readWorkspace } from './workspace.js'
 
 interface AuthRouterOptions {
@@ -231,6 +231,7 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       ...(bureauSchools && bureauAdmin ? { bureauSchools: true } : {}),
       ...(fundAdmin && bureauAdmin ? { fundAdmin: true } : {}),
       ...(bureauAdmin ? { hrSettings: true } : {}),
+      ...(bureauAdmin && !db.readonly && hasPlatformMigration(db, 27) ? { bureauAccounts: true } : {}),
       ...(bureauBackup && platformAdmin ? { bureauBackup: true } : {}),
       ...(platformAdmin ? { accountAdmin: true } : {}),
       ...(canViewSchools(workspace.session.grants) ? { viewer: true } : {}),

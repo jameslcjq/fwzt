@@ -408,3 +408,54 @@ test('transferred-out teacher is excluded from former school single-school stats
   assert.equal(bothAB.rows.length, 1)
   assert.equal(bothAB.rows[0].school, '虚构学校b')
 })
+
+test('bureau_admin manages bureau-level and district viewer accounts via /api/platform/bureau/accounts without touching platform or school posts', async t => {
+  const { app, login, uid } = setup(t)
+  const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
+  const schoolAdmin = cookie(await login('admin-a'))
+
+  // Workspace flag: only bureau_admin gets bureauAccounts.
+  assert.equal((await request(app, 'GET', '/api/platform/auth/workspace', bureau)).body.bureauAccounts, true)
+  assert.equal((await request(app, 'GET', '/api/platform/auth/workspace', vendor)).body.bureauAccounts, undefined)
+  assert.equal((await request(app, 'GET', '/api/platform/auth/workspace', schoolAdmin)).body.bureauAccounts, undefined)
+
+  // Only bureau_admin may access /api/platform/bureau/accounts.
+  assert.equal((await request(app, 'GET', '/api/platform/bureau/accounts', vendor)).status, 403)
+  assert.equal((await request(app, 'GET', '/api/platform/bureau/accounts', schoolAdmin)).status, 403)
+
+  // Create a district via platform_admin so bureau_admin can grant district_viewer.
+  const districtRes = await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '南片' }))
+  assert.equal(districtRes.status, 200)
+  const districtUid = districtRes.body.districtUid as string
+
+  // Bureau admin cannot grant platform or school posts.
+  assert.equal((await request(app, 'POST', '/api/platform/bureau/accounts', { ...bureau, ...write },
+    body({ loginName: 'bad-plat', displayName: '越权', grants: [{ scope: 'platform', role: 'platform_admin' }] }))).status, 403)
+  assert.equal((await request(app, 'POST', '/api/platform/bureau/accounts', { ...bureau, ...write },
+    body({ loginName: 'bad-sch', displayName: '越权', grants: [{ scope: 'school', schoolUid: 's-a', role: 'school_admin' }] }))).status, 403)
+
+  // Bureau admin creates a bureau_operator + district_viewer account.
+  const created = await request(app, 'POST', '/api/platform/bureau/accounts', { ...bureau, ...write },
+    body({ loginName: 'jyj-op1', displayName: '教育局经办', grants: [{ scope: 'region', role: 'bureau_operator' }, { scope: 'district', role: 'district_viewer', districtUid }] }))
+  assert.equal(created.status, 200, JSON.stringify(created.body))
+  assert.equal(typeof created.body.initialPassword, 'string')
+  const opUid = created.body.accountUid as string
+
+  // Bureau admin updates, resets password, and disables the created account.
+  const updated = await request(app, 'PUT', '/api/platform/bureau/accounts/' + opUid, { ...bureau, ...write },
+    body({ displayName: '教育局经办一', grants: [{ scope: 'region', role: 'bureau_viewer' }] }))
+  assert.equal(updated.status, 200)
+  assert.deepEqual(updated.body.account.grants.map((g: { role: string }) => g.role), ['bureau_viewer'])
+  const resetRes = await request(app, 'POST', '/api/platform/bureau/accounts/' + opUid + '/reset-password', { ...bureau, ...write }, body({}))
+  assert.equal(resetRes.status, 200)
+  assert.equal(typeof resetRes.body.initialPassword, 'string')
+  assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + opUid + '/disabled', { ...bureau, ...write }, body({ disabled: true }))).status, 200)
+
+  // Bureau admin cannot touch platform_admin or school-only accounts, nor demote/disable self.
+  assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + uid('vendor'), { ...bureau, ...write }, body({ displayName: '改' }))).status, 404)
+  assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + uid('hr-a'), { ...bureau, ...write }, body({ displayName: '改' }))).status, 404)
+  assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + uid('bureau'), { ...bureau, ...write },
+    body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
+  assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + uid('bureau') + '/disabled', { ...bureau, ...write }, body({ disabled: true }))).status, 403)
+})

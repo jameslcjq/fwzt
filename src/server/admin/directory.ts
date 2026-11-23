@@ -14,9 +14,10 @@ export interface Actor { accountUid: string; name: string }
 
 // What the acting administrator may touch.
 // - platform: everything, including region, district and platform posts.
-// - region:   bureau_admin — schools, districts and school posts; not region/district/platform posts.
+// - bureau:   bureau_admin — bureau-level (region) and district viewer accounts only; never platform or school posts.
+// - region:   legacy alias for school-scoped grants only.
 // - school:   school_admin of one school — accounts whose posts are all at that school, and only that school's posts.
-export type Authority = { kind: 'platform' } | { kind: 'region' } | { kind: 'school'; schoolUid: string }
+export type Authority = { kind: 'platform' } | { kind: 'bureau' } | { kind: 'region' } | { kind: 'school'; schoolUid: string }
 
 export const editableSchemes = ['finance_code', 'school_id_code', 'bureau_code'] as const
 export type EditableScheme = typeof editableSchemes[number]
@@ -246,6 +247,12 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
   // An account the authority may manage at all.
   function assertManageable(authority: Authority, grants: readonly AccountGrant[]) {
     if (authority.kind === 'platform') return
+    if (authority.kind === 'bureau') {
+      if (grants.some(grant => grant.scope !== 'region' && grant.scope !== 'district')) {
+        throw new DirectoryError('forbidden', '这个账号包含平台或学校岗位，请由系统管理员修改')
+      }
+      return
+    }
     if (grants.some(grant => grant.scope !== 'school')) throw new DirectoryError('forbidden', '这个账号有教育局或平台岗位，只有平台管理员能修改')
     if (authority.kind === 'school' && grants.some(grant => grant.schoolUid !== authority.schoolUid)) {
       throw new DirectoryError('forbidden', '这个账号也在别的学校任职，请联系教育局或平台管理员修改')
@@ -254,8 +261,16 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
   function assertGrantable(authority: Authority, grant: { scope: GrantScope; role: string; schoolUid: string | null; districtUid?: string | null }) {
     if (!isRoleForScope(grant.scope, grant.role)) throw new DirectoryError('invalid', '岗位与范围不匹配')
     if (grant.scope === 'school') {
+      if (authority.kind === 'bureau') throw new DirectoryError('forbidden', '教育局管理员只能授予教育局本级或片区岗位')
       if (!grant.schoolUid || !db.prepare('SELECT 1 FROM org_schools WHERE school_uid = ?').get(grant.schoolUid)) throw new DirectoryError('not_found', '学校不存在')
       if (authority.kind === 'school' && grant.schoolUid !== authority.schoolUid) throw new DirectoryError('forbidden', '只能给本校岗位')
+      return
+    }
+    if (authority.kind === 'bureau') {
+      if (grant.scope !== 'region' && grant.scope !== 'district') throw new DirectoryError('forbidden', '教育局管理员只能授予教育局本级或片区岗位')
+      if (grant.scope === 'district' && (!grant.districtUid || !db.prepare('SELECT 1 FROM org_districts WHERE district_uid = ?').get(grant.districtUid))) {
+        throw new DirectoryError('not_found', '片区不存在')
+      }
       return
     }
     if (authority.kind !== 'platform') throw new DirectoryError('forbidden', '只有平台管理员能授予教育局、片区或平台岗位')
@@ -322,6 +337,9 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
         if (accountUid === actor.accountUid && current.grants.some(grant => grant.role === 'platform_admin') && !grants.some(grant => grant.role === 'platform_admin')) {
           throw new DirectoryError('forbidden', '不能取消自己的平台管理员岗位')
         }
+        if (authority.kind === 'bureau' && accountUid === actor.accountUid && current.grants.some(grant => grant.scope === 'region' && grant.role === 'bureau_admin') && !grants.some(grant => grant.scope === 'region' && grant.role === 'bureau_admin')) {
+          throw new DirectoryError('forbidden', '不能取消自己的教育局管理员岗位')
+        }
         if (current.grants.some(grant => grant.role === 'platform_admin') && !grants.some(grant => grant.role === 'platform_admin') && !enabledPlatformAdmins(accountUid)) {
           throw new DirectoryError('forbidden', '这是最后一个平台管理员，不能取消')
         }
@@ -372,7 +390,12 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
     return db.prepare<[string], string>("SELECT DISTINCT account_uid FROM auth_memberships WHERE scope = 'school' AND school_uid = ? ").pluck().all(schoolUid).map(account)
       .sort((a, b) => a.loginName.localeCompare(b.loginName))
   }
+  // Accounts a bureau administrator sees: everyone holding a region or district post.
+  function accountsOfBureau() {
+    return db.prepare<[], string>("SELECT DISTINCT account_uid FROM auth_memberships WHERE scope IN ('region', 'district')").pluck().all().map(account)
+      .sort((a, b) => a.loginName.localeCompare(b.loginName))
+  }
 
   return { createSchool, updateSchool, listDistricts, createDistrict, renameDistrict, deleteDistrict, schoolsOfDistrict,
-    account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, schoolRoles }
+    account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, accountsOfBureau, schoolRoles }
 }

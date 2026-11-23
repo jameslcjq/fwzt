@@ -14,6 +14,7 @@ import { createBureauBackupRouter, createBureauSchoolRouter } from './bureau-sch
 import { createFundAdminRouter, createFundDesktopRouter, createFundPublicRouter } from './fund-routes.js'
 import { createFormFieldRouter } from './form-field-routes.js'
 import { createAccountRouter } from './account-routes.js'
+import { createBureauAccountRouter } from './bureau-account-routes.js'
 import { createSchoolAccountRouter, createSchoolStatsRouter } from './school-account-routes.js'
 import { createViewerRouter } from './viewer-routes.js'
 import { createHrSettingsRouter } from './hr-settings-routes.js'
@@ -149,6 +150,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now, options.invoices?.db))
   app.use('/api/platform/forms', createFormFieldRouter(db, trustedOrigin, now))
   app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now, options.invoices?.db))
+  // 教育局账号: bureau_admin manages bureau-level and district viewer accounts (migration 027).
+  if (!db.readonly && hasMigration.get(27)) app.use('/api/platform/bureau/accounts', createBureauAccountRouter(db, trustedOrigin, now))
   // 本校账号: a school administrator manages that school's accounts (migration 027).
   if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }))
   // The bureau's registers: export in the bureau layout and import into the HR master file (migration 028).
