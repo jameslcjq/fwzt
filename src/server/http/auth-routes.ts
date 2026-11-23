@@ -18,6 +18,7 @@ interface AuthRouterOptions {
   bureauBackup?: boolean
   fundAdmin?: boolean
   licenseEnforcement?: boolean
+  licenseAdminUrl?: string | null
 }
 
 const sessionCookieName = '__Host-platform_session'
@@ -81,7 +82,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   }
 }
 
-export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin, licenseEnforcement = false }: AuthRouterOptions) {
+export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin, licenseEnforcement = false, licenseAdminUrl = '/api/license/admin' }: AuthRouterOptions) {
   const router = express.Router()
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'no-store')
@@ -196,6 +197,16 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
     }
     response.json(publicSession(session))
   })
+  // Internal auth_request probe for reverse proxy (e.g. gating /api/license/admin without legacy jyj-admin-portal).
+  router.get('/platform-admin-check', (request, response) => {
+    const token = readSessionCookie(request.headers.cookie)
+    const session = token ? readSession(db, token, now()) : null
+    if (!session || session.state !== 'active' || !session.grants.some(grant => grant.role === 'platform_admin')) {
+      response.status(401).end()
+      return
+    }
+    response.status(204).end()
+  })
   router.get('/workspace', (request, response) => {
     const token = readSessionCookie(request.headers.cookie)
     const workspace = db.transaction(() => {
@@ -220,7 +231,9 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       ...(bureauBackup && canManageBureauSchools(workspace.session.grants) ? { bureauBackup: true } : {}),
       ...(canManageBureauSchools(workspace.session.grants) ? { accountAdmin: true } : {}),
       ...(canViewSchools(workspace.session.grants) ? { viewer: true } : {}),
-      ...(workspace.session.grants.some(grant => grant.role === 'platform_admin') ? { platformAdmin: true } : {}),
+      ...(workspace.session.grants.some(grant => grant.role === 'platform_admin')
+        ? { platformAdmin: true, ...(licenseAdminUrl ? { licenseAdminUrl } : {}) }
+        : {}),
     })
   })
   router.post('/logout', requireOrigin, (request, response) => {

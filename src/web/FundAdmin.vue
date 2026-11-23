@@ -2,6 +2,7 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, ref } from 'vue'
 import ToastNotice from './ToastNotice.vue'
+import { confirmAction } from './dialog'
 import { formatTime } from './format-time'
 import { isRecord } from './api'
 
@@ -9,7 +10,7 @@ import { isRecord } from './api'
 // they fill everything or only people numbers), merge groups, and the school tokens the desktop software uses.
 const emit = defineEmits<{ close: []; expired: [] }>()
 
-interface Row { uid: string; unitName: string; stage: string | null; mergeCenter: string | null; isCenter: boolean; collectEnabled: boolean; collectScope: string; version: number; submittedAt: string | null; token: string }
+interface Row { uid: string; unitName: string; stage: string | null; mergeCenter: string | null; isCenter: boolean; active?: boolean; collectEnabled: boolean; collectScope: string; version: number; submittedAt: string | null; token: string }
 const rows = ref<Row[]>([])
 const year = ref(0)
 const total = ref(0)
@@ -19,11 +20,19 @@ const error = ref('')
 const notice = ref('')
 const keyword = ref('')
 const unfilledOnly = ref(false)
+const showInactive = ref(false)
 const rosterText = ref('')
 const heading = ref<HTMLElement>()
 
-const shown = computed(() => rows.value.filter(row => row.unitName.includes(keyword.value.trim()) && (!unfilledOnly.value || (row.collectEnabled && !row.version))).map(row => ({ ...row,
-  group: row.mergeCenter ? (row.isCenter ? '中心园' : '成员 → ' + row.mergeCenter) : '独立', collect: row.collectEnabled ? (row.collectScope === 'people' ? '仅人员' : '全部') : '未采集',
+const inactiveCount = computed(() => rows.value.filter(row => row.active === false).length)
+const shown = computed(() => rows.value.filter(row =>
+  (showInactive.value || row.active !== false)
+  && row.unitName.includes(keyword.value.trim())
+  && (!unfilledOnly.value || (row.active !== false && row.collectEnabled && !row.version))
+).map(row => ({ ...row,
+  isActive: row.active !== false,
+  group: row.mergeCenter ? (row.isCenter ? '中心园' : '成员 → ' + row.mergeCenter) : '独立',
+  collect: row.active === false ? '已停用' : row.collectEnabled ? (row.collectScope === 'people' ? '仅人员' : '全部') : '未采集',
   state: row.version ? '已报 ' + row.version + ' 次（' + formatTime(row.submittedAt) + '）' : '未填报' })))
 
 async function call(path: string, method = 'GET', body?: unknown) {
@@ -53,6 +62,20 @@ async function load() {
 
 const setCollect = (row: Row, enabled: boolean, scope?: 'full' | 'people') => run(async () => { await call(`schools/${row.uid}/collect`, 'PUT', { enabled, ...(scope ? { scope } : {}) }); await load() })
 
+async function toggleActive(row: Row, active: boolean) {
+  if (!active && !await confirmAction({
+    title: '停用学校“' + row.unitName + '”？',
+    message: '停用后将同时取消本年度采集，学校不再出现在公开填报和未填报名单中；历史已填报数据保留，可随时恢复启用。',
+    confirm: '确认停用',
+    danger: true,
+  })) return
+  void run(async () => {
+    await call(`schools/${row.uid}/active`, 'PUT', { active })
+    notice.value = active ? `已恢复启用“${row.unitName}”。` : `已停用“${row.unitName}”。`
+    await load()
+  })
+}
+
 function importRoster() {
   // One school per line: 单位名称[,学段[,合并中心园名称[,是否中心园(是/否)]]]
   const schools = rosterText.value.split('\n').map(line => line.trim()).filter(Boolean).map(line => {
@@ -79,19 +102,24 @@ onMounted(() => { heading.value?.focus(); void run(load) })
       <div class="ui-field"><label for="fund-filter">按名称查找</label><ElInput id="fund-filter" v-model="keyword" clearable /></div>
       <div class="filter-bar">
         <label><input v-model="unfilledOnly" type="checkbox" /> 只看未填报（{{ total - filled }} 家）</label>
+        <label v-if="inactiveCount > 0"><input v-model="showInactive" type="checkbox" /> 显示已停用学校（{{ inactiveCount }} 家）</label>
         <a class="el-button el-button--small" href="/api/platform/fund/schools/unfilled-export" download>导出未填报名单</a>
       </div>
       <div class="ui-table-wrap">
         <table>
           <thead><tr><th scope="col">单位</th><th scope="col">学段</th><th scope="col">合并关系</th><th scope="col">采集</th><th scope="col">填报</th><th scope="col">桌面软件密钥</th><th scope="col">操作</th></tr></thead>
           <tbody>
-            <tr v-for="row in shown" :key="row.uid">
+            <tr v-for="row in shown" :key="row.uid" :class="{ 'inactive-row': !row.isActive }">
               <th scope="row">{{ row.unitName }}</th><td>{{ row.stage || '—' }}</td><td>{{ row.group }}</td><td>{{ row.collect }}</td><td>{{ row.state }}</td>
               <td class="token">{{ row.token || '—' }}</td>
               <td class="actions">
-                <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'full')">采集·全部</ElButton>
-                <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'people')">采集·仅人员</ElButton>
-                <ElButton size="small" :disabled="busy || !row.collectEnabled" @click="setCollect(row, false)">取消采集</ElButton>
+                <template v-if="row.isActive">
+                  <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'full')">采集·全部</ElButton>
+                  <ElButton size="small" :disabled="busy" @click="setCollect(row, true, 'people')">采集·仅人员</ElButton>
+                  <ElButton size="small" :disabled="busy || !row.collectEnabled" @click="setCollect(row, false)">取消采集</ElButton>
+                  <ElButton size="small" type="danger" plain :disabled="busy" @click="toggleActive(row, false)">停用</ElButton>
+                </template>
+                <ElButton v-else size="small" type="primary" plain :disabled="busy" @click="toggleActive(row, true)">恢复启用</ElButton>
               </td>
             </tr>
             <tr v-if="!shown.length"><td colspan="7">名单为空，请先导入名单。</td></tr>
@@ -118,4 +146,5 @@ onMounted(() => { heading.value?.focus(); void run(load) })
 .filter-bar a.el-button { text-decoration: none; }
 .roster { padding: 1rem; display: grid; gap: 0.75rem; max-width: 44rem; }
 .hint { margin: 0; color: var(--ui-text-muted, #5b6573); }
+.inactive-row { opacity: 0.65; }
 </style>

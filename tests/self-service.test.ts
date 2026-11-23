@@ -355,13 +355,16 @@ test('attachments on HR records and travel registrations check type, school, rol
   assert.equal((await request(app, 'GET', schoolPath('records/rec-a/attachments/' + fileUid, 's2'), hr2)).status, 404)
   assert.equal((await upload(hr2, schoolPath('records/rec-a/attachments', 's2'), '证明.pdf', pdfFixture)).status, 400)
 
-  const travel = await request(app, 'POST', schoolPath('travel/applications'), { ...admin, ...payrollJsonHeaders }, JSON.stringify({ applicant_name: '虚构甲', lines: [{ travel_date: '2026-11-10', start_place: '虚构甲地', end_place: '虚构乙地', purpose: '虚构培训', days: 2, allowance_standard: 0 }] }))
-  assert.equal(travel.status, 201, JSON.stringify(travel.body))
+  const qr = (await request(app, 'GET', schoolPath('travel/settings'), admin)).body.qrSlug as string
+  const travel = await request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.5.1' }, JSON.stringify({ school_slug: qr, applicant_name: '虚构甲', lines: [{ travel_date: '2026-11-10', start_place: '虚构甲地', end_place: '虚构乙地', purpose: '虚构培训', days: 2, allowance_standard: 0 }] }))
+  assert.equal(travel.status, 200, JSON.stringify(travel.body))
   const travelFiles = schoolPath('travel/applications/' + travel.body.uid + '/attachments')
   assert.equal((await upload(hr, travelFiles, '车票.pdf', pdfFixture)).status, 403)
   const ticket = await upload(admin, travelFiles, '车票.pdf', pdfFixture)
   assert.equal(ticket.status, 201)
-  assert.equal((await request(app, 'GET', travelFiles, hr)).body.length, 1)
+  // 2026-11-22: HR no longer views travel registrations or their attachments.
+  assert.equal((await request(app, 'GET', travelFiles, hr)).status, 403)
+  assert.equal((await request(app, 'GET', travelFiles, fin)).body.length, 1)
   assert.equal((await request(app, 'GET', travelFiles + '/' + fileUid, fin)).status, 200)
   const removed = await request(app, 'DELETE', travelFiles + '/' + fileUid, { ...admin, Origin: origin })
   assert.deepEqual([removed.status, removed.body.length], [200, 0])

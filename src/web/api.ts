@@ -31,6 +31,7 @@ export interface PortalWorkspace {
   accountAdmin?: true
   viewer?: true
   platformAdmin?: true
+  licenseAdminUrl?: string
 }
 
 export class ApiError extends Error {
@@ -75,7 +76,8 @@ function isWorkspace(value: unknown): value is PortalWorkspace {
     (value.bureauBackup === undefined || value.bureauBackup === true) &&
     (value.fundAdmin === undefined || value.fundAdmin === true) &&
     (value.accountAdmin === undefined || value.accountAdmin === true) &&
-    (value.viewer === undefined || value.viewer === true) && (value.platformAdmin === undefined || value.platformAdmin === true)
+    (value.viewer === undefined || value.viewer === true) && (value.platformAdmin === undefined || value.platformAdmin === true) &&
+    (value.licenseAdminUrl === undefined || typeof value.licenseAdminUrl === 'string')
 }
 
 function fetchPlatform(path: string, method: 'GET' | 'POST', body?: object) {

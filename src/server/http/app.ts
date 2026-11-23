@@ -48,6 +48,7 @@ interface PlatformAppOptions {
   identityKeys?: PersonKeys
   licenseClaims?: TrustedKeys
   licenseEnforcement?: boolean
+  licenseAdminUrl?: string | null
   bureauRegistryAuth?: boolean
   bureauBackup?: ReturnType<typeof createBackupService>
   bureauDesktopReportBindings?: readonly DesktopReportBinding[]
@@ -113,7 +114,8 @@ export function createPlatformApp(options: PlatformAppOptions) {
   app.disable('x-powered-by')
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
     bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined,
-    licenseEnforcement: options.licenseEnforcement === true }))
+    licenseEnforcement: options.licenseEnforcement === true,
+    licenseAdminUrl: options.licenseAdminUrl === undefined ? '/api/license/admin' : options.licenseAdminUrl }))
   if (bureauArchive) app.use('/api/platform/bureau/archive', createBureauArchiveRouter(db, now, hasDesktopReports, options.bureauSupervision, options.bureauSchools === true || registryAuth))
   const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
   const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes

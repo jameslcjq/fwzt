@@ -34,7 +34,7 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_hr', 'school_admin'] },
   { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对、查看只读人事信息及生成工资年报。', module: 'hr',
     roles: ['school_finance'] },
-  { key: 'travel', group: '差旅', label: '差旅登记', description: '登记和查看本校差旅，设置扫码登记二维码；打印在工资报账软件里完成。', module: 'travel',
+  { key: 'travel', group: '差旅', label: '差旅登记', description: '查看、编辑、删除本校差旅登记并管理教师扫码登记二维码（差旅由教师扫码提交，打印在工资报账软件里完成）。', module: 'travel',
     roles: ['school_finance', 'school_admin'] },
   { key: 'invoice', group: '发票', label: '发票登记', description: '登记本校发票，财务处理与终审，上传附件；小程序和工资报账软件里办理的也在这里。', module: 'invoice',
     roles: ['school_finance'] },

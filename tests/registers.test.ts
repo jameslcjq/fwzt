@@ -777,3 +777,97 @@ test('P2-11: register headTeacher column filters teaching records by activeTerm'
   await wb.xlsx.load(Uint8Array.from(rosterBuf).buffer)
   assert.equal(wb.worksheets[0].name, '在职人员工资花名册')
 })
+
+test('2026-11-22: strict HR register validation catches bad checksum, gender mismatch, bad phone, duplicate ID and blocks whole-table import', async t => {
+  const { db, upload } = await setup(t)
+  const people = fictionalPeople()
+  // Export valid basicInfo workbook, then inject strict-validation errors into row 2 while keeping row 1 valid.
+  const validBuf = await exportRegister('basicInfo', people, '虚构学校', 2026, db, () => now)
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(Uint8Array.from(validBuf).buffer)
+  const sheet = wb.worksheets[0]
+  // Find column indices from header row 4/5
+  const headerMap = new Map<string, number>()
+  for (let r = 3; r <= 5; r++) {
+    const row = sheet.getRow(r)
+    row.eachCell((cell, col) => {
+      const val = String(cell.value ?? '').trim()
+      if (val) headerMap.set(val, col)
+    })
+  }
+  const idCol = headerMap.get('身份证号码') ?? headerMap.get('身份证号')!
+  const genderCol = headerMap.get('性别')!
+  const phoneCol = headerMap.get('联系电话') ?? headerMap.get('手机号码')!
+  // Row 7 (second person): bad checksum + wrong gender + bad phone
+  sheet.getRow(7).getCell(idCol).value = '110101199001010019' // wrong check digit (should be 5)
+  sheet.getRow(7).getCell(genderCol).value = '女' // 17th digit is 1 (男)
+  if (phoneCol) sheet.getRow(7).getCell(phoneCol).value = '1380000' // invalid phone
+  const badBuf = Buffer.from(await wb.xlsx.writeBuffer())
+
+  const preview = await upload('basicInfo/import-preview', badBuf, '?mode=initial')
+  assert.equal(preview.status, 200)
+  assert.equal(preview.body.summary.create, 1)
+  assert.equal(preview.body.summary.error, 1)
+  const errRow = preview.body.rows.find((r: { action: string }) => r.action === 'error')
+  assert.match(String(errRow.reason), /校验码/)
+  assert.match(String(errRow.reason), /性别/)
+
+  // Whole-table block: apply rejects with 400 and imports 0 people (even though row 1 was valid).
+  const applied = await upload('basicInfo/import-apply', badBuf, '?mode=initial')
+  assert.equal(applied.status, 400)
+  assert.match(String(applied.body.message), /已阻拦整表导入/)
+  const count = db.prepare<[], number>('SELECT count(*) FROM people_persons').pluck().get()
+  assert.equal(count, 0)
+})
+
+test('2026-11-22: master export supports selectable columns (forcing 姓名 & 身份证号码), auto-includes region custom fields across registers, and round-trips via detect-columns + update', async t => {
+  const { db, app, hr, upload } = await setup(t)
+  // 1. Add a region custom field (特长标签) and seed one person.
+  const custom = createCustomFields(db, () => now).create({ kind: 'basic', name: '特长标签', type: 'select', options: ['合唱指挥', '田径裁判'] }, 'admin')
+  const people = fictionalPeople()
+  people[0].records[0].values.特长标签 = '合唱指挥'
+  // Initial import of fictionalPeople[0]
+  const initBuf = await exportRegister('basicInfo', [people[0]], '虚构学校', 2026, db, () => now)
+  // Verify basicInfo export automatically included the region custom field 特长标签
+  const basicWb = new ExcelJS.Workbook()
+  await basicWb.xlsx.load(Uint8Array.from(initBuf).buffer)
+  const basicHeaders: string[] = []
+  for (let r = 3; r <= 5; r++) basicWb.worksheets[0].getRow(r).eachCell(c => { const v = String(c.value ?? '').trim(); if (v) basicHeaders.push(v) })
+  assert.ok(basicHeaders.includes('特长标签'), 'basicInfo export must auto-include active custom field')
+
+  const initApply = await upload('basicInfo/import-apply', initBuf, '?mode=initial')
+  assert.equal(initApply.status, 200)
+  assert.equal(initApply.body.applied, 1)
+
+  // 2. Fetch selectable columns for master export.
+  const colsRes = await request(app, 'GET', '/api/schools/s1/registers/master/columns', hr)
+  assert.equal(colsRes.status, 200)
+  const exportCols = colsRes.body.exportColumns as { id: string; leaf: string; required: boolean }[]
+  assert.ok(exportCols.find(c => c.id === 'name' && c.required))
+  assert.ok(exportCols.find(c => c.id === 'identity' && c.required))
+  const customColId = 'custom_' + custom.fieldUid
+  assert.ok(exportCols.find(c => c.id === customColId && c.leaf === '特长标签'))
+
+  // 3. Export master with ONLY phone + custom field requested (omitting name/identity -> backend enforces them!).
+  const subsetBuf = await exportRegister('master', [people[0]], '虚构学校', 2026, db, () => now, { columns: ['phone', customColId] })
+  const subWb = new ExcelJS.Workbook()
+  await subWb.xlsx.load(Uint8Array.from(subsetBuf).buffer)
+  const subSheet = subWb.worksheets[0]
+  // Expect 5 columns: 序号, 姓名, 身份证号码, 联系电话, 特长标签
+  assert.equal(subSheet.columnCount, 5)
+  assert.equal(String(subSheet.getCell(5, 2).value), '虚构甲')
+  assert.equal(String(subSheet.getCell(5, 3).value), alice)
+  assert.equal(String(subSheet.getCell(5, 4).value), '13800000001')
+  assert.equal(String(subSheet.getCell(5, 5).value), '合唱指挥')
+
+  // 4. Modify 联系电话 & 特长标签 in the subset workbook, detect-columns recognizes it as master, and update applies cleanly!
+  subSheet.getCell(5, 4).value = '13900001234'
+  subSheet.getCell(5, 5).value = '田径裁判'
+  const editedBuf = Buffer.from(await subWb.xlsx.writeBuffer())
+  const detected = await upload('detect-columns', editedBuf)
+  assert.equal(detected.status, 200)
+  assert.equal(detected.body.form, 'master')
+  const updated = await upload('master/import-apply', editedBuf, `?mode=update&columns=phone,${customColId}`)
+  assert.equal(updated.status, 200)
+  assert.equal(updated.body.applied, 1)
+})

@@ -206,10 +206,11 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
           <a v-for="page in entry.pages" :key="page.key" class="nav-item" :class="{ current: isCurrent(page) }" :aria-current="isCurrent(page) ? 'page' : undefined"
             :href="'/w/school/' + encodeURIComponent(school?.uid ?? '') + '/' + page.key" @click.prevent="openSchoolPage(page)">{{ page.label }}</a>
         </template>
-        <template v-if="tools.length">
+        <template v-if="tools.length || (data.platformAdmin && data.licenseAdminUrl)">
           <p class="nav-group">教育局与平台</p>
           <a v-for="tool in tools" :key="tool.key" class="nav-item" :class="{ current: openTool?.key === tool.key }" :aria-current="openTool?.key === tool.key ? 'page' : undefined"
             :href="'/w/tools/' + tool.key" @click.prevent="go({ name: 'tool', tool: tool.key })">{{ tool.label }}</a>
+          <a v-if="data.platformAdmin && data.licenseAdminUrl" class="nav-item" :href="data.licenseAdminUrl" target="_blank" rel="noopener noreferrer">授权系统 ↗</a>
         </template>
       </nav>
 
@@ -248,7 +249,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
               </li>
             </ul>
           </section>
-          <section v-if="tools.length" class="home-group" aria-labelledby="group-tools">
+          <section v-if="tools.length || (data.platformAdmin && data.licenseAdminUrl)" class="home-group" aria-labelledby="group-tools">
             <h2 id="group-tools">教育局与平台</h2>
             <ul class="school-page-list">
               <li v-for="tool in tools" :key="tool.key">
@@ -257,9 +258,15 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
                   <span class="service-card-description">{{ tool.description }}</span>
                 </button>
               </li>
+              <li v-if="data.platformAdmin && data.licenseAdminUrl">
+                <a class="service-card service-card-link" :href="data.licenseAdminUrl" target="_blank" rel="noopener noreferrer">
+                  <span class="service-card-title">授权系统 ↗</span>
+                  <span class="service-card-description">打开独立授权系统，管理软件试用、正式授权与激活记录。</span>
+                </a>
+              </li>
             </ul>
           </section>
-          <section v-if="!grouped.length && !tools.length" class="ui-panel ui-empty" aria-labelledby="empty-heading">
+          <section v-if="!grouped.length && !tools.length && !(data.platformAdmin && data.licenseAdminUrl)" class="ui-panel ui-empty" aria-labelledby="empty-heading">
             <h2 id="empty-heading">暂无可办理的事项</h2>
             <p>你的账号还没有分配学校或岗位，请联系学校管理员。</p>
           </section>
@@ -291,6 +298,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
 .school-page-list { list-style: none; margin: 0; padding: 0; display: grid; grid-template-columns: repeat(auto-fill, minmax(15rem, 1fr)); gap: 0.75rem; }
 .school-page-list li { display: grid; }
 .service-card { width: 100%; min-height: 5.25rem; padding: 0.875rem 1rem; border: 1px solid var(--ui-border); border-radius: var(--ui-panel-radius); background: var(--ui-surface); color: var(--ui-text); text-align: left; cursor: pointer; display: grid; gap: 0.35rem; align-content: start; transition: border-color .16s ease, background .16s ease; }
+.service-card-link { text-decoration: none; box-sizing: border-box; }
 .service-card:hover { border-color: var(--ui-brand); background: var(--ui-brand-soft); }
 .service-card:disabled { cursor: not-allowed; opacity: .55; }
 .service-card-title { font-weight: 600; }

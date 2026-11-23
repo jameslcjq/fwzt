@@ -596,7 +596,7 @@ function previewBatchUpdate() {
 }
 
 const unresolvedChoose = computed(() => batchUpdate.plan?.rows.filter(r => r.action === 'choose' && !batchUpdate.resolutions[r.rowNumber]) ?? [])
-const canConfirmBatchUpdate = computed(() => Boolean(batchUpdate.plan && !unresolvedChoose.value.length && (batchUpdate.plan.summary.update > 0 || Object.keys(batchUpdate.resolutions).length > 0)))
+const canConfirmBatchUpdate = computed(() => Boolean(batchUpdate.plan && batchUpdate.plan.summary.error === 0 && !unresolvedChoose.value.length && (batchUpdate.plan.summary.update > 0 || Object.keys(batchUpdate.resolutions).length > 0)))
 
 function applyBatchUpdate() {
   if (!batchUpdate.file || !batchUpdate.form) return
@@ -610,9 +610,62 @@ function applyBatchUpdate() {
   })
 }
 
-function downloadMasterTemplate() {
+interface MasterExportColumn { id: string; group: string; title: string; leaf: string; required: boolean }
+const masterExport = reactive({
+  open: false,
+  columns: [] as MasterExportColumn[],
+  chosen: [] as string[],
+})
+const masterExportGroups = computed(() => {
+  const map = new Map<string, MasterExportColumn[]>()
+  for (const col of masterExport.columns) {
+    const list = map.get(col.group) ?? []
+    list.push(col)
+    map.set(col.group, list)
+  }
+  return [...map.entries()].map(([group, items]) => ({ group, items }))
+})
+
+function openMasterExport() {
   void run(async () => {
-    const response = await fetch(`/api/schools/${encodeURIComponent(props.schoolUid)}/registers/master/export`, { credentials: 'same-origin' })
+    const data = await schoolRequest(props.schoolUid, 'registers/master/columns')
+    if (!isRecord(data) || !Array.isArray(data.exportColumns)) {
+      downloadMasterTemplate()
+      return
+    }
+    masterExport.columns = data.exportColumns as MasterExportColumn[]
+    if (!masterExport.chosen.length) {
+      masterExport.chosen = masterExport.columns.map(c => c.id)
+    } else {
+      const validIds = new Set(masterExport.columns.map(c => c.id))
+      const requiredIds = masterExport.columns.filter(c => c.required).map(c => c.id)
+      masterExport.chosen = [...new Set([...requiredIds, ...masterExport.chosen.filter(id => validIds.has(id))])]
+    }
+    masterExport.open = true
+  })
+}
+
+function selectAllMasterExport(all: boolean) {
+  masterExport.chosen = all
+    ? masterExport.columns.map(c => c.id)
+    : masterExport.columns.filter(c => c.required).map(c => c.id)
+}
+
+function toggleMasterExportGroup(items: MasterExportColumn[]) {
+  const optional = items.filter(c => !c.required).map(c => c.id)
+  if (!optional.length) return
+  const allChecked = optional.every(id => masterExport.chosen.includes(id))
+  if (allChecked) {
+    masterExport.chosen = masterExport.chosen.filter(id => !optional.includes(id))
+  } else {
+    masterExport.chosen = [...new Set([...masterExport.chosen, ...optional])]
+  }
+}
+
+function downloadMasterTemplate(selectedColumns?: string[]) {
+  void run(async () => {
+    const query = selectedColumns?.length ? '?columns=' + encodeURIComponent(selectedColumns.join(',')) : ''
+    const response = await fetch(`/api/schools/${encodeURIComponent(props.schoolUid)}/registers/master/export${query}`, { credentials: 'same-origin' })
     if (response.status === 401) { emit('expired'); return }
     if (!response.ok) { error.value = '暂时无法导出人事档案总表'; return }
     const name = /filename\*=UTF-8''([^;]+)/.exec(response.headers.get('Content-Disposition') ?? '')
@@ -622,6 +675,7 @@ function downloadMasterTemplate() {
     link.download = name ? decodeURIComponent(name[1]) : '人事档案总表.xlsx'
     link.click()
     URL.revokeObjectURL(link.href)
+    masterExport.open = false
   })
 }
 const shownDiff = (f: UpdateField) => f.before ? f.before + ' → ' + (f.after || '（空）') : f.after
@@ -952,7 +1006,7 @@ onMounted(() => {
       :loading="busy"
       :selected-uid="personUid"
       @select="row => openPerson(row ? row.personUid : null)"
-      @export="downloadMasterTemplate"
+      @export="openMasterExport"
       @refresh="run(loadSheetAndPeople)"
     >
       <template #header-actions>
@@ -1382,7 +1436,7 @@ onMounted(() => {
         <div class="batch-bar">
           <ElButton :disabled="busy" @click="batchFileInput?.click()">选择表格文件（.xlsx / .xls）…</ElButton>
           <input ref="batchFileInput" type="file" accept=".xlsx,.xls,application/vnd.openxmlformats-officedocument.spreadsheetml.sheet,application/vnd.ms-excel" hidden @change="pickBatchFile">
-          <ElButton v-if="people.length" size="small" plain :disabled="busy" @click="downloadMasterTemplate">导出人事档案总表（可用于编辑后回传）</ElButton>
+          <ElButton v-if="people.length" size="small" plain :disabled="busy" @click="openMasterExport">自选字段导出人事档案总表</ElButton>
         </div>
 
         <div v-if="batchUpdate.file && batchUpdate.label" class="detected-card">
@@ -1414,6 +1468,9 @@ onMounted(() => {
             <strong>预览结果：</strong>将更新 {{ batchUpdate.plan.summary.update }} 人，无变化跳过 {{ batchUpdate.plan.summary.skip }} 人，
             同名待选择 {{ batchUpdate.plan.summary.choose }} 人，异常 {{ batchUpdate.plan.summary.error }} 行。
           </p>
+          <p v-if="batchUpdate.plan.summary.error > 0" class="ui-error" role="alert">
+            表格存在 {{ batchUpdate.plan.summary.error }} 行校验错误，已阻拦整表导入，请修正表格后重新上传。
+          </p>
           <ul class="batch-rows">
             <li v-for="row in batchUpdate.plan.rows.filter(r => r.action !== 'skip')" :key="row.rowNumber" :class="'b-act-' + row.action">
               <div class="b-head">
@@ -1441,6 +1498,37 @@ onMounted(() => {
       <template #footer>
         <ElButton type="primary" :disabled="busy || !canConfirmBatchUpdate" @click="applyBatchUpdate">确认更新字段</ElButton>
         <ElButton :disabled="busy" @click="batchUpdate.open = false">取消</ElButton>
+      </template>
+    </SidePanel>
+
+    <SidePanel v-if="masterExport.open" title="导出人事档案总表（自选字段）" wide @close="masterExport.open = false">
+      <div class="record-form">
+        <p class="hint">
+          自由勾选要导出的栏目；<strong>姓名、身份证号码为必选</strong>（用于唯一识别人员，导出的表格修改后可直接通过“批量更新档案字段”导回）。教育局新增的自定义字段会自动列入下方选项。
+        </p>
+        <div class="batch-bar">
+          <ElButton size="small" plain @click="selectAllMasterExport(true)">全选（{{ masterExport.columns.length }} 项）</ElButton>
+          <ElButton size="small" plain @click="selectAllMasterExport(false)">仅保留必选</ElButton>
+          <span class="hint">已选 {{ masterExport.chosen.length }} 项</span>
+        </div>
+        <fieldset v-for="grp in masterExportGroups" :key="grp.group" class="batch-cols">
+          <legend>
+            {{ grp.group }}
+            <button v-if="grp.items.some(c => !c.required)" type="button" class="link-btn" @click="toggleMasterExportGroup(grp.items)">全选/取消本组</button>
+          </legend>
+          <div class="col-grid">
+            <label v-for="col in grp.items" :key="col.id" class="col-check">
+              <input v-model="masterExport.chosen" type="checkbox" :value="col.id" :disabled="col.required">
+              <span>{{ col.leaf }}<strong v-if="col.required">（必选）</strong></span>
+            </label>
+          </div>
+        </fieldset>
+      </div>
+      <template #footer>
+        <ElButton type="primary" :disabled="busy || !masterExport.chosen.length" @click="downloadMasterTemplate(masterExport.chosen)">
+          导出所选字段 Excel（{{ masterExport.chosen.length }} 列）
+        </ElButton>
+        <ElButton :disabled="busy" @click="masterExport.open = false">取消</ElButton>
       </template>
     </SidePanel>
 

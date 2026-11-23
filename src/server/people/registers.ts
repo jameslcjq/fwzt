@@ -956,20 +956,21 @@ function lookupDerivedColumn(field: CustomField, exportCol: string, leafTitle: s
 }
 
 // Resolves a register's columns with any region-level overrides or custom columns saved in form_fields (migration 018),
-// and for 人事档案总表 (master) automatically includes any active region custom fields from hr_custom_fields (migration 028),
-// plus any lookup-table columns configured to be exported alongside a linked custom field (migration 036).
+// and automatically includes any active region custom fields from hr_custom_fields (migration 028) plus any lookup-table
+// columns configured to be exported alongside a linked custom field (migration 036) in master/basicInfo/staffInfo/assessment.
 export function resolveRegisterColumns(db: PlatformDatabase | undefined, form: RegisterForm, now: () => number = Date.now): RegisterColumn[] {
   const base = registerForms[form].columns
   if (!db) return base
   const customList = createCustomFields(db, now).list().filter(item => item.active)
-  let withMasterCustoms: RegisterColumn[] = base
-  if (form === 'master') {
+  let withCustoms: RegisterColumn[] = base
+  if (form === 'master' || form === 'basicInfo' || form === 'staffInfo' || form === 'assessment') {
     const usedLeafs = new Set(base.map(col => col.header.at(-1) ?? ''))
     const appended: RegisterColumn[] = []
     for (const field of customList) {
       if (!base.some(col => col.header.at(-1) === field.name)) {
         usedLeafs.add(field.name)
-        appended.push(plain('custom_' + field.fieldUid, [definitions[field.kind].label, field.name], field.kind, field.name, {
+        const header = form === 'master' ? [definitions[field.kind].label, field.name] : [field.name]
+        appended.push(plain('custom_' + field.fieldUid, header, field.kind, field.name, {
           ...(field.type === 'date' ? { date: 'YYYYMMDD' as const } : {}),
           width: 10,
         }))
@@ -978,22 +979,23 @@ export function resolveRegisterColumns(db: PlatformDatabase | undefined, form: R
         for (const exportCol of field.lookupExportColumns) {
           const leaf = usedLeafs.has(exportCol) ? `${field.name}·${exportCol}` : exportCol
           usedLeafs.add(leaf)
-          appended.push(lookupDerivedColumn(field, exportCol, leaf))
+          const derived = lookupDerivedColumn(field, exportCol, leaf)
+          appended.push(form === 'master' ? derived : { ...derived, header: [leaf] })
         }
       }
     }
-    withMasterCustoms = [...base, ...appended]
+    withCustoms = [...base, ...appended]
   }
-  if (!hasPlatformMigration(db, 18)) return withMasterCustoms
+  if (!hasPlatformMigration(db, 18)) return withCustoms
   const region = readRegion(db)
-  if (!region) return withMasterCustoms
+  if (!region) return withCustoms
   const rows = db.prepare<[string, string], { field: string; label: string; source: string; type: string; active: number; sort_order: number }>(
     'SELECT field, label, source, type, active, sort_order FROM form_fields WHERE region_uid = ? AND form = ? ORDER BY sort_order, field',
   ).all(region.uid, form)
-  if (!rows.length) return withMasterCustoms
+  if (!rows.length) return withCustoms
   const byId = new Map(rows.map(row => [row.field, row]))
   const resolved: RegisterColumn[] = []
-  for (const col of withMasterCustoms) {
+  for (const col of withCustoms) {
     const ov = byId.get(col.id)
     if (!ov) { resolved.push(col); continue }
     byId.delete(col.id)
@@ -1129,20 +1131,34 @@ export function buildRegisterView(form: RegisterForm, people: PersonFile[], scho
   }
 }
 
-export async function exportRegister(form: RegisterForm, people: PersonFile[], schoolName: string, year: number, db: PlatformDatabase, now: () => number) {
+export async function exportRegister(
+  form: RegisterForm,
+  people: PersonFile[],
+  schoolName: string,
+  year: number,
+  db: PlatformDatabase,
+  now: () => number,
+  options?: { columns?: readonly string[] },
+) {
   const spec = registerForms[form]
-  const columns = resolveRegisterColumns(db, form, now)
+  const allColumns = resolveRegisterColumns(db, form, now)
+  const selectedIds = options?.columns?.length ? new Set(options.columns.map(c => c.trim()).filter(Boolean)) : null
+  // 2026-11-22: when exporting a custom subset of columns, 姓名 and 身份证号码 (identity columns) + 序号 are always mandatory.
+  const columns = selectedIds
+    ? allColumns.filter(col => col.id === 'seq' || Boolean(col.identity) || selectedIds.has(col.id))
+    : allColumns
   const ctx: Ctx = { lookups: createLookups(db, now), customFields: createCustomFields(db, now).list().filter(item => item.active), fileName: '' }
   const workbook = new ExcelJS.Workbook()
   workbook.creator = '老九办公云平台'
   workbook.created = new Date(now())
   const sheet = workbook.addWorksheet(form === 'assessment' ? '年度考核结果登记表' : form === 'master' ? '人事档案总表' : form === 'staffInfo' ? '事业单位工作人员信息表' : form === 'payrollRoster' ? '在职人员工资花名册' : '在编教职工基本信息登记表')
   const width = columns.length
-  sheet.mergeCells(1, 1, 1, width)
+  if (width > 1) sheet.mergeCells(1, 1, 1, width)
   sheet.getCell(1, 1).value = spec.title(schoolName, year)
-  sheet.mergeCells(2, 1, 2, Math.max(1, width - 4))
+  const metaLeftEnd = width > 4 ? width - 4 : Math.max(1, width - 1)
+  if (metaLeftEnd > 1) sheet.mergeCells(2, 1, 2, metaLeftEnd)
   sheet.getCell(2, 1).value = (form === 'assessment' ? '单位（盖公章）：' : form === 'staffInfo' ? '主管部门（盖章）：' : '单位名称（盖章）：') + schoolName
-  sheet.getCell(2, width).value = '填报日期：' + chineseDate(now())
+  if (width > 1) sheet.getCell(2, width).value = '填报日期：' + chineseDate(now())
   // Header: 3 rows (附件1) or 1 row (附件4). A one-level header spans all header rows; a two-level header merges its parent
   // across the columns sharing it and its leaf down to the last header row.
   const top = 3
@@ -1271,11 +1287,13 @@ export async function detectRegisterForm(data: Buffer): Promise<RegisterForm> {
         if (val) tokens.add(val)
       }
     }
-    if (tokens.has('基本资料') && tokens.has('编制与在岗')) return 'master'
+    const titleRowText = squeeze(sheet.getCellText(1, 1))
+    if (titleRowText.includes('人事档案总表') || (tokens.has('基本资料') && tokens.has('编制与在岗'))) return 'master'
     if (tokens.has('现聘岗位等级') || tokens.has('党政纪处分情况（时间及类别）')) return 'staffInfo'
     if (tokens.has('身份证号码') && (tokens.has('全日制学历及专业') || tokens.has('在岗情况') || tokens.has('本县入编时间') || tokens.has('教师资格证（多本教资均需如实填写）'))) return 'basicInfo'
     if (tokens.has('考核等次') || (tokens.has('普通话') && tokens.has('编制所在学校'))) return 'assessment'
     if (tokens.has('工资职级') || tokens.has('级别档次') || (tokens.has('工作年限') && tokens.has('应计学龄'))) return 'payrollRoster'
+    if (tokens.has('基本资料') && tokens.has('身份证号码')) return 'master'
   }
   throw new RegisterReadError('未能从表头内容识别表格类型，请确认上传的是《在编教职工基本信息登记表》《年度考核结果登记表》或《在职人员工资花名册》')
 }

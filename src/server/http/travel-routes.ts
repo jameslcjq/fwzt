@@ -8,7 +8,7 @@ import { createTravelApplications } from '../travel/applications.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
 // Travel registration is registration-and-print only (no approval flow), exactly like the legacy service.
-//   school staff   /api/schools/:schoolUid/travel/...    admin, HR and finance of the school
+//   school staff   /api/schools/:schoolUid/travel/...    admin and finance of the school (view/edit/delete/QR; no web create; HR denied)
 //   public by QR   /api/public/travel/...                no login; random slug, rate limited
 //   desktop        /api/integration/applications...      token; legacy field names and numeric ids
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
@@ -20,7 +20,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   else response.status(500).json({ error: 'travel_unavailable' })
 }
 
-const staff = ['school_admin', 'school_hr', 'school_finance']
+const staff = ['school_admin', 'school_finance']
 const writers = ['school_admin', 'school_finance']
 const access = (response: Response) => response.locals.access as SchoolAccess
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
@@ -47,11 +47,8 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     const found = travel.detail(access(response).school.schoolUid, String(request.params.uid))
     if (found) response.json(found); else notFound(response)
   })
-  router.post('/applications', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
-    const body = object(request.body)
-    if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
-    const { school, accountUid } = access(response)
-    response.status(201).json(travel.create(school.schoolUid, accountUid, body, 'web'))
+  router.post('/applications', gate.requireSchool(writers, 'travel', true), (_request, response) => {
+    response.status(403).json({ error: 'web_create_disabled', message: '已取消网页端新增差旅登记，请使用教师扫码登记' })
   })
   router.put('/applications/:uid', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
@@ -67,12 +64,12 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     const { school, readOnly } = access(response)
     response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid, false, readOnly) })
   })
-  router.put('/settings', gate.requireSchool(['school_admin'], 'travel', true), ...json, (request, response) => {
+  router.put('/settings', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.json({ settings: travel.saveSettings(access(response).school.schoolUid, body) })
   })
-  router.post('/qr/reset', gate.requireSchool(['school_admin'], 'travel', true), (_request, response) => {
+  router.post('/qr/reset', gate.requireSchool(writers, 'travel', true), (_request, response) => {
     response.json({ qrSlug: travel.qrSlug(access(response).school.schoolUid, true) })
   })
   router.use(handleError)

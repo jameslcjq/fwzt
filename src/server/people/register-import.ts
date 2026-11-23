@@ -4,7 +4,7 @@ import { createLookups } from '../admin/lookups.js'
 import { definitions, type RecordKind } from '../../shared/profile-fields.js'
 import { createCustomFields } from './custom-fields.js'
 import { decryptIdentityNumber } from './identity-cipher.js'
-import { identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
+import { hasValidIdentityChecksum, identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import { importPeople, type PersonKeys } from './person-import.js'
 import { currentActiveTerm } from './academic-terms.js'
 import { createProfileRecords, type ProfileRecord, type RecordInput } from './profile-records.js'
@@ -81,6 +81,108 @@ function birthFromIdentity(identity: string): string | null {
   return parsed?.precision === 'day' ? parsed.value : null
 }
 
+const scientificNotationPattern = /^[+-]?\d+(\.\d+)?e[+-]?\d+$/i
+
+function findDuplicateIdentityRows(rows: readonly RegisterRow[]): Map<number, number> {
+  const firstById = new Map<string, number>()
+  const dupByRow = new Map<number, number>()
+  for (const row of rows) {
+    const norm = normalizeIdentityNumber(row.cells.identity ?? '')
+    if (!norm.ok) continue
+    const first = firstById.get(norm.value)
+    if (first !== undefined) {
+      dupByRow.set(row.rowNumber, first)
+      if (!dupByRow.has(first)) dupByRow.set(first, row.rowNumber)
+    } else {
+      firstById.set(norm.value, row.rowNumber)
+    }
+  }
+  return dupByRow
+}
+
+function validateStrictRow(
+  row: RegisterRow,
+  identity: string | null,
+  dupRowNumber: number | undefined,
+  currentYear: number,
+): ImportIssue[] {
+  const issues: ImportIssue[] = []
+  const name = (row.cells.name ?? '').trim()
+  if (name && /[\d()（）\[\]【】]/.test(name)) {
+    issues.push({ column: 'name', message: '姓名包含数字或括号备注，请只填写标准姓名' })
+  }
+  if (dupRowNumber !== undefined) {
+    issues.push({ column: 'identity', message: `表格内存在重复的身份证号码（与第 ${dupRowNumber} 行重复）` })
+  }
+  let idBirth: string | null = null
+  if (identity) {
+    if (!hasValidIdentityChecksum(identity)) {
+      issues.push({ column: 'identity', message: '身份证号码第 18 位校验码不正确，请核对是否录错' })
+    }
+    idBirth = birthFromIdentity(identity)
+    if (!idBirth) {
+      issues.push({ column: 'identity', message: '身份证号码中的出生日期无效' })
+    } else if (row.cells.birth?.trim()) {
+      const parsedBirth = readDate(row.cells.birth.trim())
+      if (parsedBirth && idBirth.slice(0, parsedBirth.value.length) !== parsedBirth.value) {
+        issues.push({ column: 'birth', message: `出生日期（${parsedBirth.value}）与身份证号码中的出生日期（${idBirth}）不一致` })
+      }
+    }
+    const rawGender = (row.cells.gender ?? '').trim()
+    if (rawGender === '男' || rawGender === '女') {
+      const idGender = Number(identity[16]) % 2 === 1 ? '男' : '女'
+      if (rawGender !== idGender) {
+        issues.push({ column: 'gender', message: `性别（${rawGender}）与身份证号码中的性别（${idGender}）不一致` })
+      }
+    }
+  }
+  // 联系电话校验（拦截科学计数法/数值型、非 11 位手机号且非座机）
+  if (row.cells.phone !== undefined) {
+    const rawPhone = row.cells.phone.trim()
+    if (rawPhone) {
+      if (row.numericCells?.phone !== undefined || scientificNotationPattern.test(rawPhone)) {
+        issues.push({ column: 'phone', message: '联系电话被表格存为数值或科学计数法格式，请设为文本格式后重新填写' })
+      } else {
+        const cleaned = rawPhone.replace(/[\s-]+/g, '')
+        if (!/^1[3-9]\d{9}$/.test(cleaned) && !/^0\d{2,3}\d{7,8}$/.test(cleaned)) {
+          issues.push({ column: 'phone', message: `联系电话（${rawPhone}）格式不正确，须为 11 位手机号或区号+座机号` })
+        }
+      }
+    }
+  }
+  // 证书号防科学计数法/数值丢精度
+  for (const certCol of ['certNo', 'certCode'] as const) {
+    const rawCert = (row.cells[certCol] ?? '').trim()
+    if (rawCert && (row.numericCells?.[certCol] !== undefined || scientificNotationPattern.test(rawCert))) {
+      issues.push({ column: certCol, message: '证书号码为数值或科学计数法格式，请设为文本格式后重新填写' })
+    }
+  }
+  // 时间逻辑倒挂校验
+  const birthDate = idBirth || (row.cells.birth?.trim() ? readDate(row.cells.birth.trim())?.value ?? null : null)
+  const birthYear = birthDate ? Number(birthDate.slice(0, 4)) : null
+  const dateCols = ['birth', 'workStart', 'partyJoined', 'gradDate', 'fullTimeGradDate', 'inServiceGradDate', 'titleDate'] as const
+  for (const col of dateCols) {
+    const raw = (row.cells[col] ?? '').trim()
+    if (!raw) continue
+    const parsed = readDate(raw)
+    if (!parsed) continue
+    const yr = Number(parsed.value.slice(0, 4))
+    if (yr > currentYear + 1) {
+      issues.push({ column: col, message: `日期（${parsed.value}）晚于合理年份，请核对是否录错` })
+    }
+    if (birthYear && col === 'workStart' && yr < birthYear + 14) {
+      issues.push({ column: col, message: `参加工作时间（${parsed.value}）早于出生年份 + 14 年，请核对` })
+    }
+    if (birthYear && col === 'partyJoined' && yr < birthYear + 18) {
+      issues.push({ column: col, message: `入党时间（${parsed.value}）早于出生年份 + 18 年，请核对` })
+    }
+    if (birthYear && (col === 'gradDate' || col === 'fullTimeGradDate' || col === 'inServiceGradDate') && yr < birthYear + 12) {
+      issues.push({ column: col, message: `毕业时间（${parsed.value}）早于出生年份 + 12 年，请核对` })
+    }
+  }
+  return issues
+}
+
 export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | undefined, now: () => number) {
   const lookups = createLookups(db, now)
   const customFields = createCustomFields(db, now)
@@ -136,14 +238,15 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     chosen.delete('identity')
     const term = activeTerm(schoolUid)
     const ctx: Ctx = { lookups, customFields: customFields.list().filter(item => item.active), fileName: options.fileName }
-    const rows = read.rows.map(row => planRow(schoolUid, school.name, form, columns, row, hasIdentity, chosen, term, ctx, options))
+    const dupByRow = hasIdentity ? findDuplicateIdentityRows(read.rows) : new Map<number, number>()
+    const rows = read.rows.map(row => planRow(schoolUid, school.name, form, columns, row, hasIdentity, chosen, term, ctx, options, dupByRow.get(row.rowNumber)))
     const summary = { create: 0, update: 0, skip: 0, error: 0, choose: 0 }
     for (const row of rows) summary[row.action] += 1
     return { form, mode: options.mode, fileName: options.fileName, fileSha256: createHash('sha256').update(data).digest('hex'), found: read.found, missing: read.missing, rows, summary }
   }
 
   function planRow(schoolUid: string, schoolName: string, form: RegisterForm, columns: RegisterColumn[], row: RegisterRow, hasIdentity: boolean, chosen: Set<string>,
-    term: ReturnType<typeof activeTerm>, ctx: Ctx, options: Options): PlannedRow {
+    term: ReturnType<typeof activeTerm>, ctx: Ctx, options: Options, dupRowNumber?: number): PlannedRow {
     const name = row.cells.name
     const result: PlannedRow = { rowNumber: row.rowNumber, name, action: 'error', personUid: null, changes: [], issues: [] }
     if (suspectedIdentity.test(name)) {
@@ -185,6 +288,11 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
       return { ...result, reason: hasIdentity ? '本校没有这个身份证号码的人员' : '本校没有叫这个名字的人员' }
     }
 
+    const strictIssues = validateStrictRow(row, identity, dupRowNumber, new Date(now()).getFullYear())
+    if (strictIssues.length > 0) {
+      result.issues.push(...strictIssues)
+    }
+
     // ---- what changes ----
     if ((chosen.has('teaching') || chosen.has('headTeacher')) && term && isSmartTimetableEnabled(db, schoolUid, term.termUid) &&
         ((chosen.has('teaching') && (row.cells.teaching ?? '').trim()) || (chosen.has('headTeacher') && (row.cells.headTeacher ?? '').trim()))) {
@@ -214,7 +322,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     }
     const blockingIssues = result.issues.filter(issue => !issue.warning)
     if (blockingIssues.length > 0) {
-      return { ...result, action: 'error', reason: blockingIssues[0].message, changes: [] }
+      return { ...result, action: 'error', reason: blockingIssues.map(issue => issue.message).join('；'), changes: [] }
     }
     if (!result.personUid) {
       const hasBirthChange = changes.some(change => change.kind === 'basic' && change.values.出生日期)
@@ -315,6 +423,16 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     actor: { accountUid: string; name: string },
   ) {
     if (suspectedIdentity.test(fileName)) throw new RegisterReadError('导入文件名中不能包含疑似身份证号码')
+    // 2026-11-22 user decision: any validation error or unresolved choice blocks the entire import.
+    const blockedRows = rows.filter(row => row.action === 'error' || row.action === 'choose')
+    if (blockedRows.length > 0) {
+      const lines = blockedRows.slice(0, 50).map(row => {
+        const detail = row.issues.filter(issue => !issue.warning).map(issue => issue.message).join('；') || row.reason || '存在校验错误'
+        return `第 ${row.rowNumber} 行（${row.name || '未填姓名'}）：${detail}`
+      })
+      const suffix = blockedRows.length > 50 ? `\n…其余 ${blockedRows.length - 50} 行错误请修正后重新上传` : ''
+      throw new RegisterReadError(`表格存在 ${blockedRows.length} 行错误，已阻拦整表导入：\n${lines.join('\n')}${suffix}`)
+    }
     const school = schoolOf(schoolUid) as { name: string }
     const basis = '导入：' + fileName
     const batchUid = 'import-' + randomUUID()
@@ -580,8 +698,9 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     const combinedName = inputs.map(f => f.fileName).join(' + ')
     const ctx: Ctx = { lookups, customFields: customFields.list().filter(item => item.active), fileName: combinedName }
 
+    const dupByRow = findDuplicateIdentityRows(mergedRows)
     const plannedRows = mergedRows.map((row, idx) => {
-      const planned = planRow(schoolUid, school.name, 'master', masterColumns, row, true, chosen, term, ctx, { mode: 'initial', fileName: combinedName })
+      const planned = planRow(schoolUid, school.name, 'master', masterColumns, row, true, chosen, term, ctx, { mode: 'initial', fileName: combinedName }, dupByRow.get(row.rowNumber))
       const amb = primaryMeta[idx].ambiguousFrom
       if (amb?.length) {
         planned.issues.push({ column: 'name', message: `《${amb.join('》《')}》中存在同名且性别出生年月一致的人员，已按首条合并，请建档后核对`, warning: true })

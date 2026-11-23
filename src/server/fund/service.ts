@@ -128,6 +128,7 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
   function setCollect(uid: string, change: { enabled: boolean; scope?: 'full' | 'people' }) {
     const school = byUid.get(uid)
     if (!school) return null
+    if (!school.active && change.enabled) throw new Error('已停用的学校不能开启采集，请先恢复启用')
     const scope = change.scope ?? (school.collect_scope === 'people' ? 'people' : 'full')
     db.transaction(() => {
       if (school.merge_center) {
@@ -135,6 +136,15 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
         db.prepare('UPDATE fund_schools SET collect_enabled = ? WHERE uid = ?').run(Number(change.enabled), uid)
       } else db.prepare('UPDATE fund_schools SET collect_enabled = ?, collect_scope = ? WHERE uid = ?').run(Number(change.enabled), scope, uid)
     })()
+    return byUid.get(uid) ?? null
+  }
+
+  // Deactivating a merged/closed school turns off collection immediately and hides it from public fill, unfilled export and desktop sync.
+  function setActive(uid: string, active: boolean) {
+    const school = byUid.get(uid)
+    if (!school) return null
+    db.prepare('UPDATE fund_schools SET active = ?, collect_enabled = CASE WHEN ? = 0 THEN 0 ELSE collect_enabled END WHERE uid = ?')
+      .run(Number(active), Number(active), uid)
     return byUid.get(uid) ?? null
   }
 
@@ -230,11 +240,11 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
 
   const cursor = (year: number) => db.prepare<[number], { m: number }>('SELECT COALESCE(MAX(rowid), 0) AS m FROM fund_submissions WHERE year = ?').get(year)?.m ?? 0
 
-  function progress(year: number) {
-    return listSchools(year).map(school => ({ ...school, latest: latestOf.get(school.uid) ?? null, token: issueSchoolToken(school.unit_name) }))
+  function progress(year: number, options: { includeInactive?: boolean } = {}) {
+    return listSchools(year, { includeInactive: options.includeInactive }).map(school => ({ ...school, latest: latestOf.get(school.uid) ?? null, token: issueSchoolToken(school.unit_name) }))
   }
 
-  return { collectionYear, issueSchoolToken, readToken, allows, syncRoster, upsert, listSchools, activeByName, byUid: (uid: string) => byUid.get(uid) ?? null, setCollect, setMerge, insertSubmission,
+  return { collectionYear, issueSchoolToken, readToken, allows, syncRoster, upsert, listSchools, activeByName, byUid: (uid: string) => byUid.get(uid) ?? null, setCollect, setActive, setMerge, insertSubmission,
     listLatest, cursor, progress, latestVersion: (uid: string) => latestOf.get(uid)?.version ?? 0, tokensConfigured: () => tokenSecret() !== '' }
 }
 

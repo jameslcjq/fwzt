@@ -189,11 +189,11 @@ export function createFundAdminRouter(db: PlatformDatabase, now: () => number, s
   router.use(gate)
   router.get('/schools', (_request, response) => {
     const year = service.collectionYear()
-    const rows = service.progress(year)
-    const collecting = rows.filter(school => school.collect_enabled === 1)
+    const rows = service.progress(year, { includeInactive: true })
+    const collecting = rows.filter(school => school.active === 1 && school.collect_enabled === 1)
     response.json({ year, total: collecting.length, filled: collecting.filter(school => school.latest).length,
       schools: rows.map(school => ({ uid: school.uid, unitName: school.unit_name, stage: school.stage, schoolCode: school.school_code, mergeCenter: school.merge_center, isCenter: Boolean(school.is_center),
-        collectEnabled: school.collect_enabled === 1, collectScope: school.collect_scope, version: school.latest?.version ?? 0, submittedAt: school.latest?.created_at ?? null, token: school.token })) })
+        active: school.active === 1, collectEnabled: school.collect_enabled === 1, collectScope: school.collect_scope, version: school.latest?.version ?? 0, submittedAt: school.latest?.created_at ?? null, token: school.token })) })
   })
   // D-43: the list of switched-on schools that have not filled yet, as a workbook the administrator can send round.
   // Read-only; there is no automatic reminder.
@@ -222,8 +222,16 @@ export function createFundAdminRouter(db: PlatformDatabase, now: () => number, s
   router.put('/schools/:uid/collect', ...jsonBody('4kb'), (request, response) => {
     const body = object(request.body) ?? {}
     if (typeof body.enabled !== 'boolean' || (body.scope !== undefined && body.scope !== 'full' && body.scope !== 'people')) { response.status(400).json({ error: 'invalid_body' }); return }
-    const saved = service.setCollect(String(request.params.uid), { enabled: body.enabled, scope: body.scope as 'full' | 'people' | undefined })
-    if (saved) response.json({ ok: true }); else response.status(404).json({ error: 'school_not_found' })
+    try {
+      const saved = service.setCollect(String(request.params.uid), { enabled: body.enabled, scope: body.scope as 'full' | 'people' | undefined })
+      if (saved) response.json({ ok: true }); else response.status(404).json({ error: 'school_not_found' })
+    } catch (error) { response.status(400).json({ error: 'rejected', message: error instanceof Error ? error.message : '设置不正确' }) }
+  })
+  router.put('/schools/:uid/active', ...jsonBody('4kb'), (request, response) => {
+    const body = object(request.body) ?? {}
+    if (typeof body.active !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
+    const saved = service.setActive(String(request.params.uid), body.active)
+    if (saved) response.json({ ok: true, active: saved.active === 1 }); else response.status(404).json({ error: 'school_not_found' })
   })
   router.put('/schools/:uid/merge', ...jsonBody('4kb'), (request, response) => {
     const body = object(request.body) ?? {}

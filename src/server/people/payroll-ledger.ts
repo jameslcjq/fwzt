@@ -15,7 +15,7 @@ import {
   techPostLevelRank,
 } from '../../shared/payroll.js'
 import { decryptIdentityNumber } from './identity-cipher.js'
-import { identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
+import { hasValidIdentityChecksum, identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import type { SchoolIdentity } from './payroll-publication.js'
 import {
@@ -28,7 +28,7 @@ import {
 import { readXlsWorkbook } from './xls-reader.js'
 
 export class PayrollLedgerError extends Error {
-  constructor(readonly code: 'invalid' | 'not_found' | 'conflict', message: string) {
+  constructor(readonly code: 'invalid' | 'not_found' | 'conflict', message: string, readonly details?: string[]) {
     super(message)
   }
 }
@@ -225,33 +225,52 @@ export async function parsePayrollTableFile(
   }
 
   const parsed: ParsedPayrollRow[] = []
+  const errors: string[] = []
   let resolvedPeriod = targetPeriod && periodPattern.test(targetPeriod) ? targetPeriod : ''
   let skippedSummaryRows = 0
-  const seenKeys = new Set<string>()
+  const seenKeys = new Map<string, number>()
+  const formulaErrorPattern = /^#(REF|VALUE|DIV\/0|NAME|N\/A|NUM|NULL)[!?]?$/i
 
   for (let r = headerIndex + 1; r < matrix.length; r++) {
     const row = matrix[r]
     const personName = getCell(row, '姓名')
     const rawId = getCell(row, '证件号码', '身份证号码', '身份证号')
+    const who = personName || '未填姓名'
     // Automatically skip trailing total/summary rows where both name and ID are blank (or name is 合计/总计).
     if ((!personName && !rawId) || /^(合计|总计|小计)$/.test(personName)) {
       skippedSummaryRows++
       continue
     }
-    if (!personName) throw new PayrollLedgerError('invalid', `第 ${r + 1} 行缺少姓名`)
+    let rowHasError = false
+    if (!personName) {
+      errors.push(`第 ${r + 1} 行缺少姓名`)
+      rowHasError = true
+    }
     const normalizedId = normalizeIdentityNumber(rawId)
     if (!normalizedId.ok) {
-      throw new PayrollLedgerError('invalid', `第 ${r + 1} 行（${personName}）证件号码无效：需为 18 位文本`)
+      errors.push(`第 ${r + 1} 行（${who}）证件号码无效：需为 18 位文本`)
+      rowHasError = true
+    } else if (!hasValidIdentityChecksum(normalizedId.value)) {
+      errors.push(`第 ${r + 1} 行（${who}）证件号码第 18 位校验码不正确，请核对是否录错`)
+      rowHasError = true
     }
 
     const unitCode = getCell(row, '单位编码').replace(/\.0$/, '')
     if (unitCode && /^\d{6}$/.test(school.code) && unitCode !== school.code) {
-      throw new PayrollLedgerError('invalid', `第 ${r + 1} 行单位编码（${unitCode}）与本校财政编码（${school.code}）不一致，请确认是否选错学校文件`)
+      errors.push(`第 ${r + 1} 行（${who}）单位编码（${unitCode}）与本校财政编码（${school.code}）不一致，请确认是否选错学校文件`)
+      rowHasError = true
     }
-    const rowPeriod = normalizeYearMonth(getCell(row, '业务年度'), getCell(row, '月份'), resolvedPeriod || targetPeriod)
-    if (!resolvedPeriod) resolvedPeriod = rowPeriod
-    if (rowPeriod !== resolvedPeriod) {
-      throw new PayrollLedgerError('invalid', `表格内包含多个月份（${resolvedPeriod} 与 ${rowPeriod}），请按单月分别导入`)
+    let rowPeriod = ''
+    try {
+      rowPeriod = normalizeYearMonth(getCell(row, '业务年度'), getCell(row, '月份'), resolvedPeriod || targetPeriod)
+      if (!resolvedPeriod) resolvedPeriod = rowPeriod
+      else if (rowPeriod !== resolvedPeriod) {
+        errors.push(`第 ${r + 1} 行（${who}）月份（${rowPeriod}）与表格月份（${resolvedPeriod}）不一致，请按单月分别导入`)
+        rowHasError = true
+      }
+    } catch (err) {
+      errors.push(`第 ${r + 1} 行（${who}）${err instanceof Error ? err.message : '无法识别工资月份'}`)
+      rowHasError = true
     }
 
     const categoryCode = getCell(row, '工资类别编码').replace(/\.0$/, '') || '002'
@@ -262,11 +281,16 @@ export async function parsePayrollTableFile(
     const deptOrderRaw = getCell(row, '部门内序号')
     const departmentOrder = deptOrderRaw ? toNum(deptOrderRaw) : null
 
-    const dedupKey = `${categoryCode}|${batchCode}|${normalizedId.value}`
-    if (seenKeys.has(dedupKey)) {
-      throw new PayrollLedgerError('invalid', `第 ${r + 1} 行（${personName}）同类别同批次存在重复记录`)
+    if (normalizedId.ok) {
+      const dedupKey = `${categoryCode}|${batchCode}|${normalizedId.value}`
+      const firstRow = seenKeys.get(dedupKey)
+      if (firstRow !== undefined) {
+        errors.push(`第 ${r + 1} 行（${who}）同类别同批次与第 ${firstRow} 行重复`)
+        rowHasError = true
+      } else {
+        seenKeys.set(dedupKey, r + 1)
+      }
     }
-    seenKeys.add(dedupKey)
 
     const values: Record<string, string | number | null> = {}
     for (let c = 0; c < headers.length; c++) {
@@ -274,16 +298,31 @@ export async function parsePayrollTableFile(
       if (!h || metaColumns.has(h)) continue
       const raw = (row[c] ?? '').trim()
       if (numericColumns.has(h)) {
+        if (raw !== '') {
+          const cleaned = raw.replace(/,/g, '')
+          if (formulaErrorPattern.test(raw) || !Number.isFinite(Number(cleaned))) {
+            errors.push(`第 ${r + 1} 行（${who}）“${h}”不是有效数字（当前值：${raw}）`)
+            rowHasError = true
+            continue
+          }
+        }
         values[h] = round2(toNum(raw))
       } else if (remarkColumns.has(h)) {
         values[h] = raw
       } else if (raw !== '') {
+        if (formulaErrorPattern.test(raw)) {
+          errors.push(`第 ${r + 1} 行（${who}）“${h}”包含公式错误（${raw}）`)
+          rowHasError = true
+          continue
+        }
         const asNum = Number(raw.replace(/,/g, ''))
         values[h] = Number.isFinite(asNum) && !/^0\d+$/.test(raw) ? round2(asNum) : raw
       } else {
         values[h] = ''
       }
     }
+
+    if (rowHasError || !normalizedId.ok) continue
 
     const netPay = round2(toNum(values['实发合计'] ?? values['应发工资']))
     if (values['实发合计'] === undefined) values['实发合计'] = netPay
@@ -305,6 +344,11 @@ export async function parsePayrollTableFile(
     })
   }
 
+  if (errors.length > 0) {
+    const shown = errors.slice(0, 50)
+    const suffix = errors.length > 50 ? `\n…其余 ${errors.length - 50} 处错误请修正后重新检查` : ''
+    throw new PayrollLedgerError('invalid', `工资表存在 ${errors.length} 处错误，已阻拦整表导入：\n${shown.join('\n')}${suffix}`, errors)
+  }
   if (!parsed.length) throw new PayrollLedgerError('invalid', '表格中没有可导入的人员明细行')
   return { period: resolvedPeriod, rows: parsed, skippedSummaryRows }
 }

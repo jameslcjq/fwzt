@@ -32,7 +32,7 @@ export function createPayrollLedgerRouter(
         if (!response.headersSent) response.json(result ?? { ok: true })
       } catch (error) {
         if (error instanceof PayrollLedgerError) {
-          response.status(errorStatus[error.code]).json({ error: error.code, message: error.message })
+          response.status(errorStatus[error.code]).json({ error: error.code, message: error.message, ...(error.details?.length ? { errors: error.details } : {}) })
         } else {
           next(error)
         }

@@ -33,7 +33,7 @@ export interface ProductionConfig {
   travel: { enabled: boolean; integration: boolean }
   fund: { enabled: boolean; publicBaseUrl: string | null; schoolTokenSecret: boolean }
   invoices: { enabled: boolean; database: string; attachmentDir: string; wechatAppId: string | null; verifyOnCapture: boolean } | null
-  licensing: { enforcement: boolean; claimKeys: Record<string, string> }
+  licensing: { enforcement: boolean; claimKeys: Record<string, string>; adminUrl: string | null }
 }
 
 type Json = Record<string, unknown>
@@ -80,7 +80,15 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
   const travel = only(root.travel ?? {}, 'travel', ['enabled', 'integration'])
   const fund = only(root.fund ?? {}, 'fund', ['enabled', 'publicBaseUrl', 'schoolTokenSecret'])
   const invoices = root.invoices === undefined || root.invoices === null ? null : only(root.invoices, 'invoices', ['enabled', 'database', 'attachmentDir', 'wechatAppId', 'verifyOnCapture'])
-  const licensing = only(root.licensing ?? {}, 'licensing', ['enforcement', 'claimKeys'])
+  const licensing = only(root.licensing ?? {}, 'licensing', ['enforcement', 'claimKeys', 'adminUrl'])
+  const licenseAdminUrl = licensing.adminUrl === undefined
+    ? '/api/license/admin'
+    : licensing.adminUrl === null
+      ? null
+      : text(licensing.adminUrl, 'licensing.adminUrl').trim()
+  if (licenseAdminUrl !== null && !licenseAdminUrl.startsWith('/') && !licenseAdminUrl.startsWith('https://')) {
+    throw new ConfigError('licensing.adminUrl must start with / or https://')
+  }
   const claimKeys = licensing.claimKeys ?? {}
   if (!isObject(claimKeys)) throw new ConfigError('licensing.claimKeys must be an object of key id to PEM public key')
   for (const [keyId, pem] of Object.entries(claimKeys)) {
@@ -106,7 +114,7 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
       attachmentDir: path(invoices.attachmentDir, 'invoices.attachmentDir'),
       wechatAppId: invoices.wechatAppId === undefined || invoices.wechatAppId === null ? null : text(invoices.wechatAppId, 'invoices.wechatAppId'),
       verifyOnCapture: flag(invoices.verifyOnCapture, 'invoices.verifyOnCapture') },
-    licensing: { enforcement: flag(licensing.enforcement, 'licensing.enforcement'), claimKeys: claimKeys as Record<string, string> },
+    licensing: { enforcement: flag(licensing.enforcement, 'licensing.enforcement'), claimKeys: claimKeys as Record<string, string>, adminUrl: licenseAdminUrl },
   }
   if (config.backup && resolve(config.backup.directory) === resolve(config.database, '..')) throw new ConfigError('backup.directory must not be the database directory')
   if (config.travel.integration && !config.travel.enabled) throw new ConfigError('travel.integration needs travel.enabled')

@@ -72,7 +72,10 @@ export function createRegisterRouter(db: PlatformDatabase, options: GateOptions 
       if (!form) { response.status(404).json({ error: 'form_not_found' }); return }
       const { school } = access(response)
       const year = Number(request.query.year) || new Date(options.now()).getFullYear() - 1
-      const buffer = await exportRegister(form, peopleFiles(school.schoolUid, school.name, form, year), school.name, year, db, options.now)
+      const rawCols = typeof request.query.columns === 'string' && request.query.columns.trim()
+        ? request.query.columns.split(',').map(c => c.trim()).filter(Boolean)
+        : undefined
+      const buffer = await exportRegister(form, peopleFiles(school.schoolUid, school.name, form, year), school.name, year, db, options.now, rawCols ? { columns: rawCols } : undefined)
       const title = form === 'assessment' ? year + '年度考核结果登记表' : form === 'staffInfo' ? '事业单位工作人员信息表' : form === 'master' ? '人事档案总表' : form === 'payrollRoster' ? '在职人员工资花名册' : '在编教职工基本信息登记表'
       response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       response.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(school.name + '-' + title + '.xlsx'))
@@ -80,13 +83,22 @@ export function createRegisterRouter(db: PlatformDatabase, options: GateOptions 
     } catch (error) { next(error) }
   })
 
-  // What a register can import, for the page to offer the columns to update.
-  router.get('/:form/columns', gate.requireSchool(writers, 'hr'), (request, response) => {
+  // What a register can import (columns) and export with selectable fields (exportColumns, with 姓名 & 身份证号码 mandatory).
+  router.get('/:form/columns', gate.requireSchool(readers, 'hr'), (request, response) => {
     const form = formOf(request)
     if (!form) { response.status(404).json({ error: 'form_not_found' }); return }
     const cols = resolveRegisterColumns(db, form, options.now)
-    response.json({ columns: cols.filter(column => column.write && !column.identity).map(column => ({ id: column.id, title: column.header.join(' / ') })),
-      hasIdentity: cols.some(column => column.identity === 'identity') })
+    response.json({
+      columns: cols.filter(column => column.write && !column.identity).map(column => ({ id: column.id, title: column.header.join(' / ') })),
+      exportColumns: cols.filter(column => column.id !== 'seq').map(column => ({
+        id: column.id,
+        group: column.header.length > 1 ? column.header[0] : '基本信息',
+        title: column.header.join(' / '),
+        leaf: column.header.at(-1) ?? column.id,
+        required: Boolean(column.identity),
+      })),
+      hasIdentity: cols.some(column => column.identity === 'identity'),
+    })
   })
 
   const readOptions = (request: Request) => {

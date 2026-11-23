@@ -22,13 +22,13 @@ const day = 86_400_000
 const now2026 = Date.parse('2026-11-20T00:00:00Z')
 const schoolSrc = (id: string) => ({ system: 'fixture', table: 'schools', id })
 
-// Fictional valid 18-digit ID numbers (synthetic test data only).
-const idA = '11010119850101001X' // 专技七级 (已聘未兑资: 工资仍发专技八级), 在职, 工龄15
-const idB = '11010119900202002X' // 专技十级 (2023-09 聘 -> 2026年满3年应提醒), 在职
-const idC = '110101198803030034' // 专技十级 (2023-09 聘, 但 2024年考核不合格 -> 顺延至2027年, 2026不提醒)
+// Fictional valid 18-digit ID numbers with valid GB 11643-1999 check digits (synthetic test data only).
+const idA = '110101198501010017' // 专技七级 (已聘未兑资: 工资仍发专技八级), 在职, 工龄15
+const idB = '110101199002020020' // 专技十级 (2023-09 聘 -> 2026年满3年应提醒), 在职
+const idC = '11010119880303003X' // 专技十级 (2023-09 聘, 但 2024年考核不合格 -> 顺延至2027年, 2026不提醒)
 const idD = '110101199504040048' // 专技十一级 (2020-09 聘 -> 初级到中级跨大类不提醒)
-const idE = '110101196005050057' // 已退休 (但工资表仍在发 -> 高风险提醒; 且工龄不跨年递增)
-const idF = '110101199206060061' // 工勤岗 (不提醒晋小档)
+const idE = '110101196005050053' // 已退休 (但工资表仍在发 -> 高风险提醒; 且工龄不跨年递增)
+const idF = '110101199206060067' // 工勤岗 (不提醒晋小档)
 
 async function setup(t: TestContext, clock = () => now2026) {
   const db = openPlatformDatabase(':memory:', latestMigrationVersion)
@@ -377,4 +377,28 @@ test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400,
   assert.equal(selfPay.status, 200)
   assert.equal(selfPay.body.periods.length, 1)
   assert.equal(selfPay.body.periods[0].rows[0].netPay, 3860)
+})
+
+test('2026-11-22: payroll import collects all row errors across the sheet and blocks the entire import', async t => {
+  const { app, finHeaders } = await setup(t)
+  const header = '单位编码,单位名称,工资类别编码,工资类别名称,业务年度,月份,姓名,证件号码,工资批次编码,工资批次名称,内设部门,部门内序号,岗位工资,薪级工资,实发合计,应发工资'
+  const badCsv = Buffer.from([
+    header,
+    `880001,虚构实验中学,002,事业,2026,11,虚构甲,11010119850101001X,001,工资,财务室,1,2935,2187,5122,5122`, // bad checksum (should end in 7)
+    `880001,虚构实验中学,002,事业,2026,11,虚构乙,${idB},001,工资,财务室,2,#REF!,1112,3532,3532`, // formula error
+    `880001,虚构实验中学,002,事业,2026,11,虚构乙,${idB},001,工资,财务室,3,2420,1112,3532,3532`, // duplicate row
+  ].join('\n'), 'utf8').toString('base64')
+
+  const res = await request(app, 'POST', '/api/schools/s1/payroll-ledger/import/preview', finHeaders, JSON.stringify({ fileName: 'bad.csv', dataBase64: badCsv }))
+  assert.equal(res.status, 400)
+  assert.ok(Array.isArray(res.body.errors) && res.body.errors.length >= 3, JSON.stringify(res.body))
+  assert.match(String(res.body.message), /校验码/)
+  assert.match(String(res.body.message), /#REF!/)
+  assert.match(String(res.body.message), /重复/)
+
+  // Commit also blocks the whole file and imports 0 periods.
+  const commit = await request(app, 'POST', '/api/schools/s1/payroll-ledger/import/commit', finHeaders, JSON.stringify({ fileName: 'bad.csv', dataBase64: badCsv }))
+  assert.equal(commit.status, 400)
+  const periods = await request(app, 'GET', '/api/schools/s1/payroll-ledger/periods', finHeaders)
+  assert.equal(periods.body.periods.length, 0)
 })

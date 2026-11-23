@@ -48,7 +48,7 @@ h2 { font-size: 14px; font-weight: 600; }
   overflow-wrap: anywhere;
 }
 .ui-success { background: var(--ui-success-bg); color: var(--ui-success-text); }
-.ui-error { background: var(--ui-error-bg); color: var(--ui-error-text); }
+.ui-error { background: var(--ui-error-bg); color: var(--ui-error-text); white-space: pre-line; }
 .ui-skip {
   position: absolute;
   inset: 6px auto auto 12px;

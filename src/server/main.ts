@@ -108,6 +108,7 @@ const app = createPlatformApp({
   } } : {}),
   ...(Object.keys(config.licensing.claimKeys).length ? { licenseClaims: trustedKeysFrom(config.licensing.claimKeys) } : {}),
   licenseEnforcement: config.licensing.enforcement,
+  licenseAdminUrl: config.licensing.adminUrl,
 })
 
 const timer = backup?.startScheduler(error => console.error('Scheduled backup failed:', error instanceof Error ? error.message : 'unknown error'))

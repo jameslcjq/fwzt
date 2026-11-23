@@ -90,6 +90,8 @@ const slotFiles = ref<Record<InitSlotKey, File | null>>({
 })
 const pickedFiles = computed(() => initSlots.map(s => slotFiles.value[s.key]).filter((f): f is File => f !== null))
 const plan = ref<BatchPlan | null>(null)
+const errorsOnly = ref(false)
+const shownPlanRows = computed(() => !plan.value ? [] : errorsOnly.value ? plan.value.rows.filter(r => r.action === 'error' || r.action === 'choose') : plan.value.rows)
 
 function pickSlotFile(slotKey: InitSlotKey, event: Event) {
   const input = event.target as HTMLInputElement
@@ -134,7 +136,7 @@ async function previewBatch() {
   })
 }
 
-const canApply = computed(() => Boolean(plan.value && plan.value.summary.create + plan.value.summary.update > 0))
+const canApply = computed(() => Boolean(plan.value && plan.value.summary.error === 0 && plan.value.summary.choose === 0 && plan.value.summary.create + plan.value.summary.update > 0))
 
 async function applyBatch() {
   if (!pickedFiles.value.length || !plan.value) return
@@ -241,13 +243,19 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
             <template v-if="plan.summary.skip">跳过已有 {{ plan.summary.skip }} 人，</template>
             有错误 {{ plan.summary.error }} 行。
           </p>
+          <p v-if="plan.summary.error > 0 || plan.summary.choose > 0" class="ui-error" role="alert">
+            表格存在 {{ plan.summary.error + plan.summary.choose }} 行错误或待确认项，已阻拦整表导入，请先修正表格后重新上传。
+          </p>
+          <label v-if="plan.summary.error > 0 || plan.summary.choose > 0" class="hint">
+            <input v-model="errorsOnly" type="checkbox" /> 只看错误行（{{ plan.summary.error + plan.summary.choose }} 行）
+          </label>
 
           <ElButton type="primary" :disabled="busy || !canApply" @click="applyBatch">
             确认生成人事档案（{{ plan.summary.create + plan.summary.update }} 人）
           </ElButton>
 
           <ul class="rows">
-            <li v-for="row in plan.rows" :key="row.rowNumber" :class="'act-' + row.action">
+            <li v-for="row in shownPlanRows" :key="row.rowNumber" :class="'act-' + row.action">
               <div class="head">
                 <span class="tag">{{ { create: '新建档案', update: '更新', skip: '跳过', error: '有错误', choose: '待选择' }[row.action] }}</span>
                 <strong>第 {{ row.rowNumber }} 行 · {{ row.name }}</strong>

@@ -69,56 +69,68 @@ test('trip line rules: days default, explicit zero standard, hotel nights defaul
   assert.equal(validateApplication(payload({ traveler_count: 0 }), { unitName: 'x' }, 'd').app.traveler_count, 1)
 })
 
-test('registering, reading, updating and deleting follow the school roles and keep numbers in sequence', async t => {
+test('registering via QR, reading, updating and deleting follow the 2026-11-22 school roles (web create disabled, HR denied)', async t => {
   const { app, login, now } = await setup(t)
   const [admin, hr, fin, teacher, other] = await Promise.all(['admin1', 'hr1', 'fin1', 'teacher1', 'admin2'].map(login))
   const prefix = 'CL' + localText(now()).slice(0, 10).replaceAll('-', '')
-  const first = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
-  assert.equal(first.status, 201)
-  assert.deepEqual([first.body.applicationNo, first.body.seq, first.body.status, first.body.sourceChannel, first.body.unitName, first.body.totalAmount], [prefix + '0001', 1, 'registered', 'web', '虚构学校1', 520.5])
-  assert.equal(first.body.lines.length, 1)
-  assert.deepEqual(first.body.logs.map((log: { step_name: string; decision: string }) => [log.step_name, log.decision]), [['登记', 'register']])
-  const second = await request(app, 'POST', base + '/applications', { ...fin, ...json }, body(payload({ applicant_name: '另一位' })))
-  assert.deepEqual([second.body.applicationNo, second.body.seq], [prefix + '0002', 2])
+  // 2026-11-22: web POST create is disabled for all roles; HR cannot access travel at all.
+  const webPostAdmin = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
+  assert.deepEqual([webPostAdmin.status, webPostAdmin.body.error], [403, 'web_create_disabled'])
+  const webPostFin = await request(app, 'POST', base + '/applications', { ...fin, ...json }, body(payload()))
+  assert.deepEqual([webPostFin.status, webPostFin.body.error], [403, 'web_create_disabled'])
   assert.equal((await request(app, 'POST', base + '/applications', { ...hr, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...teacher, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...other, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'POST', base + '/applications', { ...admin, Origin: 'https://x.invalid', 'Content-Type': 'application/json' }, body(payload()))).status, 403)
-  assert.equal((await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload({ lines: [] })))).body.message, '至少填写一条出差明细')
+
+  // Teachers submit via public QR code.
+  const qr = (await request(app, 'GET', base + '/settings', fin)).body.qrSlug as string
+  const qrPost = (extra: Record<string, unknown> = {}) =>
+    request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.1.1' }, body({ ...payload(extra), school_slug: qr }))
+  const first = await qrPost()
+  assert.equal(first.status, 200)
+  assert.deepEqual([first.body.applicationNo, first.body.seq, first.body.status, first.body.sourceChannel, first.body.unitName, first.body.totalAmount], [prefix + '0001', 1, 'registered', 'qr', '虚构学校1', 520.5])
+  assert.equal(first.body.lines.length, 1)
+  const second = await qrPost({ applicant_name: '另一位' })
+  assert.deepEqual([second.body.applicationNo, second.body.seq], [prefix + '0002', 2])
 
   assert.equal((await request(app, 'GET', base + '/applications', fin)).body.length, 2)
+  assert.equal((await request(app, 'GET', base + '/applications', hr)).status, 403)
   assert.equal((await request(app, 'GET', base + '/applications', teacher)).status, 403)
   const month = await request(app, 'GET', base + '/applications?month=2026-11', admin)
   assert.deepEqual([month.body.length, month.body[0].lineCount, month.body[0].startDate], [2, 1, '2026-11-10'])
   assert.equal((await request(app, 'GET', base + '/applications?month=2026-10', admin)).body.length, 0)
-  assert.deepEqual((await request(app, 'GET', base + '/applications?keyword=' + encodeURIComponent('另一位'), admin)).body.map((item: { applicantName: string }) => item.applicantName), ['另一位'])
+  assert.deepEqual((await request(app, 'GET', base + '/applications?keyword=' + encodeURIComponent('另一位'), fin)).body.map((item: { applicantName: string }) => item.applicantName), ['另一位'])
 
-  const edited = await request(app, 'PUT', `${base}/applications/${first.body.uid}`, { ...admin, ...json }, body(payload({ lines: [...lines(), ...lines({ travel_date: '2026-11-12', days: 1, transport_fee: 10, hotel_fee: 0, meal_allowance: 0, city_transport_fee: 0 })] })))
+  const edited = await request(app, 'PUT', `${base}/applications/${first.body.uid}`, { ...fin, ...json }, body(payload({ lines: [...lines(), ...lines({ travel_date: '2026-11-12', days: 1, transport_fee: 10, hotel_fee: 0, meal_allowance: 0, city_transport_fee: 0 })] })))
   assert.deepEqual([edited.status, edited.body.lines.length, edited.body.totalDays, edited.body.totalAmount], [200, 2, 3, 530.5])
+  assert.equal((await request(app, 'PUT', `${base}/applications/${first.body.uid}`, { ...hr, ...json }, body(payload()))).status, 403)
   assert.equal((await request(app, 'PUT', `${base}/applications/nope`, { ...admin, ...json }, body(payload()))).status, 404)
   assert.equal((await request(app, 'GET', `/api/schools/s2/travel/applications/${first.body.uid}`, other)).status, 404)
 
-  assert.equal((await request(app, 'DELETE', `${base}/applications/${first.body.uid}`, { ...admin, Origin: origin })).status, 200)
+  assert.equal((await request(app, 'DELETE', `${base}/applications/${first.body.uid}`, { ...hr, Origin: origin })).status, 403)
+  assert.equal((await request(app, 'DELETE', `${base}/applications/${first.body.uid}`, { ...fin, Origin: origin })).status, 200)
   assert.equal((await request(app, 'DELETE', `${base}/applications/${first.body.uid}`, { ...admin, Origin: origin })).status, 404)
   assert.equal((await request(app, 'GET', base + '/applications', admin)).body.length, 1)
   assert.equal((await request(app, 'GET', `${base}/applications/${first.body.uid}`, admin)).status, 404)
-  const third = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
+  const third = await qrPost()
   assert.deepEqual([third.body.applicationNo, third.body.seq], [prefix + '0003', 3])
 })
 
-test('school settings are admin-only, applied to new registrations, and the QR slug is random, stable and resettable', async t => {
+test('school settings and QR reset are allowed for finance and admin, denied for HR, and applied to new QR registrations', async t => {
   const { app, login } = await setup(t)
-  const [admin, hr] = await Promise.all(['admin1', 'hr1'].map(login))
-  const initial = await request(app, 'GET', base + '/settings', hr)
+  const [admin, fin, hr] = await Promise.all(['admin1', 'fin1', 'hr1'].map(login))
+  assert.equal((await request(app, 'GET', base + '/settings', hr)).status, 403)
+  const initial = await request(app, 'GET', base + '/settings', fin)
   assert.equal(initial.body.settings.unitName, '虚构学校1')
   assert.match(initial.body.qrSlug, /^[0-9a-f]{16}$/)
   assert.equal((await request(app, 'GET', base + '/settings', admin)).body.qrSlug, initial.body.qrSlug)
   assert.equal((await request(app, 'PUT', base + '/settings', { ...hr, ...json }, body({ defaultTransport: '高铁' }))).status, 403)
-  const saved = await request(app, 'PUT', base + '/settings', { ...admin, ...json }, body({ defaultTransport: '高铁', defaultAllowanceStandard: '50', unknown: 'x' }))
+  const saved = await request(app, 'PUT', base + '/settings', { ...fin, ...json }, body({ defaultTransport: '高铁', defaultAllowanceStandard: '50', unknown: 'x' }))
   assert.deepEqual([saved.body.settings.defaultTransport, saved.body.settings.defaultAllowanceStandard, saved.body.settings.unknown], ['高铁', '50', undefined])
-  const created = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload({ lines: [{ travel_date: '2026-11-10', start_place: 'a', end_place: 'b', purpose: 'c', days: 2 }] })))
+  const created = await request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.2.1' }, body({ ...payload({ lines: [{ travel_date: '2026-11-10', start_place: 'a', end_place: 'b', purpose: 'c', days: 2 }] }), school_slug: initial.body.qrSlug }))
   assert.deepEqual([created.body.transport, created.body.lines[0].allowance_amount], ['高铁', 100])
-  const reset = await request(app, 'POST', base + '/qr/reset', { ...admin, Origin: origin })
+  const reset = await request(app, 'POST', base + '/qr/reset', { ...fin, Origin: origin })
   assert.notEqual(reset.body.qrSlug, initial.body.qrSlug)
   assert.equal((await request(app, 'POST', base + '/qr/reset', { ...hr, Origin: origin })).status, 403)
 })
@@ -158,8 +170,10 @@ test('public QR registration needs the school slug, forces the school name, is r
 test('the desktop integration lists with legacy field names, needs the token, and deletes only inside the named school', async t => {
   const { app, login } = await setup(t)
   const [admin, other] = await Promise.all([login('admin1'), login('admin2')])
-  await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
-  await request(app, 'POST', '/api/schools/s2/travel/applications', { ...other, ...json }, body(payload({ applicant_name: '二校出差人' })))
+  const qr1 = (await request(app, 'GET', base + '/settings', admin)).body.qrSlug as string
+  const qr2 = (await request(app, 'GET', '/api/schools/s2/travel/settings', other)).body.qrSlug as string
+  await request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.3.1' }, body({ ...payload(), school_slug: qr1 }))
+  await request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.3.2' }, body({ ...payload({ applicant_name: '二校出差人' }), school_slug: qr2 }))
   const auth = { Authorization: 'Bearer ' + token }
   assert.equal((await request(app, 'GET', '/api/integration/applications')).status, 403)
   assert.equal((await request(app, 'GET', '/api/integration/applications', { Authorization: 'Bearer wrong' })).status, 403)
@@ -190,8 +204,9 @@ test('P2-17: school with two active finance_code identifiers emits one integrati
   const admin = await login('admin1')
   // Add a second active finance_code identifier for s1
   db.prepare("INSERT INTO org_school_identifiers (school_uid, scheme, value) VALUES ('s1', 'finance_code', '100099')").run()
-  const created = await request(app, 'POST', base + '/applications', { ...admin, ...json }, body(payload()))
-  assert.equal(created.status, 201)
+  const qr1 = (await request(app, 'GET', base + '/settings', admin)).body.qrSlug as string
+  const created = await request(app, 'POST', '/api/public/travel/applications', { 'Content-Type': 'application/json', 'X-Forwarded-For': '10.0.4.1' }, body({ ...payload(), school_slug: qr1 }))
+  assert.equal(created.status, 200)
 
   const auth = { Authorization: 'Bearer ' + token }
   const listed = await request(app, 'GET', '/api/integration/applications', auth)

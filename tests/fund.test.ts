@@ -291,3 +291,30 @@ test('P2-16: desktop school-token POST /api/v1/submissions enforces fund licence
   assert.equal(writeBack.body.results[0].ok, false)
   assert.match(String(writeBack.body.results[0].message), /授权/)
 })
+
+test('2026-11-22: region administrator can deactivate and reactivate a merged/closed school in fund collection', async t => {
+  const { app, bureau, uid } = await seeded(t)
+  const schoolUid = uid('虚构独立园')
+  // Deactivate turns off collection and removes it from public fill and unfilled counts.
+  const off = await request(app, 'PUT', `/api/platform/fund/schools/${schoolUid}/active`, { ...bureau, ...json }, body({ active: false }))
+  assert.deepEqual([off.status, off.body.active], [200, false])
+
+  const adminList = await request(app, 'GET', '/api/platform/fund/schools', bureau)
+  const entry = adminList.body.schools.find((s: { uid: string }) => s.uid === schoolUid)
+  assert.deepEqual([entry.active, entry.collectEnabled], [false, false])
+
+  const publicForm = await request(app, 'GET', '/api/public/fund/form')
+  assert.equal(publicForm.body.schools.some((s: { schoolId: string }) => s.schoolId === schoolUid), false)
+
+  // Cannot enable collection while inactive.
+  const deniedCollect = await request(app, 'PUT', `/api/platform/fund/schools/${schoolUid}/collect`, { ...bureau, ...json }, body({ enabled: true, scope: 'full' }))
+  assert.equal(deniedCollect.status, 400)
+
+  // Reactivate restores active=true and allows enabling collection again.
+  const on = await request(app, 'PUT', `/api/platform/fund/schools/${schoolUid}/active`, { ...bureau, ...json }, body({ active: true }))
+  assert.deepEqual([on.status, on.body.active], [200, true])
+  const reCollect = await request(app, 'PUT', `/api/platform/fund/schools/${schoolUid}/collect`, { ...bureau, ...json }, body({ enabled: true, scope: 'full' }))
+  assert.equal(reCollect.status, 200)
+  const publicFormAfter = await request(app, 'GET', '/api/public/fund/form')
+  assert.equal(publicFormAfter.body.schools.some((s: { schoolId: string }) => s.schoolId === schoolUid), true)
+})

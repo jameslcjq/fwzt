@@ -15,7 +15,7 @@ const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boole
 const emit = defineEmits<{ expired: [] }>()
 
 const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_admin') || props.roles.includes('school_finance')))
-const isAdmin = computed(() => !props.readOnly && props.roles.includes('school_admin'))
+const canManageSettings = computed(() => canWrite.value)
 const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const columns: Column[] = [
   { key: 'applicationNo', label: '登记编号' }, { key: 'applicantName', label: '出差人' }, { key: 'department', label: '部门' },
@@ -141,9 +141,8 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <div class="ui-field"><label for="travel-month">出差月份</label><input id="travel-month" v-model="filter.month" type="month" :disabled="busy"></div>
         <div class="ui-field"><label for="travel-keyword">关键字</label><ElInput id="travel-keyword" v-model="filter.keyword" clearable :disabled="busy" placeholder="编号、姓名、地点、事由" /></div>
         <ElButton native-type="submit" :disabled="busy">查询</ElButton>
-        <ElButton v-if="canWrite" type="primary" :disabled="busy" @click="edit()">新增登记</ElButton>
       </form>
-      <GenericTable :columns="columns" :rows="rows" :empty="filter.month || filter.keyword.trim() ? '没有符合条件的差旅登记，可以换个月份或清空关键字。' : '还没有差旅登记。点“新增登记”开始；教师也可以扫学校的二维码自己登记。'">
+      <GenericTable :columns="columns" :rows="rows" :empty="filter.month || filter.keyword.trim() ? '没有符合条件的差旅登记，可以换个月份或清空关键字。' : '还没有差旅登记。请让教师扫学校的二维码自行登记。'">
         <template #actions="{ index }">
           <template v-if="canWrite">
             <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + applications[index].applicationNo" @click="edit(applications[index])">编辑</ElButton>
@@ -157,9 +156,9 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
           :base-path="'travel/applications/' + encodeURIComponent(String(attachmentsOf.uid)) + '/attachments'"
           :title="'车票、会议通知等'" :can-write="canWrite" @close="attachmentsOf = null" @expired="emit('expired')" />
       </SidePanel>
-      <p class="hint">打印由工资报账软件完成；网页只做登记和查看。</p>
+      <p class="hint">差旅登记由教师扫码提交，财务与学校管理员可查看、编辑、删除及管理二维码；打印由工资报账软件完成。</p>
 
-      <section v-if="isAdmin" class="ui-panel settings" aria-labelledby="travel-settings-title">
+      <section v-if="canManageSettings" class="ui-panel settings" aria-labelledby="travel-settings-title">
         <div class="ui-panel-head"><h3 id="travel-settings-title">本校差旅设置</h3></div>
         <ElButton @click="showSettings = !showSettings">{{ showSettings ? '收起' : '展开' }}</ElButton>
         <template v-if="showSettings">
