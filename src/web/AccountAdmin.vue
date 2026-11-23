@@ -69,6 +69,26 @@ const districtName = (uid: string | null | undefined) => districts.value.find(it
 const code = (school: School, scheme: string) => school.codes.find(item => item.scheme === scheme)?.value ?? ''
 const grantText = (grant: Grant) => grant.scope === 'school' ? schoolName(grant.schoolUid) + ' · ' + (roleLabels[grant.role] ?? grant.role)
   : grant.scope === 'district' ? districtName(grant.districtUid) + ' · ' + roleLabels[grant.role] : roleLabels[grant.role] ?? grant.role
+function formatGrants(grants: Grant[]) {
+  if (!grants.length) return '—'
+  const bySchool = new Map<string, string[]>()
+  const others: string[] = []
+  for (const grant of grants) {
+    const label = roleLabels[grant.role] ?? grant.role
+    if (grant.scope === 'school') {
+      const name = schoolName(grant.schoolUid)
+      const list = bySchool.get(name) ?? []
+      if (!list.includes(label)) list.push(label)
+      bySchool.set(name, list)
+    } else if (grant.scope === 'district') {
+      others.push(districtName(grant.districtUid) + ' · ' + label)
+    } else {
+      others.push(label)
+    }
+  }
+  const schoolParts = [...bySchool.entries()].map(([name, roles]) => name + '（' + roles.join('、') + '）')
+  return [...others, ...schoolParts].join('；')
+}
 
 // ---------------- 学校 ----------------
 const schoolSearch = ref('')
@@ -148,10 +168,60 @@ async function removeDistrict(district: District) {
 function showDistrictSchools(district: District) { schoolDistrict.value = district.districtUid; tab.value = 'schools' }
 
 // ---------------- 账号 ----------------
+type AccountCategory = 'all' | 'platform' | 'bureau' | 'school'
 const accountSearch = ref('')
+const accountCategory = ref<AccountCategory>('all')
+const accountSchool = ref('')
+const accountRole = ref('')
+const accountStatus = ref<'' | 'active' | 'pending' | 'disabled'>('')
+
+const matchesCategory = (account: Account, category: AccountCategory) => {
+  if (category === 'all') return true
+  if (category === 'platform') return account.grants.some(grant => grant.scope === 'platform')
+  if (category === 'bureau') return account.grants.some(grant => grant.scope === 'region' || grant.scope === 'district')
+  return account.grants.some(grant => grant.scope === 'school')
+}
+const accountCategories = computed(() => [
+  { key: 'all' as const, label: '全部', count: accounts.value.length },
+  { key: 'platform' as const, label: '平台管理员', count: accounts.value.filter(a => matchesCategory(a, 'platform')).length },
+  { key: 'bureau' as const, label: '教育局与片区', count: accounts.value.filter(a => matchesCategory(a, 'bureau')).length },
+  { key: 'school' as const, label: '学校账号', count: accounts.value.filter(a => matchesCategory(a, 'school')).length },
+])
+const schoolRoleOptions = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
+const bureauRoleOptions = ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator', 'bureau_viewer', 'district_viewer'] as const
+const roleFilterOptions = computed<string[]>(() => {
+  if (accountCategory.value === 'platform') return ['platform_admin']
+  if (accountCategory.value === 'bureau') return [...bureauRoleOptions]
+  if (accountCategory.value === 'school') return [...schoolRoleOptions]
+  return ['platform_admin', ...bureauRoleOptions, ...schoolRoleOptions]
+})
+function selectCategory(category: AccountCategory) {
+  accountCategory.value = category
+  if (category !== 'all' && category !== 'school') accountSchool.value = ''
+  if (accountRole.value && !roleFilterOptions.value.includes(accountRole.value)) accountRole.value = ''
+}
+const hasAccountFilters = computed(() => Boolean(accountSearch.value.trim() || accountCategory.value !== 'all' || accountSchool.value || accountRole.value || accountStatus.value))
+function resetAccountFilters() {
+  accountSearch.value = ''
+  accountCategory.value = 'all'
+  accountSchool.value = ''
+  accountRole.value = ''
+  accountStatus.value = ''
+}
 const shownAccounts = computed(() => {
-  const text = accountSearch.value.trim()
-  return accounts.value.filter(account => !text || account.loginName.includes(text) || account.displayName.includes(text) || account.grants.some(grant => grantText(grant).includes(text)))
+  const text = accountSearch.value.trim().toLowerCase()
+  return accounts.value.filter(account => {
+    if (!matchesCategory(account, accountCategory.value)) return false
+    if (accountSchool.value && !account.grants.some(grant => grant.scope === 'school' && grant.schoolUid === accountSchool.value)) return false
+    if (accountRole.value && !account.grants.some(grant => grant.role === accountRole.value)) return false
+    if (accountStatus.value === 'disabled' && !account.disabled) return false
+    if (accountStatus.value === 'pending' && (account.disabled || !account.mustChangePassword)) return false
+    if (accountStatus.value === 'active' && (account.disabled || account.mustChangePassword)) return false
+    if (!text) return true
+    return account.loginName.toLowerCase().includes(text)
+      || account.displayName.toLowerCase().includes(text)
+      || account.grants.some(grant => grantText(grant).toLowerCase().includes(text))
+  })
 })
 const editing = ref<{ account: Account | null; loginName: string; displayName: string; grants: GrantRow[]; history: Event[] } | null>(null)
 const pickSchools = computed(() => schools.value.filter(school => school.status !== 'inactive').map(({ schoolUid, name }) => ({ schoolUid, name })))
@@ -270,19 +340,48 @@ onMounted(() => { void run(load) })
 
       <!-- 账号 -->
       <section v-else class="tab-body">
+        <div class="category-pills" role="group" aria-label="账号分类">
+          <button v-for="cat in accountCategories" :key="cat.key" type="button" class="pill" :class="{ active: accountCategory === cat.key }"
+            @click="selectCategory(cat.key)">{{ cat.label }}（{{ cat.count }}）</button>
+        </div>
         <div class="filter-bar">
           <div class="ui-field"><label for="account-search">按登录名、姓名、学校或岗位查找</label><ElInput id="account-search" v-model="accountSearch" clearable /></div>
+          <div v-if="accountCategory === 'all' || accountCategory === 'school'" class="ui-field">
+            <label for="account-school">所属学校</label>
+            <select id="account-school" v-model="accountSchool">
+              <option value="">全部学校</option>
+              <option v-for="school in schools" :key="school.schoolUid" :value="school.schoolUid">{{ school.name }}</option>
+            </select>
+          </div>
+          <div class="ui-field">
+            <label for="account-role">岗位</label>
+            <select id="account-role" v-model="accountRole">
+              <option value="">全部岗位</option>
+              <option v-for="role in roleFilterOptions" :key="role" :value="role">{{ roleLabels[role] ?? role }}</option>
+            </select>
+          </div>
+          <div class="ui-field">
+            <label for="account-status">状态</label>
+            <select id="account-status" v-model="accountStatus">
+              <option value="">全部状态</option>
+              <option value="active">启用</option>
+              <option value="pending">待首次改密</option>
+              <option value="disabled">已禁用</option>
+            </select>
+          </div>
+          <ElButton v-if="hasAccountFilters" :disabled="busy" @click="resetAccountFilters">清空筛选</ElButton>
           <ElButton v-if="canEdit" type="primary" :disabled="busy" @click="newAccount">新增账号</ElButton>
         </div>
+        <p v-if="hasAccountFilters" class="hint">当前筛选显示 {{ shownAccounts.length }} / {{ accounts.length }} 个账号。</p>
         <div class="ui-table-wrap"><table>
           <thead><tr><th scope="col">登录名</th><th scope="col">姓名</th><th scope="col">学校与岗位</th><th scope="col">状态</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr v-for="account in shownAccounts" :key="account.accountUid">
-              <th scope="row">{{ account.loginName }}</th><td>{{ account.displayName }}</td><td>{{ account.grants.map(grantText).join('、') || '—' }}</td>
+              <th scope="row">{{ account.loginName }}</th><td>{{ account.displayName }}</td><td>{{ formatGrants(account.grants) }}</td>
               <td>{{ account.disabled ? '已禁用' : account.mustChangePassword ? '待首次改密' : '启用' }}</td>
               <td class="row-actions"><ElButton v-if="canEdit" size="small" text type="primary" :disabled="busy" @click="openAccount(account)">管理</ElButton></td>
             </tr>
-            <tr v-if="!shownAccounts.length"><td colspan="5">{{ accountSearch.trim() ? '没有符合条件的账号。' : '还没有账号，点“新增账号”添加。' }}</td></tr>
+            <tr v-if="!shownAccounts.length"><td colspan="5">{{ hasAccountFilters ? '没有符合条件的账号，可以调整或清空筛选条件。' : '还没有账号，点“新增账号”添加。' }}</td></tr>
           </tbody>
         </table></div>
       </section>
@@ -332,6 +431,10 @@ onMounted(() => { void run(load) })
 .tabs button { border: 0; background: none; padding: 8px 12px; font: inherit; cursor: pointer; border-bottom: 2px solid transparent; margin-bottom: -1px; color: var(--ui-text-2, #374151); }
 .tabs button.active { color: var(--ui-brand); border-bottom-color: var(--ui-brand); font-weight: 600; }
 .tab-body { display: grid; gap: 0.75rem; }
+.category-pills { display: flex; flex-wrap: wrap; gap: 0.5rem; }
+.pill { border: 1px solid var(--ui-border-strong, #d1d5db); background: var(--ui-surface, #fff); color: var(--ui-text-2, #374151); padding: 0.35rem 0.75rem; border-radius: 999px; font: inherit; font-size: 0.875rem; cursor: pointer; }
+.pill:hover { border-color: var(--ui-brand); color: var(--ui-brand); }
+.pill.active { background: var(--ui-brand-soft, #eff6ff); border-color: var(--ui-brand); color: var(--ui-brand); font-weight: 600; }
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem 1rem; align-items: end; }
 .filter-bar .el-button { margin-left: 0; }
 .filter-bar select, .side-form select { min-height: 36px; padding: 0.3rem 0.5rem; font: inherit; border: 1px solid var(--ui-border-strong, #d1d5db); border-radius: var(--ui-control-radius, 6px); }
