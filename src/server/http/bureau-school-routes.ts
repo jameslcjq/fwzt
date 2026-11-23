@@ -2,7 +2,7 @@ import express, { type ErrorRequestHandler, type Request, type RequestHandler, t
 import { readSession } from '../auth/sessions.js'
 import { BackupBusyError, createBackupService } from '../backup.js'
 import {
-  canManageBureauSchools, createBureauSchoolRegistry, type CreateSchoolInput, type RegistryFailure, type RegistryResult, type UpdateSchoolInput,
+  canManageBureauSchools, createBureauSchoolRegistry, isPlatformAdmin, type CreateSchoolInput, type RegistryFailure, type RegistryResult, type UpdateSchoolInput,
 } from '../bureau/school-registry.js'
 import type { PlatformDatabase } from '../database.js'
 import { readSessionCookie } from './auth-routes.js'
@@ -142,7 +142,15 @@ export function createBureauSchoolRouter(db: PlatformDatabase, trustedOrigin: st
 export function createBureauBackupRouter(db: PlatformDatabase, backup: ReturnType<typeof createBackupService>,
   trustedOrigin: string, now: () => number) {
   const router = express.Router()
-  const gate = createAdminGate(db, now)
+  const gate: RequestHandler = (request, response, next) => {
+    response.set('Cache-Control', 'no-store')
+    const cookie = readSessionCookie(request.headers.cookie)
+    const session = cookie ? readSession(db, cookie, now()) : null
+    if (!session) response.status(401).json({ error: 'invalid_session' })
+    else if (session.state === 'password-change-required') response.status(403).json({ error: 'password_change_required' })
+    else if (!isPlatformAdmin(session.grants)) response.status(403).json({ error: 'school_admin_denied' })
+    else { response.locals.accountUid = session.accountUid; next() }
+  }
   router.get('/status', gate, (_request, response) => { response.json(backup.status()) })
   router.post('/run', writeGuard(trustedOrigin), gate, (_request, response) => {
     try {

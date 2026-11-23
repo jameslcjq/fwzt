@@ -55,12 +55,12 @@ test('the school list shows verification and only the vendor can confirm an unve
   const { db, app, login, openedUid } = setup(t)
   const [vendor, bureau, teacher] = await Promise.all([login('vendor'), login('bureau'), login('teacher')])
   assert.equal((await request(app, 'GET', '/api/platform/accounts/schools', teacher)).status, 403)
-  const listed = await request(app, 'GET', '/api/platform/accounts/schools', bureau)
+  assert.equal((await request(app, 'GET', '/api/platform/accounts/schools', bureau)).status, 403)
+  const listed = await request(app, 'GET', '/api/platform/accounts/schools', vendor)
   assert.equal(listed.status, 200)
-  assert.equal(listed.body.canVerify, false)
+  assert.equal(listed.body.canVerify, true)
   const byUid = new Map(listed.body.schools.map((school: { schoolUid: string; verification: unknown }) => [school.schoolUid, school.verification]))
   assert.deepEqual([byUid.get('listed'), byUid.get(openedUid), byUid.get('closed')], [null, 'unverified', null])
-  assert.equal((await request(app, 'GET', '/api/platform/accounts/schools', vendor)).body.canVerify, true)
 
   const path = '/api/platform/accounts/schools/' + openedUid + '/verification'
   const put = (headers: Record<string, string>, body: object) => request(app, 'PUT', path, headers, JSON.stringify(body))
@@ -81,7 +81,7 @@ test('the school list shows verification and only the vendor can confirm an unve
   assert.equal((await put({ ...vendor, ...write }, { verification: 'unverified', reason: '名称有误，改回' })).status, 200)
   assert.equal(readBureauMonthlyStatus(db, '2026-10').summary.totalSchools, 1)
 
-  const events = await request(app, 'GET', '/api/platform/accounts/schools/' + openedUid + '/verification-events', bureau)
+  const events = await request(app, 'GET', '/api/platform/accounts/schools/' + openedUid + '/verification-events', vendor)
   assert.deepEqual(events.body.events.map((event: { fromState: string; toState: string; actorName: string; reason: string }) =>
     [event.fromState, event.toState, event.actorName, event.reason]),
   [['unverified', 'verified', '虚构vendor', '电话核对教育局名单'], ['verified', 'unverified', '虚构vendor', '名称有误，改回']])
@@ -100,23 +100,24 @@ test('before migration 025 the list still works and confirmation is unavailable'
 
 test('a school account gets a server-generated initial password that works once and must be changed', async t => {
   const { db, app, login } = setup(t)
-  const bureau = await login('bureau')
+  const [vendor, bureau] = await Promise.all([login('vendor'), login('bureau')])
   const post = (headers: Record<string, string>, body: object) => request(app, 'POST', '/api/platform/accounts/school-accounts', headers, JSON.stringify(body))
   const valid = { loginName: 'listed-hr', displayName: '虚构人事', schoolUid: 'listed', roles: ['school_hr', 'school_finance', 'school_hr'] }
   assert.equal((await post({ ...(await login('teacher')), ...write }, valid)).status, 403)
-  assert.equal((await post({ ...bureau, 'Content-Type': 'application/json' }, valid)).status, 403)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, loginName: 'x' })).status, 400)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, roles: ['platform_admin'] })).status, 400)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, roles: [] })).status, 400)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, schoolUid: 'closed' })).status, 400)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, schoolUid: 'missing' })).status, 400)
-  assert.equal((await post({ ...bureau, ...write }, { ...valid, loginName: 'teacher' })).status, 409)
+  assert.equal((await post({ ...bureau, ...write }, valid)).status, 403)
+  assert.equal((await post({ ...vendor, 'Content-Type': 'application/json' }, valid)).status, 403)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, loginName: 'x' })).status, 400)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, roles: ['platform_admin'] })).status, 400)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, roles: [] })).status, 400)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, schoolUid: 'closed' })).status, 400)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, schoolUid: 'missing' })).status, 400)
+  assert.equal((await post({ ...vendor, ...write }, { ...valid, loginName: 'teacher' })).status, 409)
 
-  const created = await post({ ...bureau, ...write }, valid)
+  const created = await post({ ...vendor, ...write }, valid)
   assert.equal(created.status, 201)
   assert.equal(created.body.loginName, 'listed-hr')
   assert.match(created.body.initialPassword, /^[A-HJ-NP-Za-kmnp-z2-9]{20}$/)
-  assert.equal((await post({ ...bureau, ...write }, valid)).status, 409)
+  assert.equal((await post({ ...vendor, ...write }, valid)).status, 409)
   const stored = db.prepare<[], { must_change_password: number; password_algorithm: string; password_hash: string }>(
     "SELECT must_change_password, password_algorithm, password_hash FROM auth_accounts WHERE login_name = 'listed-hr'").get()
   assert.deepEqual([stored?.must_change_password, stored?.password_algorithm], [1, 'bcrypt'])
@@ -127,35 +128,38 @@ test('a school account gets a server-generated initial password that works once 
   const session = await startSession(db, 'listed-hr', created.body.initialPassword, now, 60_000)
   assert.ok(session)
   assert.equal(readSession(db, session.token, now)?.state, 'password-change-required')
-  const accounts = await request(app, 'GET', '/api/platform/accounts', bureau)
+  const accounts = await request(app, 'GET', '/api/platform/accounts', vendor)
   assert.equal(JSON.stringify(accounts.body).includes(created.body.initialPassword), false)
 })
 
-test('the workspace offers the school and account page only to administrators', async t => {
+test('the workspace separates platform_admin (accounts + license link) from bureau_admin (hrSettings + viewer)', async t => {
   const { app, login } = setup(t)
   const workspace = async (name: string) => (await request(app, 'GET', '/api/platform/auth/workspace', await login(name))).body
-  assert.equal((await workspace('vendor')).accountAdmin, true)
-  assert.equal((await workspace('bureau')).accountAdmin, true)
+  const v = await workspace('vendor')
+  assert.deepEqual([v.accountAdmin, v.platformAdmin, v.licenseAdminUrl, v.hrSettings, v.viewer], [true, true, '/api/license/admin/center', undefined, undefined])
+  const b = await workspace('bureau')
+  assert.deepEqual([b.accountAdmin, b.platformAdmin, b.licenseAdminUrl, b.hrSettings, b.viewer], [undefined, undefined, undefined, true, true])
   assert.equal((await workspace('teacher')).accountAdmin, undefined)
 })
 
-test('an administrator cannot disable their own account, and only the vendor may disable a platform administrator', async t => {
+test('an administrator cannot disable their own account, and bureau_admin is denied account management', async t => {
   const { db, app, login } = setup(t)
   const [vendor, bureau] = await Promise.all([login('vendor'), login('bureau')])
   const uid = (name: string) => db.prepare<[string], string>('SELECT account_uid FROM auth_accounts WHERE login_name = ?').pluck().get(name) as string
   const disable = (headers: Record<string, string>, name: string, disabled = true) =>
     request(app, 'PUT', '/api/platform/accounts/' + uid(name) + '/disabled', { ...headers, ...write }, JSON.stringify({ disabled }))
-  assert.equal((await disable(bureau, 'bureau')).status, 409)
+  assert.equal((await disable(bureau, 'bureau')).status, 403)
   assert.equal((await disable(vendor, 'vendor')).status, 409)
   assert.equal((await disable(bureau, 'vendor')).status, 403)
+  assert.equal((await disable(bureau, 'teacher')).status, 403)
   importAccounts(db, { regionUid, rows: [{ source: { system: 'fixture', table: 'users', id: 'vendor2' }, loginName: 'vendor2', displayName: '虚构vendor2',
     passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'platform', role: 'platform_admin' }] }] })
   assert.equal((await disable(vendor, 'vendor2')).status, 200)
   const vendor2 = db.prepare<[], number>("SELECT disabled FROM auth_accounts WHERE login_name = 'vendor2'").pluck().get()
   assert.equal(vendor2, 1)
   assert.equal((await disable(vendor, 'vendor2', false)).status, 200)
-  assert.equal((await disable(bureau, 'teacher')).status, 200)
-  assert.equal((await disable(bureau, 'teacher', false)).status, 200)
+  assert.equal((await disable(vendor, 'teacher')).status, 200)
+  assert.equal((await disable(vendor, 'teacher', false)).status, 200)
 })
 
 test('only platform_admin may call /accounts/import or /accounts/preview, malformed preview returns 400, and imports are audited', async t => {
@@ -221,14 +225,14 @@ test('P1-1: bureau_admin cannot enable/disable non-school accounts, and disable/
   const toggle = (headers: Record<string, string>, name: string, disabled: boolean) =>
     request(app27, 'PUT', '/api/platform/accounts/' + uid(name) + '/disabled', { ...headers, ...write }, JSON.stringify({ disabled }))
 
-  // bureau_admin cannot re-enable a disabled platform_admin or disable a region viewer
+  // bureau_admin cannot access platform account management at all; platform_admin can toggle accounts and actions are audited
   assert.equal((await toggle(bureau, 'vendor2', false)).status, 403)
   assert.equal((await toggle(bureau, 'viewer', true)).status, 403)
-  // platform_admin can toggle non-school accounts, bureau_admin can toggle school-only accounts, and both are audited
+  assert.equal((await toggle(bureau, 'teacher', true)).status, 403)
   assert.equal((await toggle(vendor, 'vendor2', false)).status, 200)
   assert.equal((await toggle(vendor, 'viewer', true)).status, 200)
-  assert.equal((await toggle(bureau, 'teacher', true)).status, 200)
-  assert.equal((await toggle(bureau, 'teacher', false)).status, 200)
+  assert.equal((await toggle(vendor, 'teacher', true)).status, 200)
+  assert.equal((await toggle(vendor, 'teacher', false)).status, 200)
   const actions = db27.prepare<[], { action: string }>("SELECT action FROM audit_admin_events WHERE target_type = 'account' AND action IN ('disable', 'enable') ORDER BY event_id").all().map(r => r.action)
   assert.deepEqual(actions, ['enable', 'disable', 'disable', 'enable'])
 })

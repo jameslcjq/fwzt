@@ -3,7 +3,7 @@ import { canViewSchools } from '../admin/overview.js'
 import { changeSessionPassword, readSession, revokeSession, startSession } from '../auth/sessions.js'
 import { canReadBureauArchive } from '../bureau/report-archive.js'
 import { canCollectBureauForms } from '../bureau/public-form-preview.js'
-import { canManageBureauSchools } from '../bureau/school-registry.js'
+import { canManageBureauSchools, isPlatformAdmin } from '../bureau/school-registry.js'
 import type { PlatformDatabase } from '../database.js'
 import { readWorkspace } from './workspace.js'
 
@@ -222,18 +222,19 @@ export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauA
       response.status(403).json({ error: 'password_change_required' })
       return
     }
+    const platformAdmin = isPlatformAdmin(workspace.session.grants)
+    const bureauAdmin = canManageBureauSchools(workspace.session.grants)
     response.json({
       ...workspace.context, session: publicSession(workspace.session),
       ...(bureauArchive && canReadBureauArchive(workspace.session.grants) ? { bureauArchive: true } : {}),
       ...(bureauCollect && canCollectBureauForms(workspace.session.grants) ? { bureauCollect: true } : {}),
-      ...(bureauSchools && canManageBureauSchools(workspace.session.grants) ? { bureauSchools: true } : {}),
-      ...(fundAdmin && canManageBureauSchools(workspace.session.grants) ? { fundAdmin: true } : {}),
-      ...(bureauBackup && canManageBureauSchools(workspace.session.grants) ? { bureauBackup: true } : {}),
-      ...(canManageBureauSchools(workspace.session.grants) ? { accountAdmin: true } : {}),
+      ...(bureauSchools && bureauAdmin ? { bureauSchools: true } : {}),
+      ...(fundAdmin && bureauAdmin ? { fundAdmin: true } : {}),
+      ...(bureauAdmin ? { hrSettings: true } : {}),
+      ...(bureauBackup && platformAdmin ? { bureauBackup: true } : {}),
+      ...(platformAdmin ? { accountAdmin: true } : {}),
       ...(canViewSchools(workspace.session.grants) ? { viewer: true } : {}),
-      ...(workspace.session.grants.some(grant => grant.role === 'platform_admin')
-        ? { platformAdmin: true, ...(licenseAdminUrl ? { licenseAdminUrl } : {}) }
-        : {}),
+      ...(platformAdmin ? { platformAdmin: true, ...(licenseAdminUrl ? { licenseAdminUrl } : {}) } : {}),
     })
   })
   router.post('/logout', requireOrigin, (request, response) => {

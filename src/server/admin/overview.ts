@@ -2,14 +2,14 @@ import type { AccountGrant } from '../auth/accounts.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createCompletenessService, type SchoolOverviewCompleteness } from '../people/completeness.js'
 
-// Read-only views across schools (2026-11-18): 教育局浏览员 sees every school of the region, 片区浏览员 sees the schools of
-// their district, and the platform and bureau administrators see everything too. Nothing here changes data.
-export const viewerRoles = ['platform_admin', 'bureau_admin', 'bureau_viewer', 'district_viewer'] as const
+// Read-only views across schools: 教育局管理员 / 教育局浏览员 sees every school of the region, 片区浏览员 sees the schools of
+// their district. 2026-11-23: separated from platform_admin (system administrator manages accounts/units/backups only).
+export const viewerRoles = ['bureau_admin', 'bureau_viewer', 'district_viewer'] as const
 export const canViewSchools = (grants: readonly AccountGrant[]) => grants.some(grant => (viewerRoles as readonly string[]).includes(grant.role))
 
 // The schools the account may look at, or null for "all schools of the region".
 export function viewableSchools(db: PlatformDatabase, grants: readonly AccountGrant[]): Set<string> | null {
-  if (grants.some(grant => grant.role === 'platform_admin' || grant.role === 'bureau_admin' || grant.role === 'bureau_viewer')) return null
+  if (grants.some(grant => grant.role === 'bureau_admin' || grant.role === 'bureau_viewer')) return null
   const districts = grants.filter(grant => grant.scope === 'district' && grant.role === 'district_viewer' && grant.districtUid).map(grant => grant.districtUid as string)
   if (!districts.length || !hasPlatformMigration(db, 27)) return new Set()
   const rows = db.prepare<[string], string>('SELECT school_uid FROM org_district_schools WHERE district_uid IN (SELECT value FROM json_each(?))').pluck().all(JSON.stringify(districts))

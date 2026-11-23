@@ -73,35 +73,37 @@ test('migration 027 keeps every existing post when it rebuilds the membership ta
   assert.equal(after.prepare("SELECT count(*) FROM auth_memberships WHERE district_uid IS NOT NULL").pluck().get(), 0)
 })
 
-test('administrators add and edit schools, codes, status and districts, with conflicts refused and every change kept', async t => {
+test('platform administrators add and edit schools, codes, status and districts, with bureau_admin denied and every change kept', async t => {
   const { app, login } = setup(t)
+  const vendor = cookie(await login('vendor'))
   const bureau = cookie(await login('bureau'))
   const schoolAdmin = cookie(await login('admin-a'))
   assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...schoolAdmin, ...write }, body({ name: '新学校' }))).status, 403)
-  const district = await request(app, 'POST', '/api/platform/accounts/districts', { ...bureau, ...write }, body({ name: '东片' }))
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '新学校' }))).status, 403)
+  const district = await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '东片' }))
   assert.equal(district.status, 200)
   const districtUid = district.body.districtUid as string
-  assert.equal((await request(app, 'POST', '/api/platform/accounts/districts', { ...bureau, ...write }, body({ name: '东片' }))).status, 409)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '东片' }))).status, 409)
 
-  const created = await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '虚构新学校', codes: { finance_code: '100009', school_id_code: 'X9' }, districtUid }))
+  const created = await request(app, 'POST', '/api/platform/accounts/schools', { ...vendor, ...write }, body({ name: '虚构新学校', codes: { finance_code: '100009', school_id_code: 'X9' }, districtUid }))
   assert.equal(created.status, 200, JSON.stringify(created.body))
   const schoolUid = created.body.schoolUid as string
-  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '虚构新学校' }))).status, 409)
-  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: '另一所', codes: { finance_code: '100001' } }))).status, 409)
-  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...bureau, ...write }, body({ name: ' ' }))).status, 400)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...vendor, ...write }, body({ name: '虚构新学校' }))).status, 409)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...vendor, ...write }, body({ name: '另一所', codes: { finance_code: '100001' } }))).status, 409)
+  assert.equal((await request(app, 'POST', '/api/platform/accounts/schools', { ...vendor, ...write }, body({ name: ' ' }))).status, 400)
 
-  const updated = await request(app, 'PUT', '/api/platform/accounts/schools/' + schoolUid, { ...bureau, ...write }, body({ name: '虚构新学校（改名）', status: 'inactive', codes: { school_id_code: null, bureau_code: 'B9' }, districtUid: null }))
+  const updated = await request(app, 'PUT', '/api/platform/accounts/schools/' + schoolUid, { ...vendor, ...write }, body({ name: '虚构新学校（改名）', status: 'inactive', codes: { school_id_code: null, bureau_code: 'B9' }, districtUid: null }))
   assert.equal(updated.status, 200, JSON.stringify(updated.body))
-  const listed = (await request(app, 'GET', '/api/platform/accounts/schools', bureau)).body.schools.find((school: { schoolUid: string }) => school.schoolUid === schoolUid)
+  const listed = (await request(app, 'GET', '/api/platform/accounts/schools', vendor)).body.schools.find((school: { schoolUid: string }) => school.schoolUid === schoolUid)
   assert.deepEqual([listed.name, listed.status, listed.codes.map((code: { scheme: string; value: string }) => code.scheme + '=' + code.value), listed.districtUid ?? null],
     ['虚构新学校（改名）', 'inactive', ['bureau_code=B9', 'finance_code=100009'], null])
-  const history = await request(app, 'GET', '/api/platform/accounts/schools/' + schoolUid + '/history', bureau)
+  const history = await request(app, 'GET', '/api/platform/accounts/schools/' + schoolUid + '/history', vendor)
   assert.deepEqual(history.body.events.map((event: { action: string }) => event.action), ['update', 'create'])
 
-  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...bureau, ...write }, body({ districtUid }))
-  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...bureau, Origin: origin })).status, 409)
-  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...bureau, ...write }, body({ districtUid: null }))
-  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...bureau, Origin: origin })).status, 200)
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...vendor, ...write }, body({ districtUid }))
+  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...vendor, Origin: origin })).status, 409)
+  await request(app, 'PUT', '/api/platform/accounts/schools/s-a', { ...vendor, ...write }, body({ districtUid: null }))
+  assert.equal((await request(app, 'DELETE', '/api/platform/accounts/districts/' + districtUid, { ...vendor, Origin: origin })).status, 200)
 })
 
 test('account details: posts change, passwords reset once with forced change, and old sessions end', async t => {
@@ -109,18 +111,19 @@ test('account details: posts change, passwords reset once with forced change, an
   const vendor = cookie(await login('vendor'))
   const bureau = cookie(await login('bureau'))
   const hr = await login('hr-a')
-  const detail = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), bureau)
+  assert.equal((await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), bureau)).status, 403)
+  const detail = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), vendor)
   assert.deepEqual(detail.body.account.grants.map((grant: { role: string; schoolUid: string }) => [grant.schoolUid, grant.role]), [['s-a', 'school_hr']])
 
-  const changed = await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write },
+  const changed = await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...vendor, ...write },
     body({ displayName: '虚构人事甲', grants: [{ scope: 'school', schoolUid: 's-a', role: 'school_hr' }, { scope: 'school', schoolUid: 's-b', role: 'school_finance' }] }))
   assert.equal(changed.status, 200, JSON.stringify(changed.body))
   assert.equal(readSession(db, hr.token, now), null, 'a change of posts ends the sessions in use')
   assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write }, body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
-  assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...bureau, ...write }, body({ grants: [] }))).status, 400)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('hr-a'), { ...vendor, ...write }, body({ grants: [] }))).status, 400)
   assert.equal((await request(app, 'PUT', '/api/platform/accounts/' + uid('vendor'), { ...vendor, ...write }, body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
 
-  const reset = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...bureau, Origin: origin })
+  const reset = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...vendor, Origin: origin })
   assert.equal(reset.status, 200)
   assert.match(reset.body.initialPassword, /^[A-Za-z0-9]{20}$/)
   const fresh = await startSession(db, 'hr-a', reset.body.initialPassword, now, day)
@@ -128,7 +131,7 @@ test('account details: posts change, passwords reset once with forced change, an
   assert.equal(readSession(db, fresh.token, now)?.state, 'password-change-required')
   assert.equal(await startSession(db, 'hr-a', password, now, day), null, 'the old password no longer works')
   assert.equal((await request(app, 'POST', '/api/platform/accounts/' + uid('bureau') + '/reset-password', { ...bureau, Origin: origin })).status, 403)
-  const events = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), bureau)
+  const events = await request(app, 'GET', '/api/platform/accounts/' + uid('hr-a'), vendor)
   assert.deepEqual(events.body.history.map((event: { action: string }) => event.action), ['reset_password', 'update'])
   assert.equal(JSON.stringify(db.prepare('SELECT detail_json FROM audit_admin_events').all()).includes(reset.body.initialPassword), false)
 })
@@ -190,6 +193,7 @@ test('a school administrator manages only the accounts and posts of that school'
 test('统计分析: viewers get their schools split by school, drill-down hides personal fields, schools see only themselves', async t => {
   const { db, app, login } = setup(t)
   const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
   const districtUid = (await request(app, 'POST', '/api/platform/accounts/districts', { ...vendor, ...write }, body({ name: '北片' }))).body.districtUid as string
   await request(app, 'PUT', '/api/platform/accounts/schools/s-b', { ...vendor, ...write }, body({ districtUid }))
   const person = (school: string, n: number, values: Record<string, string>) => db.prepare(`INSERT INTO hr_worksheet_rows (uid, school_uid, table_name, row_uid, base_json, values_json, revision, updated_by, updated_at)
@@ -199,25 +203,26 @@ test('统计分析: viewers get their schools split by school, drill-down hides 
   person('s-b', 3, { 性别: '女', 最高学历: '专科' })
   person('s-b', 4, { 性别: '女', 最高学历: '本科', 人员状态: '退休' })
 
-  const list = await request(app, 'GET', '/api/platform/view/stats', vendor)
+  assert.equal((await request(app, 'GET', '/api/platform/view/stats', vendor)).status, 403)
+  const list = await request(app, 'GET', '/api/platform/view/stats', bureau)
   assert.equal(list.status, 200, JSON.stringify(list.body))
   assert.equal(list.body.reports.length, 17)
   assert.equal(list.body.pivotFields.includes('身份证号码'), false)
-  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender?bySchool=1', vendor)
+  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender?bySchool=1', bureau)
   assert.equal(gender.status, 200)
   const columns = gender.body.result.columns.map((column: { key: string }) => column.key)
   assert.ok(columns.includes('school:虚构学校a') && columns.includes('school:虚构学校b'), JSON.stringify(columns))
-  const district = await request(app, 'GET', '/api/platform/view/stats/by-gender?districtUid=' + districtUid, vendor)
+  const district = await request(app, 'GET', '/api/platform/view/stats/by-gender?districtUid=' + districtUid, bureau)
   assert.equal(district.body.sourceRows, 2, 'only 北片 rows are read')
   const female = gender.body.result.rows.find((row: { label: string }) => row.label === '女')
-  const drill = await request(app, 'GET', `/api/platform/view/stats/by-gender/drill?row=${encodeURIComponent(female.key)}`, vendor)
+  const drill = await request(app, 'GET', `/api/platform/view/stats/by-gender/drill?row=${encodeURIComponent(female.key)}`, bureau)
   assert.equal(drill.status, 200)
   assert.deepEqual(drill.body.people.map((item: { 姓名: string }) => item.姓名).sort(), ['虚构s-a2', '虚构s-b3'], 'the retired person is not counted')
   assert.equal(JSON.stringify(drill.body).includes('11010119900101004X'), false)
   assert.equal(JSON.stringify(drill.body).includes('13800000000'), false)
   const pivot = { name: '按学校看学历', primaryWorksheetId: 'hr-info', joins: [], rows: [{ worksheetId: 'hr-info', fieldName: '学校' }], columns: [{ worksheetId: 'hr-info', fieldName: '最高学历' }],
     values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }], filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true }
-  const pivoted = await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(pivot))
+  const pivoted = await request(app, 'POST', '/api/platform/view/stats-pivot', { ...bureau, 'Content-Type': 'application/json' }, body(pivot))
   assert.equal(pivoted.status, 200, JSON.stringify(pivoted.body))
   const pivotRows = pivoted.body.rows as Record<string, unknown>[]
   const sbRows = pivotRows.filter(row => row['学校'] === '虚构学校b')
@@ -226,8 +231,8 @@ test('统计分析: viewers get their schools split by school, drill-down hides 
   const sbTotal = sbRows.reduce((sum, row) => sum + Number(row[countAlias] ?? 0), 0)
   assert.equal(sbTotal, 1, 'pivot excludes the retired person in s-b')
   const leaky = { ...pivot, rows: [{ worksheetId: 'hr-info', fieldName: '身份证号码' }] }
-  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(leaky))).status, 400)
-  const exported = await request(app, 'GET', '/api/platform/view/stats/by-education/export', vendor)
+  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...bureau, 'Content-Type': 'application/json' }, body(leaky))).status, 400)
+  const exported = await request(app, 'GET', '/api/platform/view/stats/by-education/export', bureau)
   assert.equal(exported.headers.get('content-type'), 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
 
   // A school's own statistics cover only that school (the HR module must be enabled on the app).
@@ -244,7 +249,7 @@ test('统计分析: viewers get their schools split by school, drill-down hides 
 
 test('P1-13: stats strips alias sensitive fields (证件号码/工资卡号), deduplicates transferred legacy rows, and ignores blank archive IDs', async t => {
   const { db, app, login } = setup(t)
-  const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
   const movedId = '11010119900101004X'
   const legacyOnlyId = '110101199001010015'
   // Legacy worksheet rows in s-a (with alias sensitive fields 证件号码 and 工资卡号) and s-b
@@ -270,7 +275,7 @@ test('P1-13: stats strips alias sensitive fields (证件号码/工资卡号), de
     JSON.stringify({ 人员状态: '在职' }),
   )
 
-  const list = await request(app, 'GET', '/api/platform/view/stats', vendor)
+  const list = await request(app, 'GET', '/api/platform/view/stats', bureau)
   assert.equal(list.status, 200)
   assert.equal(list.body.pivotFields.includes('证件号码'), false)
   assert.equal(list.body.pivotFields.includes('工资卡号'), false)
@@ -280,10 +285,10 @@ test('P1-13: stats strips alias sensitive fields (证件号码/工资卡号), de
     columns: [], values: [{ worksheetId: 'hr-info', fieldName: '姓名', agg: 'count' }],
     filters: [], showRowSubtotal: false, showRowGrandTotal: true, showColumnGrandTotal: true,
   }
-  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...vendor, 'Content-Type': 'application/json' }, body(badPivot))).status, 400)
+  assert.equal((await request(app, 'POST', '/api/platform/view/stats-pivot', { ...bureau, 'Content-Type': 'application/json' }, body(badPivot))).status, 400)
 
   // Total across s-a and s-b: p-moved (once, NOT twice), p-blank, and leg-b1 (NOT suppressed by blank ID) = 3 people
-  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender', vendor)
+  const gender = await request(app, 'GET', '/api/platform/view/stats/by-gender', bureau)
   assert.equal(gender.status, 200)
   assert.equal(gender.body.sourceRows, 3)
 })
@@ -291,6 +296,7 @@ test('P1-13: stats strips alias sensitive fields (证件号码/工资卡号), de
 test('P3-1 & P3-3: viewer overview, stats and completeness exclude unverified and inactive schools, and resetPassword re-checks manageability', async t => {
   const { db, app, login, uid } = setup(t)
   const vendor = cookie(await login('vendor'))
+  const bureau = cookie(await login('bureau'))
   const adminA = cookie(await login('admin-a'))
   // Mark s-b as unverified via school_provisioning and s-c as inactive
   db.prepare(`INSERT INTO school_provisioning (school_uid, verification, created_at) VALUES ('s-b', 'unverified', 1)`).run()
@@ -307,15 +313,15 @@ test('P3-1 & P3-3: viewer overview, stats and completeness exclude unverified an
       .run('rb-' + idx, pUid, sUid, JSON.stringify({ 姓名: '虚构人员' + idx, 性别: '女' }), 're-' + idx, pUid, sUid, JSON.stringify({ 人员状态: '在职' }))
   }
 
-  const overview = await request(app, 'GET', '/api/platform/view/overview', vendor)
+  const overview = await request(app, 'GET', '/api/platform/view/overview', bureau)
   assert.equal(overview.status, 200)
   assert.deepEqual(overview.body.schools.map((s: { schoolUid: string }) => s.schoolUid), ['s-a'])
 
-  const stats = await request(app, 'GET', '/api/platform/view/stats/by-gender', vendor)
+  const stats = await request(app, 'GET', '/api/platform/view/stats/by-gender', bureau)
   assert.equal(stats.status, 200)
   assert.equal(stats.body.sourceRows, 1)
 
-  const comp = await request(app, 'GET', '/api/platform/view/completeness', vendor)
+  const comp = await request(app, 'GET', '/api/platform/view/completeness', bureau)
   assert.equal(comp.status, 200)
   assert.deepEqual(comp.body.bySchool.map((s: { schoolUid: string }) => s.schoolUid), ['s-a'])
 

@@ -30,6 +30,7 @@ async function prepare(t: TestContext, filename = ':memory:', extra: Record<stri
     { name: 'admin', grants: [{ scope: 'region', role: 'bureau_admin' }] },
     { name: 'operator', grants: [{ scope: 'region', role: 'bureau_operator' }] },
     { name: 'forced', grants: [{ scope: 'region', role: 'bureau_admin' }], forced: true },
+    { name: 'platform', grants: [{ scope: 'platform', role: 'platform_admin' }] },
   ]
   const password = randomBytes(24).toString('hex')
   const salt = randomBytes(16).toString('hex')
@@ -44,7 +45,7 @@ async function prepare(t: TestContext, filename = ':memory:', extra: Record<stri
     return { Cookie: '__Host-platform_session=' + session.token }
   }
   const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 60000, now: () => now, bureauSchools: true, ...extra })
-  return { db, app, admin: await headers('admin'), operator: await headers('operator'), forced: await headers('forced') }
+  return { db, app, admin: await headers('admin'), operator: await headers('operator'), forced: await headers('forced'), platform: await headers('platform') }
 }
 
 const registryRow = (db: PlatformDatabase, code: string) => db.prepare<[string], Record<string, unknown>>(`
@@ -180,20 +181,21 @@ test('backups use VACUUM INTO, include rows still in the WAL, prune old copies a
   const dbFile = join(directory, 'live', 'platform.sqlite')
   const backupDirectory = join(directory, 'copies')
   mkdirSync(join(directory, 'live'))
-  const { app, admin, operator, db } = await prepare(t, dbFile)
+  const { app, admin, operator, platform, db } = await prepare(t, dbFile)
   t.after(() => { db.close(); rmSync(directory, { recursive: true, force: true }) })
   const service = createBackupService(db, { directory: backupDirectory, intervalHours: 24, retention: 2, now: () => Date.now() })
   const withBackup = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 60000, now: () => now, bureauSchools: true, bureauBackup: service })
 
   assert.equal((await request(withBackup, 'GET', '/api/platform/bureau/backups/status', operator)).status, 403)
+  assert.equal((await request(withBackup, 'GET', '/api/platform/bureau/backups/status', admin)).status, 403)
   assert.equal((await request(withBackup, 'GET', '/api/platform/bureau/backups/status')).status, 401)
-  assert.equal((await request(withBackup, 'POST', '/api/platform/bureau/backups/run', admin)).status, 403)
-  const empty = await request(withBackup, 'GET', '/api/platform/bureau/backups/status', admin)
+  assert.equal((await request(withBackup, 'POST', '/api/platform/bureau/backups/run', platform)).status, 403)
+  const empty = await request(withBackup, 'GET', '/api/platform/bureau/backups/status', platform)
   assert.deepEqual([empty.body.file_count, empty.body.last_backup_at, empty.body.running], [0, null, false])
 
   await request(app, 'POST', base, { ...admin, ...json }, body(newSchool))
   assert.equal(db.pragma('journal_mode', { simple: true }), 'wal')
-  const ran = await request(withBackup, 'POST', '/api/platform/bureau/backups/run', { ...admin, Origin: origin })
+  const ran = await request(withBackup, 'POST', '/api/platform/bureau/backups/run', { ...platform, Origin: origin })
   assert.equal(ran.status, 200)
   assert.match(ran.body.backup.name, /^platform-backup-.*-manual\.sqlite$/)
   assert.equal(JSON.stringify(ran.body).includes(directory), false)
@@ -223,15 +225,17 @@ test('backups use VACUUM INTO, include rows still in the WAL, prune old copies a
   }
 })
 
-test('the workspace advertises school management and backups only to bureau administrators', async t => {
-  const { db, admin, operator } = await prepare(t)
+test('the workspace advertises school management only to bureau administrators and backups only to platform administrators', async t => {
+  const { db, admin, operator, platform } = await prepare(t)
   const directory = mkdtempSync(join(tmpdir(), 'platform-flag-test-'))
   t.after(() => rmSync(directory, { recursive: true, force: true }))
   const backup = createBackupService(db, { directory, intervalHours: 24, retention: 1, now: () => now })
   const options = { db, trustedOrigin: origin, sessionTtlMs: 60000, now: () => now }
   const on = createPlatformApp({ ...options, bureauSchools: true, bureauBackup: backup })
   const adminView = (await request(on, 'GET', '/api/platform/auth/workspace', admin)).body
-  assert.deepEqual([adminView.bureauSchools, adminView.bureauBackup], [true, true])
+  assert.deepEqual([adminView.bureauSchools, adminView.bureauBackup], [true, undefined])
+  const platformView = (await request(on, 'GET', '/api/platform/auth/workspace', platform)).body
+  assert.deepEqual([platformView.bureauSchools, platformView.bureauBackup, platformView.accountAdmin], [undefined, true, true])
   const operatorView = (await request(on, 'GET', '/api/platform/auth/workspace', operator)).body
   assert.deepEqual([operatorView.bureauSchools, operatorView.bureauBackup], [undefined, undefined])
   const off = (await request(createPlatformApp(options), 'GET', '/api/platform/auth/workspace', admin)).body

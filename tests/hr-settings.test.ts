@@ -28,7 +28,7 @@ async function setup(t: TestContext) {
   const password = randomBytes(12).toString('hex')
   const salt = randomBytes(16).toString('hex')
   const passwordHash = salt + ':' + pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('hex')
-  importAccounts(db, { regionUid, rows: ([['bureau', { scope: 'region', role: 'bureau_admin' }], ['hr1', { scope: 'school', schoolSource: school('1'), role: 'school_hr' }]] as const)
+  importAccounts(db, { regionUid, rows: ([['vendor', { scope: 'platform', role: 'platform_admin' }], ['bureau', { scope: 'region', role: 'bureau_admin' }], ['hr1', { scope: 'school', schoolSource: school('1'), role: 'school_hr' }]] as const)
     .map(([name, grant]) => ({ source: { system: 'fixture', table: 'users', id: name }, loginName: name, displayName: '虚构' + name, passwordHash, disabled: false, mustChangePassword: false, grants: [grant as never] })) })
   const keys = deriveRegionKeys(randomBytes(32), regionUid)
   importPeople(db, { regionUid, rows: [{ source: { system: 'hr', table: 'people', id: 'a' }, schoolSource: school('1'), identity: '11010119900101004X', name: '虚构甲' }] }, keys, 1, 'tester')
@@ -113,13 +113,16 @@ test('对照表: value maps reject one written form for two standards, desktop s
 test('region terms are created in every school once, and 公办/民办 is kept with the school', async t => {
   const { db, app, login } = await setup(t)
   const bureau = await login('bureau')
+  const vendor = await login('vendor')
   const post = () => request(app, 'POST', '/api/platform/hr-settings/terms', { ...bureau, ...write }, body({ schoolYear: '2025-2026', termName: '第一学期', startDate: '2025-09-01', endDate: '2026-01-31' }))
   assert.deepEqual((await post()).body, { created: 2, schools: 2 })
   assert.deepEqual((await post()).body, { created: 0, schools: 2 })
+  assert.equal((await request(app, 'POST', '/api/platform/hr-settings/terms', { ...vendor, ...write }, body({ schoolYear: '2025-2026', termName: '第二学期', startDate: '2026-02-01', endDate: '2026-07-01' }))).status, 403)
   assert.equal((await request(app, 'POST', '/api/platform/hr-settings/terms', { ...bureau, ...write }, body({ schoolYear: '2025', termName: 'x' }))).status, 400)
-  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...bureau, ...write }, body({ ownership: '民办' }))).status, 200)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...bureau, ...write }, body({ ownership: '民办' }))).status, 403)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...vendor, ...write }, body({ ownership: '民办' }))).status, 200)
   assert.equal(db.prepare("SELECT ownership FROM org_schools WHERE school_uid = 's1'").pluck().get(), '民办')
-  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...bureau, ...write }, body({ ownership: '私立' }))).status, 400)
+  assert.equal((await request(app, 'PUT', '/api/platform/accounts/schools/s1', { ...vendor, ...write }, body({ ownership: '私立' }))).status, 400)
 })
 
 test('migration 30 seeds the three generic wage and township reference lookup tables', async t => {

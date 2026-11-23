@@ -28,6 +28,7 @@ export interface PortalWorkspace {
   bureauSchools?: true
   bureauBackup?: true
   fundAdmin?: true
+  hrSettings?: true
   accountAdmin?: true
   viewer?: true
   platformAdmin?: true
@@ -75,6 +76,7 @@ function isWorkspace(value: unknown): value is PortalWorkspace {
     (value.bureauSchools === undefined || value.bureauSchools === true) &&
     (value.bureauBackup === undefined || value.bureauBackup === true) &&
     (value.fundAdmin === undefined || value.fundAdmin === true) &&
+    (value.hrSettings === undefined || value.hrSettings === true) &&
     (value.accountAdmin === undefined || value.accountAdmin === true) &&
     (value.viewer === undefined || value.viewer === true) && (value.platformAdmin === undefined || value.platformAdmin === true) &&
     (value.licenseAdminUrl === undefined || typeof value.licenseAdminUrl === 'string')

@@ -12,6 +12,7 @@ import BureauCollect from './BureauCollect.vue'
 import BureauSchools from './BureauSchools.vue'
 import FundAdmin from './FundAdmin.vue'
 import FormFields from './FormFields.vue'
+import SystemBackup from './SystemBackup.vue'
 import SchoolPageHost from './SchoolPageHost.vue'
 import { navigate, route } from './router'
 import { actingRoleFor, pageGroups, schoolPages, visibleSchoolPages, type SchoolPage, type SchoolPageKey } from './school-pages'
@@ -42,17 +43,17 @@ const contextKey = (grant: PortalGrant) => grant.scope === 'school' ? 'school:' 
 // ---- Region and platform tools ----
 interface Tool { key: string; label: string; description: string; enabled: boolean }
 const tools = computed<Tool[]>(() => [
-  // The platform administrator's main job is schools and accounts, so it comes first for them.
-  ...(props.data.platformAdmin ? [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }] : []),
-  // 人事设置 (2026-11-18): custom HR fields, 对照表 and the county's terms, for the platform and county administrators.
-  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义。', enabled: props.data.accountAdmin === true },
+  // System administrator (platform_admin): strictly accounts/units, system backups, and license center link.
+  { key: 'accounts', label: '学校与账号', description: '学校信息、片区、全县账号与岗位权限、密码重置。', enabled: props.data.accountAdmin === true },
+  { key: 'backups', label: '数据备份', description: '查看系统数据与附件自动备份状态，或立即手动触发备份。', enabled: props.data.bureauBackup === true },
+  // Education bureau (bureau_admin / viewers): business supervision, reports, statistics, HR settings and fund collection.
+  { key: 'hr-settings', label: '人事设置', description: '人事档案的自定义字段、各表格写法的对照表、表格列定义。', enabled: props.data.hrSettings === true },
   { key: 'overview', label: '各校概况', description: '各校人数、编制、档案完整率与全县缺漏汇总明细，可按片区查看和导出。只读。', enabled: props.data.viewer === true },
   { key: 'stats', label: '统计分析', description: '全县或片区的人事统计报表与自定义透视，可按学校分列、导出。只读。', enabled: props.data.viewer === true },
   { key: 'archive', label: '教育局报表', description: '查阅各校上报的报表、月度统计、财务汇总和监管概览。', enabled: props.data.bureauArchive === true },
   { key: 'collect', label: '监管代填', description: '为单独填报的学校代填报表。', enabled: props.data.bureauCollect === true },
-  { key: 'schools', label: '学校与备份管理', description: '维护上报学校、校级密钥和数据备份。', enabled: props.data.bureauSchools === true },
-  { key: 'fund', label: '经费年报采集', description: '管理采集名单、合并关系和填报进度。', enabled: props.data.fundAdmin === true },
-  ...(props.data.platformAdmin ? [] : [{ key: 'accounts', label: '学校与账号', description: '学校信息、片区、各校账号与岗位。', enabled: props.data.accountAdmin === true }]),
+  { key: 'schools', label: '上报学校管理', description: '维护教育局月度报表上报学校、上报方式与上报密钥。', enabled: props.data.bureauSchools === true },
+  { key: 'fund', label: '经费年报采集', description: '管理采集名单、停用、合并关系和填报进度。', enabled: props.data.fundAdmin === true },
 ].filter(tool => tool.enabled))
 
 // ---- School context: from the address when on a school page, otherwise the remembered or first school ----
@@ -218,7 +219,8 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
         <BureauArchive v-if="openTool?.key === 'archive'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <BureauCollect v-else-if="openTool?.key === 'collect'" @close="go({ name: 'home' })" @expired="emit('expired')" />
-        <BureauSchools v-else-if="openTool?.key === 'schools'" :backup="data.bureauBackup === true" @close="go({ name: 'home' })" @expired="emit('expired')" />
+        <BureauSchools v-else-if="openTool?.key === 'schools'" :backup="false" @close="go({ name: 'home' })" @expired="emit('expired')" />
+        <SystemBackup v-else-if="openTool?.key === 'backups'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <FundAdmin v-else-if="openTool?.key === 'fund'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <FormFields v-else-if="openTool?.key === 'forms'" @close="go({ name: 'home' })" @expired="emit('expired')" />
         <AccountAdmin v-else-if="openTool?.key === 'accounts'" @close="go({ name: 'home' })" @expired="emit('expired')" />

@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto'
 import express, { type RequestHandler } from 'express'
 import { readSession } from '../auth/sessions.js'
-import { canManageBureauSchools } from '../bureau/school-registry.js'
+import { isPlatformAdmin } from '../bureau/school-registry.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createDirectory, DirectoryError, editableSchemes, type Authority } from '../admin/directory.js'
 import { buildAccountImportPreview, importAccounts } from '../auth/account-preview.js'
@@ -34,7 +34,7 @@ export function createAccountRouter(db: PlatformDatabase, trustedOrigin: string,
     const session = cookie ? readSession(db, cookie, now()) : null
     if (!session) response.status(401).json({ error: 'invalid_session' })
     else if (session.state === 'password-change-required') response.status(403).json({ error: 'password_change_required' })
-    else if (!canManageBureauSchools(session.grants)) response.status(403).json({ error: 'account_admin_denied' })
+    else if (!isPlatformAdmin(session.grants)) response.status(403).json({ error: 'account_admin_denied' })
     else {
       response.locals.accountUid = session.accountUid
       response.locals.accountName = session.displayName

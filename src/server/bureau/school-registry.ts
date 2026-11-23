@@ -4,8 +4,12 @@ import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { desktopReportDigest } from './desktop-report.js'
 import type { ReportModeLookup } from './supervision-rules.js'
 
+export function isPlatformAdmin(grants: readonly AccountGrant[]) {
+  return grants.some(grant => grant.scope === 'platform' && grant.role === 'platform_admin')
+}
+
 export function canManageBureauSchools(grants: readonly AccountGrant[]) {
-  return grants.some(grant => (grant.scope === 'region' && grant.role === 'bureau_admin') || (grant.scope === 'platform' && grant.role === 'platform_admin'))
+  return grants.some(grant => grant.scope === 'region' && grant.role === 'bureau_admin')
 }
 
 export type RegistryReportMode = 'api' | 'form'
