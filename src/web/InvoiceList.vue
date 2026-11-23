@@ -4,7 +4,6 @@ import { computed, onMounted, reactive, ref } from 'vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
-import GenericTable, { type Column } from './GenericTable.vue'
 import { isRecord } from './api'
 import { formatTime } from './format-time'
 
@@ -20,10 +19,15 @@ const isFinance = computed(() => !props.readOnly && (props.roles.includes('schoo
 // When an account also holds finance/admin, the backend bridge maps it to finance/admin (not registrar), so registration-save is only offered to pure registrar accounts.
 const isRegistrar = computed(() => !props.readOnly && props.roles.includes('school_hr') && !(props.roles.includes('school_finance') || props.roles.includes('school_admin')))
 
-const columns: Column[] = [
+const columns: { key: string; label: string; format?: (value: unknown) => string }[] = [
   { key: 'invoice_no', label: '发票号码' }, { key: 'payee_name', label: '收款人' }, { key: 'summary', label: '摘要' },
   { key: 'pay_amount', label: '付款金额（元）' }, { key: 'state', label: '状态' }, { key: 'created_at', label: '登记时间', format: value => formatTime(typeof value === 'string' ? value : null) },
 ]
+function cellText(col: { key: string; format?: (value: unknown) => string }, row: Record<string, unknown>) {
+  const value = row[col.key]
+  if (col.format) return col.format(value)
+  return value === null || value === undefined || value === '' ? '—' : String(value)
+}
 interface Item { registration: Record<string, unknown>; version: number; stage: string; finance: Record<string, unknown> | null }
 const items = ref<Item[]>([])
 const total = ref(0)
@@ -153,7 +157,14 @@ async function openDetail(id: string) {
   const values = current(detail.value.item)
   Object.assign(finance, { account_subject: String(values.account_subject ?? ''), summary: String(values.summary ?? ''), pay_amount: values.pay_amount === null || values.pay_amount === undefined ? '' : Number(values.pay_amount), notes: String(values.notes ?? '') })
 }
-function showDetail(item: Item) { void run(async () => { await loadSubjects(); await openDetail(String(item.registration.id)) }) }
+function showDetail(item: Item) {
+  const id = String(item.registration.id)
+  if (detail.value && String(detail.value.item.registration.id) === id) {
+    detail.value = null
+    return
+  }
+  void run(async () => { await loadSubjects(); await openDetail(id) })
+}
 async function saveFinance(finalize: boolean) {
   const open = detail.value
   if (!open) return
@@ -251,65 +262,87 @@ onMounted(() => { void run(load) })
     </SidePanel>
 
     <datalist id="invoice-subjects"><option v-for="subject in subjects" :key="subject.name" :value="subject.name" /></datalist>
-    <GenericTable :columns="columns" :rows="rows" :empty="keyword.trim() ? '没有符合条件的发票，可以换个关键字。' : '还没有发票登记。点“新增登记”开始；小程序和工资报账软件里登记的也会显示在这里。'">
-      <template #actions="{ index }">
-        <ElButton size="small" :disabled="busy" @click="showDetail(items[index])">详情</ElButton>
-        <ElButton v-if="isRegistrar && items[index].stage === 'submitted'" size="small" :disabled="busy" @click="startRegistrationEdit(items[index])">更正</ElButton>
-      </template>
-    </GenericTable>
+    <div class="ui-table-wrap">
+      <table>
+        <thead>
+          <tr>
+            <th v-for="column in columns" :key="column.key" scope="col">{{ column.label }}</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-if="!rows.length">
+            <td :colspan="columns.length + 1">{{ keyword.trim() ? '没有符合条件的发票，可以换个关键字。' : '还没有发票登记。点“新增登记”开始；小程序和工资报账软件里登记的也会显示在这里。' }}</td>
+          </tr>
+          <template v-for="(row, index) in rows" :key="String(items[index].registration.id)">
+            <tr :class="{ 'row-expanded': detail && String(detail.item.registration.id) === String(items[index].registration.id) }">
+              <td v-for="column in columns" :key="column.key">{{ cellText(column, row) }}</td>
+              <td class="row-actions">
+                <ElButton size="small" :disabled="busy" @click="showDetail(items[index])">
+                  {{ detail && String(detail.item.registration.id) === String(items[index].registration.id) ? '收起' : '详情' }}
+                </ElButton>
+                <ElButton v-if="isRegistrar && items[index].stage === 'submitted'" size="small" :disabled="busy" @click="startRegistrationEdit(items[index])">更正</ElButton>
+              </td>
+            </tr>
+            <tr v-if="detail && String(detail.item.registration.id) === String(items[index].registration.id)" class="detail-row">
+              <td :colspan="columns.length + 1">
+                <div class="detail-card">
+                  <div class="detail-card-head">
+                    <h3>发票详情 · {{ stageNames[detail.item.stage] ?? detail.item.stage }}</h3>
+                    <ElButton size="small" :disabled="busy" @click="detail = null">收起</ElButton>
+                  </div>
+                  <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+                  <p v-if="detail.item.stage === 'finalized'" class="detail-banner banner-locked">该发票已终审锁定，网页端不可再修改。</p>
+                  <p v-else-if="detail.item.registration.status === 'imported'" class="detail-banner banner-synced">
+                    该发票已同步至桌面客户端；若已在桌面端修改做账，请以桌面端为准。
+                  </p>
+
+                  <section class="detail-section">
+                    <h4>基本信息</h4>
+                    <dl class="values"><div v-for="[label, value] in detailValues" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div></dl>
+                  </section>
+
+                  <form v-if="isFinance && detail.item.stage !== 'finalized'" id="invoice-finance-form" class="detail-section finance" @submit.prevent="saveFinance(false)">
+                    <h4>财务处理（编辑）</h4>
+                    <div class="grid">
+                      <div class="ui-field"><label for="fin-subject">记账科目</label>
+                        <input id="fin-subject" v-model="finance.account_subject" class="ui-input" list="invoice-subjects" :disabled="busy" /></div>
+                      <div class="ui-field"><label for="fin-summary">摘要</label><ElInput id="fin-summary" v-model="finance.summary" :disabled="busy" /></div>
+                      <div class="ui-field"><label for="fin-amount">付款金额（元）</label><ElInput id="fin-amount" v-model="finance.pay_amount" type="number" step="0.01" :disabled="busy" /></div>
+                      <div class="ui-field"><label for="fin-notes">备注</label><ElInput id="fin-notes" v-model="finance.notes" :disabled="busy" /></div>
+                    </div>
+                    <div class="actions detail-foot-actions">
+                      <ElButton native-type="submit" :disabled="busy">保存财务处理</ElButton>
+                      <ElButton type="primary" :disabled="busy" @click="saveFinance(true)">终审</ElButton>
+                    </div>
+                  </form>
+
+                  <section class="detail-section">
+                    <h4>附件</h4>
+                    <ul v-if="detail.attachments.length" class="list">
+                      <li v-for="attachment in detail.attachments" :key="String(attachment.id)"><button type="button" class="link" @click="downloadAttachment(attachment)">{{ attachment.file_name }}</button></li>
+                    </ul>
+                    <p v-else class="hint">还没有附件。</p>
+                    <div v-if="canWrite && detail.item.stage !== 'finalized'" class="actions">
+                      <input ref="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" aria-label="选择附件" :disabled="busy" />
+                      <ElButton size="small" :disabled="busy" @click="uploadAttachment">上传附件</ElButton>
+                    </div>
+                  </section>
+
+                  <section class="detail-section">
+                    <h4>修改记录</h4>
+                    <ol class="list">
+                      <li v-for="entry in detail.history" :key="String(entry.id)">{{ formatTime(String(entry.created_at ?? '')) }} · {{ operationNames[String(entry.operation)] ?? entry.operation }}</li>
+                    </ol>
+                  </section>
+                </div>
+              </td>
+            </tr>
+          </template>
+        </tbody>
+      </table>
+    </div>
     <p class="hint">共 {{ total }} 条，最多显示最近 100 条。工资报账软件和小程序里办理的发票也会显示在这里。</p>
-
-    <SidePanel v-if="detail" :title="'发票详情 · ' + (stageNames[detail.item.stage] ?? detail.item.stage)" wide @close="detail = null">
-      <div class="invoice-detail">
-        <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-        <p v-if="detail.item.stage === 'finalized'" class="detail-banner banner-locked">该发票已终审锁定，网页端不可再修改。</p>
-        <p v-else-if="detail.item.registration.status === 'imported'" class="detail-banner banner-synced">
-          该发票已同步至桌面客户端；未终审前网页财务仍可修改，若已在桌面端修改做账，请以桌面端为准。
-        </p>
-
-        <section class="detail-section">
-          <h4>基本信息</h4>
-          <dl class="values"><div v-for="[label, value] in detailValues" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div></dl>
-        </section>
-
-        <form v-if="isFinance && detail.item.stage !== 'finalized'" id="invoice-finance-form" class="detail-section finance" @submit.prevent="saveFinance(false)">
-          <h4>财务处理（编辑）</h4>
-          <div class="grid">
-            <div class="ui-field"><label for="fin-subject">记账科目</label>
-              <input id="fin-subject" v-model="finance.account_subject" class="ui-input" list="invoice-subjects" :disabled="busy" /></div>
-            <div class="ui-field"><label for="fin-summary">摘要</label><ElInput id="fin-summary" v-model="finance.summary" :disabled="busy" /></div>
-            <div class="ui-field"><label for="fin-amount">付款金额（元）</label><ElInput id="fin-amount" v-model="finance.pay_amount" type="number" step="0.01" :disabled="busy" /></div>
-            <div class="ui-field"><label for="fin-notes">备注</label><ElInput id="fin-notes" v-model="finance.notes" :disabled="busy" /></div>
-          </div>
-        </form>
-
-        <section class="detail-section">
-          <h4>附件</h4>
-          <ul v-if="detail.attachments.length" class="list">
-            <li v-for="attachment in detail.attachments" :key="String(attachment.id)"><button type="button" class="link" @click="downloadAttachment(attachment)">{{ attachment.file_name }}</button></li>
-          </ul>
-          <p v-else class="hint">还没有附件。</p>
-          <div v-if="canWrite && detail.item.stage !== 'finalized'" class="actions">
-            <input ref="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" aria-label="选择附件" :disabled="busy" />
-            <ElButton size="small" :disabled="busy" @click="uploadAttachment">上传附件</ElButton>
-          </div>
-        </section>
-
-        <section class="detail-section">
-          <h4>修改记录</h4>
-          <ol class="list">
-            <li v-for="entry in detail.history" :key="String(entry.id)">{{ formatTime(String(entry.created_at ?? '')) }} · {{ operationNames[String(entry.operation)] ?? entry.operation }}</li>
-          </ol>
-        </section>
-      </div>
-      <template #footer>
-        <template v-if="isFinance && detail.item.stage !== 'finalized'">
-          <ElButton native-type="submit" form="invoice-finance-form" :disabled="busy">保存财务处理</ElButton>
-          <ElButton type="primary" :disabled="busy" @click="saveFinance(true)">终审</ElButton>
-        </template>
-        <ElButton :disabled="busy" @click="detail = null">关闭</ElButton>
-      </template>
-    </SidePanel>
   </section>
 </template>
 
@@ -319,7 +352,14 @@ onMounted(() => { void run(load) })
 .filter-bar { display: flex; flex-wrap: wrap; gap: 0.75rem; align-items: end; }
 .filter-bar .el-button, .actions .el-button { margin-left: 0; }
 .invoice-form { padding: 0.25rem 0; display: grid; gap: 0.75rem; }
-.invoice-detail { display: grid; gap: 1rem; }
+.row-actions { white-space: nowrap; }
+.row-actions :deep(.el-button + .el-button) { margin-left: 0.25rem; }
+.row-expanded > td { background: #eff6ff; font-weight: 500; }
+.detail-row > td { background: #f8fafc; padding: 0.85rem 1rem; }
+.detail-card { max-width: 56rem; margin: 0 auto; background: #fff; border: 1px solid var(--ui-border, #dbeafe); border-radius: 8px; padding: 1rem 1.25rem; box-shadow: 0 2px 10px rgba(15, 23, 42, .06); display: grid; gap: 0.9rem; }
+.detail-card-head { display: flex; align-items: center; justify-content: space-between; gap: 1rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--ui-border, #e5e7eb); }
+.detail-card-head h3 { margin: 0; font-size: 0.98rem; }
+.detail-foot-actions { justify-content: center; padding-top: 0.25rem; }
 .detail-section { display: grid; gap: 0.5rem; padding-top: 0.75rem; border-top: 1px solid var(--ui-border, #e5e7eb); }
 .detail-section:first-of-type { padding-top: 0; border-top: 0; }
 .detail-section h4 { margin: 0; font-size: 0.92rem; color: var(--ui-text, #111827); }
