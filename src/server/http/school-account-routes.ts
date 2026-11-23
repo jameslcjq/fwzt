@@ -1,6 +1,6 @@
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { createDirectory, DirectoryError, type Authority } from '../admin/directory.js'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 import { mountStatRoutes } from './stats-routes.js'
 
@@ -75,7 +75,8 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
 export function createSchoolStatsRouter(db: PlatformDatabase, options: GateOptions) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
-  router.use(gate.requireSchool(['school_hr', 'school_admin', 'school_academic', 'school_finance'], 'hr', false, true))
+  const statsRoles = hasPlatformMigration(db, 38) ? ['school_hr'] : ['school_hr', 'school_admin', 'school_academic', 'school_finance']
+  router.use(gate.requireSchool(statsRoles, 'hr', false, true))
   mountStatRoutes(router, db, options.now, (_request, response) => ({ schoolUids: [(response.locals.access as SchoolAccess).school.schoolUid], multiSchool: false }))
   router.use(((error, _request, response, next) => {
     if (response.headersSent) { next(error); return }

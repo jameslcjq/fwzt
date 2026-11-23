@@ -15,9 +15,8 @@ import { formatTime } from './format-time'
 const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 const canWrite = computed(() => !props.readOnly)
-const isFinance = computed(() => !props.readOnly && (props.roles.includes('school_finance') || props.roles.includes('school_admin')))
-// When an account also holds finance/admin, the backend bridge maps it to finance/admin (not registrar), so registration-save is only offered to pure registrar accounts.
-const isRegistrar = computed(() => !props.readOnly && props.roles.includes('school_hr') && !(props.roles.includes('school_finance') || props.roles.includes('school_admin')))
+const isFinance = computed(() => !props.readOnly && props.roles.includes('school_invoice'))
+const isRegistrar = computed(() => false)
 
 const columns: { key: string; label: string; format?: (value: unknown) => string }[] = [
   { key: 'invoice_no', label: '发票号码' }, { key: 'payee_name', label: '收款人' }, { key: 'summary', label: '摘要' },

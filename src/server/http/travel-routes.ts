@@ -20,8 +20,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   else response.status(500).json({ error: 'travel_unavailable' })
 }
 
-const staff = ['school_admin', 'school_finance']
-const writers = ['school_admin', 'school_finance']
+const legacyStaff = ['school_admin', 'school_finance', 'school_travel']
 const access = (response: Response) => response.locals.access as SchoolAccess
 const object = (value: unknown): Record<string, unknown> | null => value !== null && typeof value === 'object' && !Array.isArray(value) ? value as Record<string, unknown> : null
 const query = (request: Request, key: string) => typeof request.query[key] === 'string' ? request.query[key] as string : undefined
@@ -30,6 +29,8 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const travel = createTravelApplications(db, options.now)
+  const staff = hasPlatformMigration(db, 38) ? ['school_travel'] : legacyStaff
+  const writers = staff
   if (hasPlatformMigration(db, 26)) {
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/applications/:uid/attachments', param: 'uid',
       ownerType: 'travel_application', module: 'travel', readers: staff, writers })

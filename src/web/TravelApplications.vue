@@ -14,7 +14,7 @@ import { describeSchoolError, schoolRequest } from './school-api'
 const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_admin') || props.roles.includes('school_finance')))
+const canWrite = computed(() => !props.readOnly && props.roles.includes('school_travel'))
 const canManageSettings = computed(() => canWrite.value)
 const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const columns: Column[] = [

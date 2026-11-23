@@ -52,26 +52,32 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     else next()
   }
 
-  router.post('/payroll/preview', gate.requireSchool(['school_finance', 'school_admin'], 'hr', true), requireJson, json, (request, response) => {
+  const strict = hasPlatformMigration(db, 38)
+  const hrWriters = strict ? ['school_hr'] : ['school_hr', 'school_admin']
+  const payrollStaff = strict ? ['school_finance'] : ['school_finance', 'school_admin']
+  const readers = strict ? ['school_hr', 'school_academic', 'school_finance'] : ['school_hr', 'school_admin', 'school_academic', 'school_finance']
+  const writers = strict ? ['school_hr', 'school_academic'] : ['school_hr', 'school_admin', 'school_academic']
+
+  router.post('/payroll/preview', gate.requireSchool(payrollStaff, 'hr', true), requireJson, json, (request, response) => {
     response.json(publications.preview(access(response).school, request.body?.package))
   })
-  router.post('/payroll/publish', gate.requireSchool(['school_finance', 'school_admin'], 'hr', true), requireJson, json, (request, response) => {
+  router.post('/payroll/publish', gate.requireSchool(payrollStaff, 'hr', true), requireJson, json, (request, response) => {
     const { school, accountUid } = access(response)
     const baseHash = request.body?.baseHash
     if (baseHash !== null && baseHash !== undefined && typeof baseHash !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
     response.json(publications.publish(school, accountUid, request.body?.package, baseHash ?? null, options.now()))
   })
-  router.get('/payroll/publications', gate.requireSchool(['school_finance', 'school_admin'], 'hr'), (request, response) => {
+  router.get('/payroll/publications', gate.requireSchool(payrollStaff, 'hr'), (request, response) => {
     const period = typeof request.query.period === 'string' ? request.query.period : undefined
     response.json(publications.publications(access(response).school, period).map(({ rows, ...rest }) => ({ ...rest, count: rows.length })))
   })
-  router.post('/payroll/personnel-snapshot', gate.requireSchool(['school_finance', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb' }), (request, response) => {
+  router.post('/payroll/personnel-snapshot', gate.requireSchool(payrollStaff, 'hr', true), requireJson, express.json({ limit: '4kb' }), (request, response) => {
     response.json(buildPersonnelSnapshot(db, access(response).school, String(request.body?.period ?? ''), options.now()))
   })
 
-  router.get('/people', gate.requireSchool(['school_hr', 'school_finance', 'school_admin', 'school_academic'], 'hr'), (_request, response) => {
+  router.get('/people', gate.requireSchool(readers, 'hr'), (_request, response) => {
     const { school, roles } = access(response)
-    const canSeeIdentity = roles.includes('school_hr') || roles.includes('school_admin')
+    const canSeeIdentity = roles.includes('school_hr') || (!strict && roles.includes('school_admin'))
     const rows = db.prepare<[string], { person_uid: string; name: string; identity_cipher: string; values_json: string | null }>(`
       SELECT p.person_uid, p.name, p.identity_cipher, b.values_json FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
@@ -103,9 +109,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   const academicTerms = hasPlatformMigration(db, 20) ? createAcademicTerms(db, options.now) : null
   const verification = hasPlatformMigration(db, 21) ? createVerification(db, options.now) : null
   const registrationBatches = hasPlatformMigration(db, 22) ? createRegistrationBatches(db, options.now) : null
-  const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
-  const writers = ['school_hr', 'school_admin', 'school_academic']
-  const seesIdentity = (roles: string[]) => roles.includes('school_hr') || roles.includes('school_admin')
+  const seesIdentity = (roles: string[]) => roles.includes('school_hr') || (!strict && roles.includes('school_admin'))
   const maskValues = (values: unknown, show: boolean) => {
     if (show || !values || typeof values !== 'object' || !('身份证号码' in values)) return values
     return { ...(values as Record<string, unknown>), 身份证号码: maskIdentity((values as Record<string, unknown>)['身份证号码']) }
@@ -118,10 +122,10 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     // D-17: HR or the administrator binds a school account to a person; the bound account reads its own payroll rows.
     const bindings = createPersonBindings(db, options.now)
     const bindingStatus = { account_not_in_school: 404, person_not_in_school: 404, person_taken: 409, not_bound: 409 } as const
-    router.get('/person-bindings', gate.requireSchool(['school_hr', 'school_admin'], 'hr'), (_request, response) => {
+    router.get('/person-bindings', gate.requireSchool(hrWriters, 'hr'), (_request, response) => {
       response.json(bindings.list(access(response).school.schoolUid))
     })
-    router.put('/person-bindings/:accountUid', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb' }), (request, response) => {
+    router.put('/person-bindings/:accountUid', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb' }), (request, response) => {
       const personUid = (request.body as { personUid?: unknown } | null)?.personUid
       if (personUid !== null && (typeof personUid !== 'string' || !personUid)) { response.status(400).json({ error: 'invalid_body' }); return }
       const { school, accountUid, accountName } = access(response)
@@ -132,7 +136,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
         throw error
       }
     })
-    router.get('/my/payroll', gate.requireSchool(['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'approver'], 'hr'), (_request, response) => {
+    router.get('/my/payroll', gate.requireSchool(['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'approver'], 'hr'), (_request, response) => {
       if (!options.identityKeys) { response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥' }); return }
       const { school, accountUid } = access(response)
       const own = bindings.ownPayroll(school, accountUid, options.identityKeys, publications)
@@ -167,7 +171,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     })
 
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/records/:recordUid/attachments', param: 'recordUid',
-      ownerType: 'hr_record', module: 'hr', readers, writers: ['school_hr', 'school_admin'] })
+      ownerType: 'hr_record', module: 'hr', readers, writers: hrWriters })
   }
 
   // The region's custom fields (migration 028), so the record form can show them next to the built-in fields.
@@ -181,19 +185,19 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     if (!found) { response.status(404).json({ error: 'person_not_found' }); return }
     response.json(found.map(record => maskRecord(record, seesIdentity(roles))))
   })
-  router.post('/people/:personUid/identity', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+  router.post('/people/:personUid/identity', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
     const { school, accountUid, accountName } = access(response)
     const body = request.body as { name?: unknown; identity?: unknown; reason?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
     response.json(records.correctIdentity(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
   })
-  router.post('/people/:personUid/transfer-out', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+  router.post('/people/:personUid/transfer-out', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
     const { school, accountUid, accountName } = access(response)
     const body = request.body as { reason?: unknown; date?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
     response.json(records.transferOut(school.schoolUid, { accountUid, name: accountName }, String(request.params.personUid), body, options.now()))
   })
-  router.post('/people/:personUid/remove', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+  router.post('/people/:personUid/remove', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
     const { school, accountUid, accountName } = access(response)
     const body = request.body as { reason?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
@@ -216,7 +220,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     }
     const kind = body.kind
     if (typeof kind !== 'string' || !recordKinds.includes(kind as RecordKind)) { response.status(400).json({ error: 'rejected', message: '资料类型无效' }); return }
-    const allowed = definitions[kind as RecordKind].department === 'academic' ? ['school_academic', 'school_admin'] : ['school_hr', 'school_admin']
+    const allowed = definitions[kind as RecordKind].department === 'academic' ? (strict ? ['school_academic', 'school_hr'] : ['school_academic', 'school_admin']) : hrWriters
     if (!allowed.some(role => roles.includes(role))) { response.status(403).json({ error: 'role_not_allowed' }); return }
     if (kind === 'teaching' && body.values && typeof body.values === 'object' && !Array.isArray(body.values)) {
       const termUid = String((body.values as Record<string, unknown>).学期编号 ?? '').trim()
@@ -235,13 +239,13 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     router.get('/evidence', gate.requireSchool(readers, 'hr'), (request, response) => {
       response.json(evidence.list(access(response).school.schoolUid))
     })
-    router.post('/evidence', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.post('/evidence', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { docNumber?: unknown; title?: unknown; issuedBy?: unknown; issuedDate?: unknown; basis?: unknown } | null
       if (!body || typeof body !== 'object' || typeof body.docNumber !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
       response.status(201).json(evidence.create(school.schoolUid, { accountUid, name: accountName }, body as unknown as Parameters<typeof evidence.create>[2]))
     })
-    router.put('/evidence/:docNumber/status', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.put('/evidence/:docNumber/status', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { status?: unknown } | null
       if (!body || body.status === undefined || (body.status !== 'pending' && body.status !== 'approved' && body.status !== 'rejected' && body.status !== 'voided')) { response.status(400).json({ error: 'rejected', message: '审批状态无效' }); return }
@@ -254,13 +258,13 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       const { school, readOnly } = access(response)
       response.json(academicTerms.list(school.schoolUid, readOnly))
     })
-    router.post('/academic-terms', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.post('/academic-terms', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { termName?: unknown; schoolYear?: unknown; startDate?: unknown; endDate?: unknown; active?: unknown } | null
       if (!body || typeof body !== 'object' || typeof body.termName !== 'string' || typeof body.schoolYear !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
       response.status(201).json(academicTerms.create(school.schoolUid, { accountUid, name: accountName }, body as unknown as Parameters<typeof academicTerms.create>[2]))
     })
-    router.put('/academic-terms/:termUid/active', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.put('/academic-terms/:termUid/active', gate.requireSchool(writers, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { active?: unknown } | null
       if (!body || typeof body.active !== 'boolean') { response.status(400).json({ error: 'invalid_body' }); return }
@@ -269,7 +273,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   }
 
   if (verification) {
-    router.get('/verification', gate.requireSchool(['school_hr', 'school_admin', 'school_academic'], 'hr'), (request, response) => {
+    router.get('/verification', gate.requireSchool(writers, 'hr'), (request, response) => {
       response.json(verification.summary(access(response).school.schoolUid))
     })
     router.get('/records/:recordUid/verification-events', gate.requireSchool(readers, 'hr'), (request, response) => {
@@ -277,7 +281,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       if (!list) { response.status(404).json({ error: 'record_not_found' }); return }
       response.json(list)
     })
-    router.post('/records/:recordUid/verify', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.post('/records/:recordUid/verify', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountUid, accountName } = access(response)
       const body = request.body as { status?: unknown; basis?: unknown } | null
       if (!body || body.status === undefined || (body.status !== '已核实' && body.status !== '待核实') || typeof body.basis !== 'string') { response.status(400).json({ error: 'invalid_body' }); return }
@@ -286,22 +290,22 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   }
 
   if (registrationBatches) {
-    router.post('/registration-batches/preview', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+    router.post('/registration-batches/preview', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
       const { school } = access(response)
       const body = request.body as { form?: unknown; fileName?: unknown; rows?: unknown } | null
       if (!body || typeof body !== 'object' || typeof body.form !== 'string' || typeof body.fileName !== 'string' || !Array.isArray(body.rows)) { response.status(400).json({ error: 'invalid_body' }); return }
       response.json(registrationBatches.preview(school.schoolUid, body as unknown as Parameters<typeof registrationBatches.preview>[1]))
     })
-    router.post('/registration-batches/:batchUid/apply', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
+    router.post('/registration-batches/:batchUid/apply', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
       const { school, accountName } = access(response)
       response.json(registrationBatches.apply(String(request.params.batchUid), school.schoolUid, { name: accountName }))
     })
   }
 
-  // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR and admin. Present once migration 016 is applied.
+  // Annual assessment (年度考核): grades per person per year. Read: as records. Write: HR. Present once migration 016 is applied.
   if (hasPlatformMigration(db, 16)) {
     const assessments = createAssessments(db, options.now)
-    const assessWriters = ['school_hr', 'school_admin'] as const
+    const assessWriters = hrWriters
     router.get('/assessments', gate.requireSchool(readers, 'hr'), (request, response) => {
       const { school, readOnly } = access(response)
       const year = Number(request.query.year)
@@ -384,7 +388,6 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   }
   if (hasPlatformMigration(db, 31)) {
     const selfService = createHrSelfService(db, { now: options.now, keys: options.identityKeys })
-    const hrWriters = ['school_hr', 'school_admin']
     router.get('/self-service/settings', gate.requireSchool(writers, 'hr'), (_request, response) => {
       response.json(selfService.getSettings(access(response).school.schoolUid))
     })
@@ -549,14 +552,14 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
       fields: parseFields(request.query.fields),
     }))
   })
-  router.put('/completeness/config', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '32kb', inflate: false }), (request, response) => {
+  router.put('/completeness/config', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '32kb', inflate: false }), (request, response) => {
     const { school, accountUid, accountName } = access(response)
     const body = request.body as { fieldKeys?: unknown; excludeRetired?: unknown; reset?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
     const saved = completeness.saveSchoolConfig(school.schoolUid, { accountUid, name: accountName }, body)
     response.json({ config: saved })
   })
-  router.post('/completeness/batch-fill', gate.requireSchool(['school_hr', 'school_admin'], 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
+  router.post('/completeness/batch-fill', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '256kb', inflate: false }), (request, response) => {
     const { school, accountUid, accountName } = access(response)
     const body = request.body as { fieldKey?: unknown; basis?: unknown; items?: unknown } | null
     if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }

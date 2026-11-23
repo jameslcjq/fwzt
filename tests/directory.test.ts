@@ -459,3 +459,69 @@ test('bureau_admin manages bureau-level and district viewer accounts via /api/pl
     body({ grants: [{ scope: 'region', role: 'bureau_viewer' }] }))).status, 403)
   assert.equal((await request(app, 'PUT', '/api/platform/bureau/accounts/' + uid('bureau') + '/disabled', { ...bureau, ...write }, body({ disabled: true }))).status, 403)
 })
+
+test('migration 038 splits school_finance/school_travel/school_invoice, backfills existing finance accounts, and restricts school_admin to account management', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'role-split-038-'))
+  const file = join(dir, 'platform.db')
+  const invoiceDb = new Database(':memory:')
+  const attachments = mkdtempSync(join(tmpdir(), 'role-split-att-'))
+  const before = openPlatformDatabase(file, 37)
+  initializeRegion(before, { uid: regionUid, name: '虚构地区', administrativeCode: '000000', preferredSchoolScheme: 'finance_code' })
+  registerSchool(before, { uid: 's-a', name: '虚构学校a', sources: [source('a')], identifiers: [{ scheme: 'finance_code', value: '100001' }] })
+  importAccounts(before, {
+    regionUid,
+    rows: [
+      { source: { system: 'fixture', table: 'users', id: 'adm' }, loginName: 'adm', displayName: '管理员', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: source('a'), role: 'school_admin' }] },
+      { source: { system: 'fixture', table: 'users', id: 'fin' }, loginName: 'fin', displayName: '老财务', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: source('a'), role: 'school_finance' }] },
+      { source: { system: 'fixture', table: 'users', id: 'hr' }, loginName: 'hr', displayName: '人事', passwordHash, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: source('a'), role: 'school_hr' }] },
+    ],
+  })
+  before.close()
+
+  const db = openPlatformDatabase(file, 38)
+  t.after(() => { db.close(); invoiceDb.close(); rmSync(dir, { recursive: true, force: true }); rmSync(attachments, { recursive: true, force: true }) })
+  const now = Date.parse('2026-11-23T00:00:00Z')
+  const app = createPlatformApp({
+    db, trustedOrigin: origin, sessionTtlMs: day, now: () => now, hr: true, travel: true,
+    invoices: { db: invoiceDb as never, sessionSecret: 's'.repeat(40), desktopToken: 'd'.repeat(32), webBridgeSecret: 'b'.repeat(40), attachmentDir: attachments },
+  })
+  const login = async (name: string) => {
+    const s = await startSession(db, name, password, now, day)
+    assert.ok(s)
+    return { Cookie: '__Host-platform_session=' + s.token }
+  }
+  const [adm, fin, hr] = await Promise.all(['adm', 'fin', 'hr'].map(login))
+
+  // Existing school_finance account was automatically backfilled with school_travel and school_invoice.
+  const finUid = db.prepare<[string], string>('SELECT account_uid FROM auth_accounts WHERE login_name = ?').pluck().get('fin') as string
+  const finRoles = readAccountGrants(db, finUid).map(g => g.role).sort()
+  assert.deepEqual(finRoles, ['school_finance', 'school_invoice', 'school_travel'])
+
+  // school_admin can manage school accounts, but is denied HR, travel, and invoice endpoints.
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/accounts', adm)).status, 200)
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/people', adm)).status, 403)
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/travel/applications', adm)).status, 403)
+  assert.equal((await request(app, 'GET', '/api/fpgl/web/context', { ...adm, 'X-School-Uid': 's-a' })).status, 403)
+
+  // Old finance account (now finance+travel+invoice) accesses payroll, travel, and invoice.
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/payroll-ledger/periods', fin)).status, 200)
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/travel/applications', fin)).status, 200)
+  assert.equal((await request(app, 'GET', '/api/fpgl/web/context', { ...fin, 'X-School-Uid': 's-a' })).status, 200)
+
+  // School admin creates an HR+Travel account: can access HR and travel, but NOT payroll or invoices.
+  const hrTravel = await request(app, 'POST', '/api/schools/s-a/accounts', { ...adm, ...write },
+    body({ loginName: 'hr-travel', displayName: '人事兼差旅', roles: ['school_hr', 'school_travel'] }))
+  assert.equal(hrTravel.status, 200, JSON.stringify(hrTravel.body))
+  const hrTravelUid = hrTravel.body.accountUid as string
+  db.prepare('UPDATE auth_accounts SET must_change_password = 0 WHERE account_uid = ?').run(hrTravelUid)
+  const hrTravelSession = await startSession(db, 'hr-travel', hrTravel.body.initialPassword as string, now, day)
+  assert.ok(hrTravelSession)
+  const hrt = { Cookie: '__Host-platform_session=' + hrTravelSession.token }
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/people', hrt)).status, 200)
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/travel/applications', hrt)).status, 200)
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/payroll-ledger/periods', hrt)).status, 403)
+  assert.equal((await request(app, 'GET', '/api/fpgl/web/context', { ...hrt, 'X-School-Uid': 's-a' })).status, 403)
+
+  // Pure HR cannot access travel.
+  assert.equal((await request(app, 'GET', '/api/schools/s-a/travel/applications', hr)).status, 403)
+})

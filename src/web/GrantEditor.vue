@@ -9,14 +9,14 @@ const grants = defineModel<GrantRow[]>({ required: true })
 const props = defineProps<{ schools: { schoolUid: string; name: string }[]; districts: { districtUid: string; name: string }[]; allowWide: boolean; disabled?: boolean }>()
 
 const choices = [
-  { scope: 'school', label: '学校岗位', roles: ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'teacher', 'approver'] },
+  { scope: 'school', label: '学校岗位', roles: ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] },
   { scope: 'region', label: '教育局岗位', roles: ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator', 'bureau_viewer'] },
   { scope: 'district', label: '片区岗位', roles: ['district_viewer'] },
   { scope: 'platform', label: '平台岗位', roles: ['platform_admin'] },
 ] as const
 const available = () => choices.filter(choice => choice.scope === 'school' || props.allowWide)
 function add() {
-  grants.value = [...grants.value, { scope: 'school', role: 'teacher', schoolUid: props.schools[0]?.schoolUid ?? null }]
+  grants.value = [...grants.value, { scope: 'school', role: 'school_hr', schoolUid: props.schools[0]?.schoolUid ?? null }]
 }
 function remove(index: number) { grants.value = grants.value.filter((_row, at) => at !== index) }
 function setScope(index: number, scope: GrantRow['scope']) {

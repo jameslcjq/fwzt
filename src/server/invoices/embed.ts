@@ -35,7 +35,8 @@ function checkSecret(name: string, value: unknown, length: number) {
   if (typeof value !== 'string' || value.length < length || devDefaults.has(value)) throw new Error(`The invoice ${name} must be at least ${length} characters and not a development default`)
 }
 
-const bridgeRoles: Record<string, 'finance' | 'admin' | 'registrar'> = { school_finance: 'finance', school_admin: 'admin', school_hr: 'registrar' }
+const legacyBridgeRoles: Record<string, 'finance' | 'admin' | 'registrar'> = { school_invoice: 'finance', school_finance: 'finance', school_admin: 'admin', school_hr: 'registrar' }
+const strictBridgeRoles: Record<string, 'finance'> = { school_invoice: 'finance' }
 
 export function mountInvoices(app: Express, platformDb: PlatformDatabase, options: InvoiceOptions, gateOptions: GateOptions) {
   checkSecret('session secret', options.sessionSecret, 32)
@@ -46,6 +47,7 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   const legacy = require(join(__dirname, '..', '..', '..', 'vendor', 'invoice-legacy', 'fpgl-invoice-sync.js')) as LegacyModule
   const gate = createSchoolGate(gateOptions)
+  const bridgeRoles: Record<string, 'finance' | 'admin' | 'registrar'> = hasPlatformMigration(platformDb, 38) ? strictBridgeRoles : legacyBridgeRoles
   const fallbackRowid = platformDb.prepare<[string], number>('SELECT rowid FROM auth_accounts WHERE account_uid = ?').pluck()
   function actorNumber(accountUid: string): number | undefined {
     if (!hasPlatformMigration(platformDb, 29) || platformDb.readonly) return fallbackRowid.get(accountUid)

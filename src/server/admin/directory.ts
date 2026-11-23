@@ -21,7 +21,7 @@ export type Authority = { kind: 'platform' } | { kind: 'bureau' } | { kind: 'reg
 
 export const editableSchemes = ['finance_code', 'school_id_code', 'bureau_code'] as const
 export type EditableScheme = typeof editableSchemes[number]
-const schoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'teacher', 'approver'] as const
+const schoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
 
 // 20 characters from a 56-symbol alphabet without look-alikes; rejection sampling keeps it uniform.
 const passwordAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'

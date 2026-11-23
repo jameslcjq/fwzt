@@ -1,5 +1,5 @@
 import express, { type ErrorRequestHandler, type RequestHandler, type Response } from 'express'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createTimetableService } from '../timetable/service.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -15,8 +15,9 @@ export function createTimetableRouter(db: PlatformDatabase, options: GateOptions
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const service = createTimetableService(db, options.now)
-  const readers = ['school_hr', 'school_academic', 'school_admin', 'school_finance']
-  const writers = ['school_hr', 'school_academic', 'school_admin']
+  const strict = hasPlatformMigration(db, 38)
+  const readers = strict ? ['school_hr', 'school_academic'] : ['school_hr', 'school_academic', 'school_admin', 'school_finance']
+  const writers = strict ? ['school_hr', 'school_academic'] : ['school_hr', 'school_academic', 'school_admin']
   const access = (response: Response) => response.locals.access as SchoolAccess
 
   router.get('/', gate.requireSchool(readers, 'hr'), (request, response) => {

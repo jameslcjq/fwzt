@@ -13,8 +13,9 @@ import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-
 export function createRegisterRouter(db: PlatformDatabase, options: GateOptions & { identityKeys?: PersonKeys }) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
-  const readers = ['school_hr', 'school_admin', 'school_academic', 'school_finance']
-  const writers = ['school_hr', 'school_admin']
+  const strict = hasPlatformMigration(db, 38)
+  const readers = strict ? ['school_hr', 'school_academic', 'school_finance'] : ['school_hr', 'school_admin', 'school_academic', 'school_finance']
+  const writers = strict ? ['school_hr'] : ['school_hr', 'school_admin']
   const access = (response: Response) => response.locals.access as SchoolAccess
   const records = createProfileRecords(db, { keys: options.identityKeys })
   const importer = createRegisterImport(db, options.identityKeys, options.now)

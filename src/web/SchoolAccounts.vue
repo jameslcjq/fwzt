@@ -13,7 +13,7 @@ import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api
 const props = defineProps<{ schoolUid: string }>()
 const emit = defineEmits<{ expired: [] }>()
 interface Account { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: { role: string }[]; managedElsewhere: boolean }
-const roles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'teacher'] as const
+const roles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
 const accounts = ref<Account[]>([])
 const search = ref('')
 const busy = ref(false)
@@ -38,7 +38,7 @@ async function load() {
   accounts.value = data.accounts as Account[]
 }
 function open(account?: Account) {
-  Object.assign(editing, { open: true, account: account ?? null, loginName: account?.loginName ?? '', displayName: account?.displayName ?? '', roles: account ? account.grants.map(grant => grant.role) : ['teacher'] })
+  Object.assign(editing, { open: true, account: account ?? null, loginName: account?.loginName ?? '', displayName: account?.displayName ?? '', roles: account ? account.grants.map(grant => grant.role) : ['school_hr'] })
   error.value = ''
 }
 function save() {

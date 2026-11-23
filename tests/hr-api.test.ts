@@ -241,7 +241,12 @@ test('P3-1 & P3-2: missing finance_code returns 400 on payroll, and expired read
   const sl = randomBytes(16).toString('hex')
   const ph = sl + ':' + pbkdf2Sync(pw, sl, 120_000, 32, 'sha256').toString('hex')
   importAccounts(db, { regionUid, rows: [
-    { source: { system: 'travel', table: 'users', id: 'ro-adm' }, loginName: 'ro-adm', displayName: 'ro-adm', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('ro'), role: 'school_admin' }] },
+    { source: { system: 'travel', table: 'users', id: 'ro-adm' }, loginName: 'ro-adm', displayName: 'ro-adm', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [
+      { scope: 'school', schoolSource: school('ro'), role: 'school_hr' },
+      { scope: 'school', schoolSource: school('ro'), role: 'school_academic' },
+      { scope: 'school', schoolSource: school('ro'), role: 'school_travel' },
+      { scope: 'school', schoolSource: school('ro'), role: 'school_invoice' },
+    ] },
     { source: { system: 'travel', table: 'users', id: 'nofc-fin' }, loginName: 'nofc-fin', displayName: 'nofc-fin', passwordHash: ph, disabled: false, mustChangePassword: false, grants: [{ scope: 'school', schoolSource: school('nofc'), role: 'school_finance' }] },
   ] })
   const nowMs = Date.parse('2026-11-20T00:00:00Z')

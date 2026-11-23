@@ -1,5 +1,5 @@
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createPayrollLedger, PayrollLedgerError } from '../people/payroll-ledger.js'
 import { createPayrollAnnualReport } from '../people/payroll-annual-report.js'
@@ -111,7 +111,8 @@ export function createPayrollLedgerRouter(
   }))
 
   // ---- Reconciliation (finance sees full view; HR sees status/level reconciliation with all amounts stripped) ----
-  router.get('/reconcile', gate.requireSchool(['school_finance', 'school_hr', 'school_admin'], 'hr'), handle((req, res) => {
+  const reconcileRoles = hasPlatformMigration(db, 38) ? ['school_finance', 'school_hr'] : ['school_finance', 'school_hr', 'school_admin']
+  router.get('/reconcile', gate.requireSchool(reconcileRoles, 'hr'), handle((req, res) => {
     const a = access(res)
     const hideAmounts = !a.roles.includes('school_finance')
     const period = typeof req.query.period === 'string' && req.query.period.trim() ? req.query.period.trim() : undefined
@@ -119,7 +120,7 @@ export function createPayrollLedgerRouter(
   }))
 
   // ---- Technical post-level promotion reminders (within-tier only, HR & finance readable) ----
-  router.get('/grade-promotions', gate.requireSchool(['school_hr', 'school_finance', 'school_admin'], 'hr'), handle((req, res) => {
+  router.get('/grade-promotions', gate.requireSchool(reconcileRoles, 'hr'), handle((req, res) => {
     const nowMs = options.now()
     const defaultYear = cstYear(nowMs)
     const yearParam = Number(req.query.year)
