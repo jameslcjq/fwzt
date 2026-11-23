@@ -115,7 +115,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
     bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined,
     licenseEnforcement: options.licenseEnforcement === true,
-    licenseAdminUrl: options.licenseAdminUrl === undefined ? '/api/license/admin' : options.licenseAdminUrl }))
+    licenseAdminUrl: options.licenseAdminUrl === undefined ? '/api/license/admin/center' : options.licenseAdminUrl }))
   if (bureauArchive) app.use('/api/platform/bureau/archive', createBureauArchiveRouter(db, now, hasDesktopReports, options.bureauSupervision, options.bureauSchools === true || registryAuth))
   const baseModes = configureBureauSupervision(options.bureauSupervision).schoolReportModes
   const reportModes = options.bureauSchools === true || registryAuth ? registryReportModes(db, baseModes) : baseModes

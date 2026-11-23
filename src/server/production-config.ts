@@ -82,7 +82,7 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
   const invoices = root.invoices === undefined || root.invoices === null ? null : only(root.invoices, 'invoices', ['enabled', 'database', 'attachmentDir', 'wechatAppId', 'verifyOnCapture'])
   const licensing = only(root.licensing ?? {}, 'licensing', ['enforcement', 'claimKeys', 'adminUrl'])
   const licenseAdminUrl = licensing.adminUrl === undefined
-    ? '/api/license/admin'
+    ? '/api/license/admin/center'
     : licensing.adminUrl === null
       ? null
       : text(licensing.adminUrl, 'licensing.adminUrl').trim()

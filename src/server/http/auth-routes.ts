@@ -82,7 +82,7 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
   }
 }
 
-export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin, licenseEnforcement = false, licenseAdminUrl = '/api/license/admin' }: AuthRouterOptions) {
+export function createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect, bureauSchools, bureauBackup, fundAdmin, licenseEnforcement = false, licenseAdminUrl = '/api/license/admin/center' }: AuthRouterOptions) {
   const router = express.Router()
   router.use((_request, response, next) => {
     response.set('Cache-Control', 'no-store')
