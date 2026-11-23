@@ -37,10 +37,15 @@ const error = ref('')
 const notice = ref('')
 const stageNames: Record<string, string> = { submitted: '已登记', finance_processing: '财务处理中', finalized: '已终审' }
 const statusNames: Record<string, string> = { pending: '待核对', buyer_mismatch: '购方与本校不符', pulled: '已取回', imported: '已入账', duplicate: '重复', rejected: '已退回', error: '处理出错' }
+const isDesktopSynced = (item: Item) => item.registration.status === 'imported' || Boolean(item.registration.desktop_invoice_id && String(item.registration.desktop_invoice_id).trim())
+const isLocked = (item: Item) => item.stage === 'finalized' || isDesktopSynced(item)
 const current = (item: Item) => ({ ...item.registration, ...(item.finance ?? {}) })
 const rows = computed(() => items.value.map(item => {
   const status = typeof item.registration.status === 'string' ? item.registration.status : ''
-  return { ...current(item), state: (stageNames[item.stage] ?? item.stage) + (item.stage === 'submitted' && status && status !== 'pending' ? '（' + (statusNames[status] ?? status) + '）' : '') }
+  const suffix = item.stage === 'submitted' && status && status !== 'pending'
+    ? '（' + (statusNames[status] ?? status) + '）'
+    : isDesktopSynced(item) ? '（已入账）' : ''
+  return { ...current(item), state: (stageNames[item.stage] ?? item.stage) + suffix }
 }))
 
 class InvoiceError extends Error { constructor(readonly status: number, message: string) { super(message) } }
@@ -281,7 +286,7 @@ onMounted(() => { void run(load) })
                 <ElButton size="small" :disabled="busy" @click="showDetail(items[index])">
                   {{ detail && String(detail.item.registration.id) === String(items[index].registration.id) ? '收起' : '详情' }}
                 </ElButton>
-                <ElButton v-if="isRegistrar && items[index].stage === 'submitted'" size="small" :disabled="busy" @click="startRegistrationEdit(items[index])">更正</ElButton>
+                <ElButton v-if="isRegistrar && items[index].stage === 'submitted' && !isDesktopSynced(items[index])" size="small" :disabled="busy" @click="startRegistrationEdit(items[index])">更正</ElButton>
               </td>
             </tr>
             <tr v-if="detail && String(detail.item.registration.id) === String(items[index].registration.id)" class="detail-row">
@@ -293,8 +298,8 @@ onMounted(() => { void run(load) })
                   </div>
                   <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
                   <p v-if="detail.item.stage === 'finalized'" class="detail-banner banner-locked">该发票已终审锁定，网页端不可再修改。</p>
-                  <p v-else-if="detail.item.registration.status === 'imported'" class="detail-banner banner-synced">
-                    该发票已同步至桌面客户端；若已在桌面端修改做账，请以桌面端为准。
+                  <p v-else-if="isDesktopSynced(detail.item)" class="detail-banner banner-locked">
+                    该发票已同步入账至电脑端，网页端已自动锁定为只读，仅可查看详情和下载附件。
                   </p>
 
                   <section class="detail-section">
@@ -302,7 +307,7 @@ onMounted(() => { void run(load) })
                     <dl class="values"><div v-for="[label, value] in detailValues" :key="label"><dt>{{ label }}</dt><dd>{{ value }}</dd></div></dl>
                   </section>
 
-                  <form v-if="isFinance && detail.item.stage !== 'finalized'" id="invoice-finance-form" class="detail-section finance" @submit.prevent="saveFinance(false)">
+                  <form v-if="isFinance && !isLocked(detail.item)" id="invoice-finance-form" class="detail-section finance" @submit.prevent="saveFinance(false)">
                     <h4>财务处理（编辑）</h4>
                     <div class="grid">
                       <div class="ui-field"><label for="fin-subject">记账科目</label>
@@ -323,7 +328,7 @@ onMounted(() => { void run(load) })
                       <li v-for="attachment in detail.attachments" :key="String(attachment.id)"><button type="button" class="link" @click="downloadAttachment(attachment)">{{ attachment.file_name }}</button></li>
                     </ul>
                     <p v-else class="hint">还没有附件。</p>
-                    <div v-if="canWrite && detail.item.stage !== 'finalized'" class="actions">
+                    <div v-if="canWrite && !isLocked(detail.item)" class="actions">
                       <input ref="fileInput" type="file" accept=".pdf,.png,.jpg,.jpeg,application/pdf,image/png,image/jpeg" aria-label="选择附件" :disabled="busy" />
                       <ElButton size="small" :disabled="busy" @click="uploadAttachment">上传附件</ElButton>
                     </div>

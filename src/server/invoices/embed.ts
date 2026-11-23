@@ -80,10 +80,17 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
   let unitByNameStmt: ReturnType<typeof options.db.prepare<[string], { id: string; code: string }>> | undefined
   let unitByIdStmt: ReturnType<typeof options.db.prepare<[string], { id: string; code: string | null }>> | undefined
   let activeUnitsByCodeStmt: ReturnType<typeof options.db.prepare<[string], { id: string }>> | undefined
+  let captureSyncStateStmt: ReturnType<typeof options.db.prepare<[string, string], { status: string | null; desktop_invoice_id: string | null }>> | undefined
   const findUnitByCode = (code: string) => (unitByCodeStmt ??= options.db.prepare<[string], { id: string; name: string }>("SELECT id, name FROM fpgl_units WHERE code = ? AND status = 'active'")).get(code)
   const findUnitByName = (name: string) => (unitByNameStmt ??= options.db.prepare<[string], { id: string; code: string }>("SELECT id, code FROM fpgl_units WHERE name = ? AND status = 'active'")).get(name)
   const findUnitById = (id: string) => (unitByIdStmt ??= options.db.prepare<[string], { id: string; code: string | null }>('SELECT id, code FROM fpgl_units WHERE id = ?')).get(id)
   const findActiveUnitsByCode = (code: string) => (activeUnitsByCodeStmt ??= options.db.prepare<[string], { id: string }>("SELECT id FROM fpgl_units WHERE code = ? AND status = 'active'")).all(code)
+  const isCaptureDesktopSynced = (captureId: string, tenantId: string): boolean => {
+    const row = (captureSyncStateStmt ??= options.db.prepare<[string, string], { status: string | null; desktop_invoice_id: string | null }>(
+      'SELECT status, desktop_invoice_id FROM fpgl_invoice_captures WHERE id = ? AND tenant_id = ?',
+    )).get(captureId, tenantId)
+    return Boolean(row && (row.status === 'imported' || (row.desktop_invoice_id && row.desktop_invoice_id.trim() !== '')))
+  }
 
   const schoolByFinanceCode = platformDb.prepare<[string], string>(
     "SELECT i.school_uid FROM org_school_identifiers i JOIN org_schools s ON s.school_uid = i.school_uid WHERE i.scheme = 'finance_code' AND i.value = ? AND s.status = 'active'",
@@ -226,6 +233,41 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
     })
   }
   app.use('/api/fpgl/web', bridge)
+
+  // Once an invoice has been synced/imported into the desktop client, lock web edits and attachment uploads (read-only on web).
+  const tenantIdForRequest = (response: express.Response): string | null => {
+    const access = response.locals.access as SchoolAccess | undefined
+    if (!access) return null
+    const financeCode = financeCodeOf.get(access.school.schoolUid) ?? ''
+    if (!financeCode) return null
+    return findUnitByCode(financeCode)?.id ?? null
+  }
+  const blockIfDesktopSynced: RequestHandler = (request, response, next) => {
+    const captureId = String(request.params.id ?? '').trim()
+    const tenantId = tenantIdForRequest(response)
+    if (captureId && tenantId && isCaptureDesktopSynced(captureId, tenantId)) {
+      response.status(409).json({
+        error: '该发票已同步入账至电脑端，网页端已锁定为只读，不能再修改或上传附件。',
+        code: 'desktop_synced_locked',
+      })
+      return
+    }
+    next()
+  }
+  app.post('/api/fpgl/web/invoices/:id/workflow', blockIfDesktopSynced)
+  app.post('/api/fpgl/web/invoices/:id/attachments', blockIfDesktopSynced)
+  app.post('/api/fpgl/web/invoices/excel-apply', (request, response, next) => {
+    const tenantId = tenantIdForRequest(response)
+    const rows = Array.isArray(request.body?.rows) ? request.body.rows as { id?: unknown }[] : []
+    if (tenantId && rows.some(row => typeof row?.id === 'string' && isCaptureDesktopSynced(row.id, tenantId))) {
+      response.status(409).json({
+        error: '批次中包含已同步入账至电脑端的发票，已锁定为只读，整批未修改。',
+        code: 'desktop_synced_locked',
+      })
+      return
+    }
+    next()
+  })
 
   legacy.registerFpglInvoiceSyncRoutes(app, options.db, {
     sessionSecret: options.sessionSecret, desktopToken: options.desktopToken, webBridgeSecret: options.webBridgeSecret, attachmentDir: options.attachmentDir,

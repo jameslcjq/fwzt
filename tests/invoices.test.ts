@@ -289,3 +289,61 @@ test('P2-4: invoice /mp/session is rate-limited and /desktop enforces invoice mo
   }
   assert.equal(rateLimited, 429)
 })
+
+test('desktop-synced invoices are locked read-only on web while keeping read and desktop endpoints working', async t => {
+  const { app, invoiceDb, login } = await setup(t)
+  const [fin, hr] = await Promise.all(['fin1', 'hr1'].map(login))
+  const finance = { ...fin, 'X-School-Uid': 's1' }
+  const registrar = { ...hr, 'X-School-Uid': 's1' }
+  await request(app, 'GET', '/api/fpgl/web/context', finance)
+  const unitId = invoiceDb.prepare<[], string>("SELECT id FROM fpgl_units WHERE code = '100001'").pluck().get() as string
+
+  const created = await request(app, 'POST', '/api/fpgl/web/invoices', { ...registrar, ...json }, body({ requestId: 'lock-new', values }))
+  assert.equal(created.status, 201, JSON.stringify(created.body))
+  const id = created.body.id as string
+  const before = (await request(app, 'GET', `/api/fpgl/web/invoices/${id}`, finance)).body
+
+  // Desktop acknowledges and imports the invoice.
+  const ack = await request(app, 'POST', `/api/fpgl/desktop/invoice-captures/${id}/ack`, {
+    Authorization: 'Bearer ' + desktopToken,
+    'Content-Type': 'application/json',
+    'x-tenant-id': unitId,
+    'x-tenant-code': '100001',
+  }, body({ status: 'imported', version: before.version, desktop_invoice_id: 'desk-inv-9001', request_id: 'ack-lock-1' }))
+  assert.equal(ack.status, 200, JSON.stringify(ack.body))
+
+  const after = (await request(app, 'GET', `/api/fpgl/web/invoices/${id}`, finance)).body
+  assert.equal(after.registration.status, 'imported')
+  assert.equal(after.registration.desktop_invoice_id, 'desk-inv-9001')
+
+  // Web edits (registrar save, finance save, finance finalize, attachment upload, excel-apply) are all blocked with 409.
+  const regAttempt = await request(app, 'POST', `/api/fpgl/web/invoices/${id}/workflow`, { ...registrar, ...json },
+    body({ requestId: 'lock-reg', baseVersion: after.version, operation: 'registration-save', values: { summary: '导入后尝试更正' } }))
+  assert.deepEqual([regAttempt.status, regAttempt.body.code], [409, 'desktop_synced_locked'])
+
+  const finAttempt = await request(app, 'POST', `/api/fpgl/web/invoices/${id}/workflow`, { ...finance, ...json },
+    body({ requestId: 'lock-fin', baseVersion: after.version, operation: 'finance-save', values: { summary: '导入后尝试财务改' } }))
+  assert.deepEqual([finAttempt.status, finAttempt.body.code], [409, 'desktop_synced_locked'])
+
+  const finalAttempt = await request(app, 'POST', `/api/fpgl/web/invoices/${id}/workflow`, { ...finance, ...json },
+    body({ requestId: 'lock-final', baseVersion: after.version, operation: 'finance-finalize', values: { summary: '导入后尝试终审' } }))
+  assert.deepEqual([finalAttempt.status, finalAttempt.body.code], [409, 'desktop_synced_locked'])
+
+  const boundary = 'lock-boundary'
+  const multipart = Buffer.concat([
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="baseVersion"\r\n\r\n${after.version}\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="requestId"\r\n\r\nlock-file\r\n`),
+    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="after.pdf"\r\nContent-Type: application/pdf\r\n\r\n%PDF-1.4\r\n--${boundary}--\r\n`),
+  ])
+  const attAttempt = await request(app, 'POST', `/api/fpgl/web/invoices/${id}/attachments`, { ...finance, Origin: origin, 'Content-Type': 'multipart/form-data; boundary=' + boundary }, multipart)
+  assert.deepEqual([attAttempt.status, attAttempt.body.code], [409, 'desktop_synced_locked'])
+
+  const excelAttempt = await request(app, 'POST', '/api/fpgl/web/invoices/excel-apply', { ...finance, ...json },
+    body({ schoolCode: '100001', rows: [{ id, requestId: 'lock-xlsx', baseVersion: after.version, values: { summary: '批量尝试' } }] }))
+  assert.deepEqual([excelAttempt.status, excelAttempt.body.code], [409, 'desktop_synced_locked'])
+
+  // Read endpoints on web still work.
+  assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}`, finance)).status, 200)
+  assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}/history`, finance)).status, 200)
+  assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}/attachments`, finance)).status, 200)
+})
