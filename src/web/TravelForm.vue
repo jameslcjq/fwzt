@@ -1,10 +1,11 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, reactive } from 'vue'
+import { computed, reactive, watch } from 'vue'
 import DateField from './DateField.vue'
+import { calculateTravelPolicy } from './travel-policy'
 
-// The travel registration form, shared by the school staff page and the public QR page. It only collects values and shows a
-// running total; the server recomputes every amount and applies the rules.
+// The travel registration form, shared by the school staff page and the public QR page.
+// Auto-fills 伙食补助 and 市内交通费 per 沭财字〔2016〕44号 (unless manually edited; 「按标准重填」 resets).
 export interface TravelPayload {
   applicant_name: string; department: string; transport: string; traveler_count: number; remark: string
   lines: Record<string, string | number>[]
@@ -21,13 +22,102 @@ const feeFields = [
 const blankLine = () => ({ travel_date: '', start_place: '', end_place: '', purpose: '', days: '1', hotel_nights: '', ...Object.fromEntries(feeFields.map(([key]) => [key, ''])) } as Record<string, string>)
 const asText = (value: unknown) => value === null || value === undefined ? '' : String(value)
 
+interface LineTouched { meal_allowance: boolean; city_transport_fee: boolean; hotel_nights: boolean }
+const makeTouched = (initial?: Record<string, string | number>): LineTouched => ({
+  meal_allowance: Boolean(initial && initial.meal_allowance !== undefined && initial.meal_allowance !== ''),
+  city_transport_fee: Boolean(initial && initial.city_transport_fee !== undefined && initial.city_transport_fee !== ''),
+  hotel_nights: Boolean(initial && initial.hotel_nights !== undefined && initial.hotel_nights !== ''),
+})
+
 const form = reactive({
   applicant_name: props.initial?.applicant_name ?? '', department: props.initial?.department ?? '', transport: props.initial?.transport ?? props.defaultTransport ?? '',
   traveler_count: asText(props.initial?.traveler_count ?? 1), remark: props.initial?.remark ?? '',
   lines: (props.initial?.lines?.length ? props.initial.lines.map(line => Object.fromEntries(Object.entries({ ...blankLine(), ...line }).map(([key, value]) => [key, asText(value)]))) : [blankLine()]) as Record<string, string>[],
 })
+const touched = reactive<LineTouched[]>(
+  props.initial?.lines?.length ? props.initial.lines.map(line => makeTouched(line)) : [makeTouched()],
+)
 
 const money = (value: unknown) => Math.round((Number(value) || 0) * 100) / 100
+const fmtMoney = (value: number) => money(value).toFixed(2)
+
+function policyOf(index: number) {
+  const line = form.lines[index]
+  const rawNights = line.hotel_nights.trim()
+  return calculateTravelPolicy({
+    travelDate: line.travel_date,
+    startPlace: line.start_place,
+    endPlace: line.end_place,
+    days: Number(line.days) || 0,
+    hotelNights: rawNights === '' ? null : Number(rawNights),
+    hotelActual: Number(line.hotel_fee) || 0,
+    travelerCount: Number(form.traveler_count) || 1,
+  })
+}
+
+function applyAutoLine(index: number, force = false) {
+  const line = form.lines[index]
+  const flags = touched[index]
+  if (!line || !flags) return
+  if (force) {
+    flags.meal_allowance = false
+    flags.city_transport_fee = false
+    flags.hotel_nights = false
+  }
+  const result = policyOf(index)
+  if (!flags.hotel_nights && result.days > 0) line.hotel_nights = String(Math.max(0, Math.floor(result.days) - 1))
+  if (result.scope.code === 'UNKNOWN') return
+  if (!flags.meal_allowance) line.meal_allowance = fmtMoney(result.mealTotal)
+  if (!flags.city_transport_fee) line.city_transport_fee = fmtMoney(result.cityTransportTotal)
+}
+
+function onFeeInput(index: number, key: string) {
+  const flags = touched[index]
+  if (!flags) return
+  if (key === 'meal_allowance') flags.meal_allowance = true
+  else if (key === 'city_transport_fee') flags.city_transport_fee = true
+}
+
+function onNightsInput(index: number) {
+  if (touched[index]) touched[index].hotel_nights = true
+}
+
+function addLine() {
+  form.lines.push(blankLine())
+  touched.push(makeTouched())
+}
+
+function removeLine(index: number) {
+  form.lines.splice(index, 1)
+  touched.splice(index, 1)
+}
+
+function lineWarnings(index: number): string[] {
+  const line = form.lines[index]
+  const flags = touched[index]
+  if (!line || !flags) return []
+  const result = policyOf(index)
+  if (result.scope.code === 'UNKNOWN') return []
+  const warnings: string[] = []
+  if (result.hotelOverLimit && result.hotelExcess !== null && result.hotelLimit !== null) {
+    warnings.push(`住宿费超标 ${fmtMoney(result.hotelExcess)} 元（限额 ${fmtMoney(result.hotelLimit)} 元）`)
+  }
+  if (flags.meal_allowance && money(line.meal_allowance) > result.mealTotal + 0.005) {
+    warnings.push(`伙食补助超标 ${fmtMoney(money(line.meal_allowance) - result.mealTotal)} 元（标准 ${fmtMoney(result.mealTotal)} 元）`)
+  }
+  if (flags.city_transport_fee && money(line.city_transport_fee) > result.cityTransportFullCap + 0.005) {
+    warnings.push(`市内交通费超标 ${fmtMoney(money(line.city_transport_fee) - result.cityTransportFullCap)} 元（标准 ${fmtMoney(result.cityTransportFullCap)} 元）`)
+  }
+  return warnings
+}
+
+watch(
+  () => [form.traveler_count, form.lines.map(l => `${l.start_place}|${l.end_place}|${l.days}|${l.travel_date}`)],
+  () => {
+    for (let i = 0; i < form.lines.length; i += 1) applyAutoLine(i, false)
+  },
+)
+
 const total = computed(() => money(form.lines.reduce((sum, line) => sum + feeFields.reduce((inner, [key]) => inner + money(line[key]), 0), 0)))
 const days = computed(() => money(form.lines.reduce((sum, line) => sum + (Number(line.days) || 0), 0)))
 const ready = computed(() => form.applicant_name.trim() !== '' && form.lines.length > 0 && form.lines.every(line => line.start_place.trim() && line.end_place.trim() && line.purpose.trim() && Number(line.days) > 0))
@@ -47,18 +137,22 @@ function submit() {
     <fieldset v-for="(line, index) in form.lines" :key="index" class="travel-line">
       <legend>第 {{ index + 1 }} 条明细</legend>
       <div class="ui-field"><label :for="'tl-date-' + index">日期</label><DateField :id="'tl-date-' + index" v-model="line.travel_date" placeholder="留空为今天" :disabled="busy" /></div>
-      <div class="ui-field"><label :for="'tl-start-' + index">起点<small>（必填）</small></label><ElInput :id="'tl-start-' + index" v-model="line.start_place" :disabled="busy" /></div>
-      <div class="ui-field"><label :for="'tl-end-' + index">讫点<small>（必填）</small></label><ElInput :id="'tl-end-' + index" v-model="line.end_place" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-start-' + index">起点<small>（必填）</small></label><ElInput :id="'tl-start-' + index" v-model="line.start_place" placeholder="如：沭阳县扎下镇" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-end-' + index">讫点<small>（必填）</small></label><ElInput :id="'tl-end-' + index" v-model="line.end_place" placeholder="如：宿迁市 / 南京市" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-purpose-' + index">事由<small>（必填）</small></label><ElInput :id="'tl-purpose-' + index" v-model="line.purpose" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-days-' + index">天数</label><ElInput :id="'tl-days-' + index" v-model="line.days" type="number" min="0" step="0.5" :disabled="busy" /></div>
-      <div class="ui-field"><label :for="'tl-nights-' + index">住宿晚数<small>（留空按天数减一）</small></label><ElInput :id="'tl-nights-' + index" v-model="line.hotel_nights" type="number" min="0" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-nights-' + index">住宿晚数<small>（默认天数减一）</small></label><ElInput :id="'tl-nights-' + index" v-model="line.hotel_nights" type="number" min="0" :disabled="busy" @input="onNightsInput(index)" /></div>
       <div v-for="[key, label] in feeFields" :key="key" class="ui-field"><label :for="'tl-' + key + '-' + index">{{ label }}（元）</label>
-        <ElInput :id="'tl-' + key + '-' + index" v-model="line[key]" type="number" min="0" step="0.01" :disabled="busy" /></div>
-      <ElButton v-if="form.lines.length > 1" size="small" :disabled="busy" @click="form.lines.splice(index, 1)">删除这一条</ElButton>
+        <ElInput :id="'tl-' + key + '-' + index" v-model="line[key]" type="number" min="0" step="0.01" :disabled="busy" @input="onFeeInput(index, key)" /></div>
+      <p v-if="lineWarnings(index).length" class="line-warn" role="status">{{ lineWarnings(index).join('；') }}</p>
+      <div class="line-actions">
+        <ElButton size="small" :disabled="busy" @click="applyAutoLine(index, true)">按标准重填补助</ElButton>
+        <ElButton v-if="form.lines.length > 1" size="small" :disabled="busy" @click="removeLine(index)">删除这一条</ElButton>
+      </div>
     </fieldset>
-    <ElButton :disabled="busy || form.lines.length >= 50" @click="form.lines.push(blankLine())">增加一条明细</ElButton>
+    <ElButton :disabled="busy || form.lines.length >= 50" @click="addLine">增加一条明细</ElButton>
     <div class="ui-field"><label for="tf-remark">备注</label><ElInput id="tf-remark" v-model="form.remark" type="textarea" :rows="2" maxlength="500" :disabled="busy" /></div>
-    <p class="travel-total">合计 {{ days }} 天，{{ total }} 元（不含按天数计算的补助，以提交后系统计算为准）</p>
+    <p class="travel-total">合计 {{ days }} 天，{{ total }} 元（伙食补助与市内交通费按地点、天数与人数自动填入，可手改或改为 0）</p>
     <div class="travel-actions">
       <ElButton type="primary" native-type="submit" :disabled="busy || !ready">{{ submitLabel }}</ElButton>
       <ElButton :disabled="busy" @click="emit('cancel')">取消</ElButton>
@@ -69,8 +163,10 @@ function submit() {
 <style scoped>
 .travel-form { display: grid; gap: 0.75rem; max-width: 46rem; }
 .travel-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem 0.75rem; padding: 0.75rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
+.line-warn { grid-column: 1 / -1; margin: 0; padding: 0.45rem 0.65rem; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 0.875rem; }
+.line-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .travel-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.travel-actions .el-button, .travel-line .el-button { margin-left: 0; justify-self: start; }
+.travel-actions .el-button, .line-actions .el-button { margin-left: 0; justify-self: start; }
 .travel-line legend { padding: 0 0.4rem; }
 .travel-total { margin: 0; font-weight: 600; }
 </style>
