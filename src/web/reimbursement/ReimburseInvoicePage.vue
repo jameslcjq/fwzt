@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { defaultSubjectSummary, parseInvoiceDate } from '../../shared/reimbursement'
 import { isRecord } from '../api'
 import { confirmAction } from '../dialog'
@@ -36,6 +36,9 @@ const subjects = ref<SubjectItem[]>([])
 const bankAccounts = ref<BankAccountItem[]>([])
 const selectedUids = ref<string[]>([])
 const keyword = ref('')
+const showAllColumns = ref(false)
+const floatingRow = ref<ReimburseInvoiceItem | null>(null)
+const floatingPos = reactive({ top: 0, left: 0 })
 const busy = ref(false)
 const uploading = ref(false)
 const dragActive = ref(false)
@@ -285,6 +288,7 @@ function openNewModal() {
 }
 
 function openEditModal(row: ReimburseInvoiceItem) {
+  floatingRow.value = null
   Object.assign(formModal, {
     open: true,
     uid: row.uid,
@@ -595,8 +599,54 @@ function confirmBatchInDb() {
   })
 }
 
+function onRowClick(row: ReimburseInvoiceItem, event: MouseEvent) {
+  const target = event.target as HTMLElement | null
+  if (target?.closest('input, button, a, label')) return
+  if (floatingRow.value?.uid === row.uid) {
+    floatingRow.value = null
+    return
+  }
+  const tr = event.currentTarget as HTMLElement | null
+  const rect = tr?.getBoundingClientRect()
+  const cardWidth = Math.min(540, window.innerWidth - 32)
+  const cardHeight = 250
+  const left = Math.max(16, Math.min(window.innerWidth - cardWidth - 16, event.clientX - cardWidth / 2))
+  const top = rect
+    ? rect.top > cardHeight + 16
+      ? rect.top - cardHeight - 8
+      : Math.min(window.innerHeight - cardHeight - 16, rect.bottom + 8)
+    : Math.max(16, event.clientY + 12)
+  floatingPos.left = Math.round(left)
+  floatingPos.top = Math.round(Math.max(12, top))
+  floatingRow.value = row
+}
+
+function closeFloatingPopover() {
+  floatingRow.value = null
+}
+
+function onGlobalPointerDown(event: MouseEvent) {
+  if (!floatingRow.value) return
+  const target = event.target as HTMLElement | null
+  if (target?.closest('.rb-row-popover') || target?.closest('.rb-table tbody tr')) return
+  floatingRow.value = null
+}
+
+function onGlobalKeyDown(event: KeyboardEvent) {
+  if (event.key === 'Escape' && floatingRow.value) {
+    floatingRow.value = null
+  }
+}
+
 onMounted(() => {
+  document.addEventListener('mousedown', onGlobalPointerDown)
+  document.addEventListener('keydown', onGlobalKeyDown)
   void run(loadAll)
+})
+
+onBeforeUnmount(() => {
+  document.removeEventListener('mousedown', onGlobalPointerDown)
+  document.removeEventListener('keydown', onGlobalKeyDown)
 })
 </script>
 
@@ -663,6 +713,10 @@ onMounted(() => {
       </div>
 
       <div class="rb-batch-bar">
+        <label class="rb-cols-toggle">
+          <input v-model="showAllColumns" type="checkbox">
+          <span>展开全部列</span>
+        </label>
         <span v-if="canExecuteReimburse && selectedUids.length" class="rb-sel-stat">
           已勾选 <b>{{ selectedUids.length }}</b> 张，待报合计 <b>{{ formatCurrency(selectedTotal) }}</b>
         </span>
@@ -693,23 +747,25 @@ onMounted(() => {
             </th>
             <th style="width: 58px">编号</th>
             <th>实际收款人</th>
-            <th style="width: 112px">开票日期</th>
+            <th v-if="showAllColumns" style="width: 112px">开票日期</th>
             <th style="width: 130px">记账科目</th>
-            <th style="width: 115px; text-align: right">支付金额</th>
-            <th style="width: 115px; text-align: right">剩余可报</th>
-            <th>收款开户行 / 账号</th>
+            <th style="width: 128px; text-align: right">金额</th>
+            <th v-if="showAllColumns">收款开户行 / 账号</th>
             <th>摘要 / 提醒</th>
-            <th style="width: 140px">发票号</th>
-            <th style="width: 140px">操作</th>
+            <th v-if="showAllColumns" style="width: 140px">发票号</th>
+            <th style="width: 120px">操作</th>
           </tr>
         </thead>
         <tbody>
           <tr
             v-for="row in items"
             :key="row.uid"
+            class="rb-clickable-row"
             :class="{
               'has-warn': Boolean(row.dup_warning_uid) || row.payee_match_status === 'bank_conflict' || !row.payee_account || !row.invoice_date,
+              'is-inspecting': floatingRow?.uid === row.uid,
             }"
+            @click="onRowClick(row, $event)"
           >
             <td v-if="canExecuteReimburse">
               <input
@@ -724,14 +780,15 @@ onMounted(() => {
               <div class="strong">{{ row.actual_payee || '（待补收款人）' }}</div>
               <small v-if="row.payee_type === 'advance' && row.seller_name" class="muted">销方：{{ row.seller_name }}</small>
             </td>
-            <td class="mono">{{ row.invoice_date || '待补日期' }}</td>
+            <td v-if="showAllColumns" class="mono">{{ row.invoice_date || '待补日期' }}</td>
             <td>{{ row.reimbursement_subject || '待选科目' }}</td>
-            <td class="money">{{ row.pay_amount != null ? formatCurrency(row.pay_amount) : '待填' }}</td>
             <td class="money">
-              <span>{{ formatCurrency(row.remaining_amount) }}</span>
-              <small v-if="row.reimbursed_amount > 0" class="installment-tag">已分批报 {{ formatCurrency(row.reimbursed_amount) }}</small>
+              <span class="strong">{{ row.pay_amount != null ? formatCurrency(row.pay_amount) : '待填' }}</span>
+              <small v-if="row.reimbursed_amount > 0" class="installment-tag">
+                已报 {{ formatCurrency(row.reimbursed_amount) }} · 剩 {{ formatCurrency(row.remaining_amount) }}
+              </small>
             </td>
-            <td>
+            <td v-if="showAllColumns">
               <template v-if="row.payee_bank && row.payee_account">
                 <div>{{ row.payee_bank }}</div>
                 <small class="mono muted">{{ row.payee_account }}</small>
@@ -741,6 +798,8 @@ onMounted(() => {
             <td>
               <div>{{ row.summary || row.remark || '—' }}</div>
               <div class="rb-tags-line">
+                <span v-if="!showAllColumns && (!row.payee_bank || !row.payee_account)" class="tag-warn">缺银行账号</span>
+                <span v-if="!showAllColumns && !row.invoice_date" class="tag-warn">缺开票日期</span>
                 <button
                   v-if="row.dup_warning_uid"
                   type="button"
@@ -750,7 +809,7 @@ onMounted(() => {
                 <span v-if="row.notes" class="note-inline">{{ row.notes }}</span>
               </div>
             </td>
-            <td class="mono">{{ row.invoice_no || '—' }}</td>
+            <td v-if="showAllColumns" class="mono">{{ row.invoice_no || '—' }}</td>
             <td class="row-actions">
               <ElButton size="small" link type="primary" @click="openEditModal(row)">
                 {{ canWrite ? (row.has_attachment ? '预览/编辑' : '编辑') : '查看' }}
@@ -763,6 +822,47 @@ onMounted(() => {
         </tbody>
       </table>
     </div>
+
+    <!-- Click-to-float full invoice detail card -->
+    <Teleport to="body">
+      <div
+        v-if="floatingRow"
+        class="rb-row-popover"
+        role="dialog"
+        aria-label="发票完整详情"
+        :style="{ top: `${floatingPos.top}px`, left: `${floatingPos.left}px` }"
+      >
+        <header class="rb-pop-head">
+          <strong>#{{ floatingRow.seq_no }} {{ floatingRow.actual_payee || '（未填收款人）' }}</strong>
+          <div class="rb-pop-actions">
+            <ElButton size="small" link type="primary" @click="openEditModal(floatingRow)">
+              {{ canWrite ? '编辑' : '查看详情' }}
+            </ElButton>
+            <button type="button" class="rb-pop-x" aria-label="关闭" @click="closeFloatingPopover">×</button>
+          </div>
+        </header>
+        <dl class="rb-pop-grid">
+          <div><dt>开票日期</dt><dd class="mono">{{ floatingRow.invoice_date || '待补日期' }}</dd></div>
+          <div><dt>发票号码</dt><dd class="mono">{{ floatingRow.invoice_no || '—' }}</dd></div>
+          <div><dt>记账科目</dt><dd>{{ floatingRow.reimbursement_subject || '待选科目' }}</dd></div>
+          <div>
+            <dt>金额</dt>
+            <dd class="strong">
+              {{ floatingRow.pay_amount != null ? formatCurrency(floatingRow.pay_amount) : '待填' }}
+              <span v-if="floatingRow.reimbursed_amount > 0" class="rb-pop-sub">
+                （已报 {{ formatCurrency(floatingRow.reimbursed_amount) }}，剩余 {{ formatCurrency(floatingRow.remaining_amount) }}）
+              </span>
+            </dd>
+          </div>
+          <div class="span-2"><dt>收款开户行</dt><dd>{{ floatingRow.payee_bank || '（未填）' }}</dd></div>
+          <div class="span-2"><dt>银行账号</dt><dd class="mono rb-pop-copy">{{ floatingRow.payee_account || '（未填）' }}</dd></div>
+          <div v-if="floatingRow.payee_type === 'advance' && floatingRow.seller_name" class="span-2"><dt>原销方</dt><dd>{{ floatingRow.seller_name }}</dd></div>
+          <div class="span-2"><dt>摘要</dt><dd>{{ floatingRow.summary || '—' }}</dd></div>
+          <div v-if="floatingRow.remark" class="span-2"><dt>发票内容</dt><dd>{{ floatingRow.remark }}</dd></div>
+          <div v-if="floatingRow.notes" class="span-2"><dt>备注</dt><dd>{{ floatingRow.notes }}</dd></div>
+        </dl>
+      </div>
+    </Teleport>
 
     <!-- Modal 1: Single Invoice Create / Edit + Split Attachment Preview -->
     <div v-if="formModal.open" class="rb-dialog-backdrop" @click.self="formModal.open = false">
@@ -1199,14 +1299,55 @@ onMounted(() => {
 .rb-err-lines { margin: 4px 0 0; font-size: 0.8rem; white-space: pre-wrap; color: #991b1b; }
 
 .rb-filter-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 0.75rem; }
-.rb-search-box, .rb-batch-bar { display: flex; align-items: center; gap: 0.5rem; }
+.rb-search-box, .rb-batch-bar { display: flex; align-items: center; gap: 0.6rem; flex-wrap: wrap; }
+.rb-cols-toggle { display: inline-flex; align-items: center; gap: 4px; font-size: 0.85rem; color: #475569; cursor: pointer; user-select: none; }
 .rb-sel-stat { font-size: 0.9rem; color: #0f172a; }
 
 .rb-table { width: 100%; border-collapse: collapse; font-size: 0.89rem; }
-.rb-table th, .rb-table td { padding: 0.5rem 0.65rem; border-bottom: 1px solid var(--ui-border, #e2e8f0); text-align: left; vertical-align: middle; }
+.rb-table th, .rb-table td { padding: 0.48rem 0.65rem; border-bottom: 1px solid var(--ui-border, #e2e8f0); text-align: left; vertical-align: middle; }
 .rb-table th { background: #f8fafc; font-weight: 600; color: #334155; white-space: nowrap; }
+.rb-table tr.rb-clickable-row { cursor: pointer; transition: background-color 0.12s; }
+.rb-table tr.rb-clickable-row:hover { background: #f8fafc; }
 .rb-table tr.has-warn { background: #fffbeb; }
-.rb-table td.strong { font-weight: 600; }
+.rb-table tr.is-inspecting { background: #ecfeff; }
+.rb-table td.strong, .rb-table span.strong { font-weight: 600; }
+
+.rb-row-popover {
+  position: fixed;
+  z-index: 65;
+  width: min(540px, calc(100vw - 32px));
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 14px 36px rgba(15, 23, 42, 0.22);
+  padding: 12px 14px;
+  font-size: 0.86rem;
+  color: #0f172a;
+}
+.rb-pop-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  padding-bottom: 8px;
+  margin-bottom: 8px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.rb-pop-head strong { font-size: 0.94rem; }
+.rb-pop-actions { display: flex; align-items: center; gap: 6px; }
+.rb-pop-x { border: 0; background: none; font-size: 20px; line-height: 1; cursor: pointer; color: #64748b; padding: 0 4px; }
+.rb-pop-grid {
+  margin: 0;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px 14px;
+}
+.rb-pop-grid > div { display: flex; gap: 6px; align-items: baseline; }
+.rb-pop-grid > div.span-2 { grid-column: span 2; }
+.rb-pop-grid dt { flex: 0 0 74px; color: #64748b; font-size: 0.82rem; }
+.rb-pop-grid dd { margin: 0; word-break: break-all; }
+.rb-pop-copy { user-select: all; color: #0f766e; font-weight: 600; }
+.rb-pop-sub { font-size: 0.8rem; color: #0369a1; font-weight: 400; }
 .rb-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; }
 .rb-table td.money { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 .muted { color: #64748b; font-size: 0.82rem; display: block; }
