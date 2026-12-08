@@ -10,6 +10,7 @@ export interface SheetCellInfo {
 }
 
 export interface XlsSheet {
+  name: string
   rowCount: number
   columnCount: number
   getCellText(row1: number, col1: number): string
@@ -303,6 +304,7 @@ export function readXlsWorkbook(fileBuf: Buffer): XlsSheet[] {
   let is1904 = false
   const formatStrings = new Map<number, string>()
   const xfFmtIds: number[] = []
+  const sheetNames: string[] = []
   let sawGlobalsBof = false
   for (let i = 0; i < records.length; i += 1) {
     const { id, data } = records[i]
@@ -315,6 +317,20 @@ export function readXlsWorkbook(fileBuf: Buffer): XlsSheet[] {
       if (substreamType === 0x0005) {
         sawGlobalsBof = true
         if (vers !== 0x0600) throw new Error('不支持旧版 Excel 5.0/95 (.xls) 格式，请另存为 .xlsx 后再导入')
+      }
+    } else if (id === 0x0085 && data.length >= 8) {
+      // BOUNDSHEET: byte 5 is sheet type (0x00 = worksheet), byte 6 is cch (1-byte length), byte 7 is flags
+      const sheetType = data[5]
+      if (sheetType === 0x00) {
+        const cch = data[6]
+        const isUnicode = (data[7] & 0x01) !== 0
+        const nameBytes = isUnicode ? cch * 2 : cch
+        if (8 + nameBytes <= data.length) {
+          const name = isUnicode
+            ? data.subarray(8, 8 + nameBytes).toString('utf16le')
+            : data.subarray(8, 8 + nameBytes).toString('latin1')
+          sheetNames.push(name)
+        }
       }
     } else if (id === 0x0022 && data.length >= 2) {
       is1904 = data.readUInt16LE(0) === 1
@@ -384,6 +400,7 @@ export function readXlsWorkbook(fileBuf: Buffer): XlsSheet[] {
       return { text: '', isNumeric: false }
     }
     sheets.push({
+      name: sheetNames[sheets.length] ?? `工作表${sheets.length + 1}`,
       rowCount: rCount,
       columnCount: cCount,
       getCellText(row1: number, col1: number): string {

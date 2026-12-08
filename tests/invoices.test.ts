@@ -44,7 +44,7 @@ async function setup(t: TestContext, options: { enforcement?: boolean } = {}) {
     assert.ok(session)
     return { Cookie: '__Host-platform_session=' + session.token }
   }
-  return { app, invoiceDb, login }
+  return { app, invoiceDb, login, password }
 }
 
 test('the vendored invoice module is byte-identical to the one recorded from production', () => {
@@ -346,4 +346,145 @@ test('desktop-synced invoices are locked read-only on web while keeping read and
   assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}`, finance)).status, 200)
   assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}/history`, finance)).status, 200)
   assert.equal((await request(app, 'GET', `/api/fpgl/web/invoices/${id}/attachments`, finance)).status, 200)
+})
+
+test('legacy desktop pull adapts web-registered invoices into mini-program format with notes appended to remark', async t => {
+  const { app, invoiceDb, login } = await setup(t)
+  const finance = { ...await login('fin1'), 'X-School-Uid': 's1' }
+  await request(app, 'GET', '/api/fpgl/web/context', finance)
+  const unitId = invoiceDb.prepare<[], string>("SELECT id FROM fpgl_units WHERE code = '100001'").pluck().get() as string
+  const desktopHeaders = { Authorization: 'Bearer ' + desktopToken, 'x-tenant-id': unitId, 'x-tenant-code': '100001' }
+
+  // 1. Direct payment (vendor) web registration without seller_name/total_amount.
+  const vendorRes = await request(app, 'POST', '/api/fpgl/web/invoices', { ...finance, ...json }, body({
+    requestId: 'compat-vendor-1',
+    values: {
+      payee_type: 'vendor',
+      payee_name: '虚构文具公司',
+      payee_bank: '中国农业银行测试支行',
+      payee_account: '6228480012345678901',
+      pay_amount: 128.5,
+      issue_date: '20260915',
+      account_subject: '办公费',
+      summary: '支付办公费',
+      remark: 'A4打印纸两箱',
+      notes: '开学初采购',
+    },
+  }))
+  assert.equal(vendorRes.status, 201, JSON.stringify(vendorRes.body))
+
+  // 2. Personal advance web registration + finance update.
+  const advRes = await request(app, 'POST', '/api/fpgl/web/invoices', { ...finance, ...json }, body({
+    requestId: 'compat-adv-1',
+    values: {
+      payee_type: 'advance',
+      payee_name: '张老师',
+      reimburser_name: '张老师',
+      payee_bank: '工商银行',
+      payee_account: '6222021234567890123',
+      pay_amount: 60,
+      issue_date: '20260916',
+      account_subject: '差旅费',
+      summary: '支付差旅费',
+      remark: '',
+      notes: '教研垫付车票',
+    },
+  }))
+  assert.equal(advRes.status, 201, JSON.stringify(advRes.body))
+  const advId = advRes.body.id as string
+  const finSave = await request(app, 'POST', `/api/fpgl/web/invoices/${advId}/workflow`, { ...finance, ...json }, body({
+    requestId: 'compat-adv-fin',
+    baseVersion: 1,
+    operation: 'finance-save',
+    values: { pay_amount: 65, account_subject: '培训费', notes: '财务核定65元' },
+  }))
+  assert.equal(finSave.status, 200, JSON.stringify(finSave.body))
+
+  // Legacy desktop pull (no registration=1 / workflow=1 query params) should succeed with mapped fields.
+  const pulled = await request(app, 'GET', '/api/fpgl/desktop/invoice-captures/pull?status=pending', desktopHeaders)
+  assert.equal(pulled.status, 200, JSON.stringify(pulled.body))
+  const items = pulled.body.items as Record<string, unknown>[]
+  const vendorItem = items.find(item => item.id === vendorRes.body.id)
+  const advItem = items.find(item => item.id === advId)
+  assert.ok(vendorItem)
+  assert.equal(vendorItem.seller_name, '虚构文具公司')
+  assert.equal(vendorItem.total_amount, 128.5)
+  assert.equal(vendorItem.account_subject, '办公费')
+  assert.equal(vendorItem.remark, 'A4打印纸两箱\n备注：开学初采购')
+  assert.deepEqual(vendorItem.verify_result, { salerBank: '中国农业银行测试支行 6228480012345678901' })
+  assert.equal('workflow' in vendorItem, false)
+
+  assert.ok(advItem)
+  assert.equal(advItem.reimburser_name, '张老师')
+  assert.equal(advItem.total_amount, 65)
+  assert.equal(advItem.account_subject, '培训费')
+  assert.equal(advItem.remark, '备注：财务核定65元')
+  assert.equal('workflow' in advItem, false)
+})
+
+test('desktop can pair with unified school finance account and call desktop routes scoped to that school', async t => {
+  const { app, password } = await setup(t)
+
+  // Non-finance role cannot pair desktop.
+  const hrRes = await request(app, 'POST', '/api/fpgl/desktop/session', json, body({ loginName: 'hr1', password, unitCode: '100001' }))
+  assert.equal(hrRes.status, 403, JSON.stringify(hrRes.body))
+  assert.equal(hrRes.body.error, 'role_not_allowed')
+
+  // Wrong school code is rejected.
+  const mismatchRes = await request(app, 'POST', '/api/fpgl/desktop/session', json, body({ loginName: 'fin1', password, unitCode: '100002' }))
+  assert.equal(mismatchRes.status, 403, JSON.stringify(mismatchRes.body))
+  assert.equal(mismatchRes.body.error, 'school_mismatch')
+
+  // Finance account pairs successfully.
+  const pairRes = await request(app, 'POST', '/api/fpgl/desktop/session', json, body({ loginName: 'fin1', password, unitCode: '100001' }))
+  assert.equal(pairRes.status, 200, JSON.stringify(pairRes.body))
+  const token = pairRes.body.token as string
+  assert.ok(token && token.length === 43)
+  assert.equal(pairRes.body.schoolCode, '100001')
+  assert.equal(pairRes.body.schoolName, '虚构学校1')
+
+  // Can pull captures and list mobile accounts using the session token.
+  const pullRes = await request(app, 'GET', '/api/fpgl/desktop/invoice-captures/pull?status=pending', {
+    Authorization: 'Bearer ' + token,
+    'x-tenant-code': '100001',
+  })
+  assert.equal(pullRes.status, 200, JSON.stringify(pullRes.body))
+
+  const acctRes = await request(app, 'GET', '/api/fpgl/desktop/mobile-accounts', {
+    Authorization: 'Bearer ' + token,
+    'x-tenant-code': '100001',
+  })
+  assert.equal(acctRes.status, 200, JSON.stringify(acctRes.body))
+
+  // Cross-school header spoofing is blocked.
+  const spoofRes = await request(app, 'GET', '/api/fpgl/desktop/invoice-captures/pull?status=pending', {
+    Authorization: 'Bearer ' + token,
+    'x-tenant-code': '100002',
+  })
+  assert.equal(spoofRes.status, 403, JSON.stringify(spoofRes.body))
+  assert.equal(spoofRes.body.error, 'school_mismatch')
+
+  // Logout revokes the session token immediately.
+  const logoutRes = await request(app, 'DELETE', '/api/fpgl/desktop/session', { Authorization: 'Bearer ' + token })
+  assert.equal(logoutRes.status, 200)
+  const afterLogout = await request(app, 'GET', '/api/fpgl/desktop/invoice-captures/pull?status=pending', {
+    Authorization: 'Bearer ' + token,
+    'x-tenant-code': '100001',
+  })
+  assert.equal(afterLogout.status, 401)
+})
+
+test('unified school finance account can also log directly into mini-program /api/fpgl/mp/session', async t => {
+  const { app, password } = await setup(t)
+
+  // Non-finance unified account cannot log into mini-program via finance bridge.
+  const hrMp = await request(app, 'POST', '/api/fpgl/mp/session', json, body({ code: 'dev-code-hr', account: 'hr1', password }))
+  assert.equal(hrMp.status, 401, JSON.stringify(hrMp.body))
+
+  // Unified school finance account logs directly into mini-program and receives unit binding.
+  const finMp = await request(app, 'POST', '/api/fpgl/mp/session', json, body({ code: 'dev-code-fin1', account: 'fin1', password }))
+  assert.equal(finMp.status, 200, JSON.stringify(finMp.body))
+  assert.ok(typeof finMp.body.token === 'string' && finMp.body.token.length > 20)
+  const units = finMp.body.units as Array<{ code?: string; name?: string }>
+  assert.ok(Array.isArray(units) && units.some(u => u.code === '100001' && u.name === '虚构学校1'))
 })

@@ -40,7 +40,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onKey))
 </template>
 
 <style scoped>
-.dialog-backdrop { position: fixed; inset: 0; z-index: 60; background: rgba(15, 23, 42, .35); display: grid; place-items: center; padding: 16px; }
+.dialog-backdrop { position: fixed; inset: 0; z-index: 3000; background: rgba(15, 23, 42, .35); display: grid; place-items: center; padding: 16px; }
 .dialog { width: min(100%, 440px); background: var(--ui-surface, #fff); border-radius: 8px; padding: 20px 22px; display: grid; gap: 12px; box-shadow: 0 12px 32px rgba(15, 23, 42, .2); }
 .dialog h2 { margin: 0; font-size: 16px; }
 .dialog p { margin: 0; color: var(--ui-text-2, #374151); line-height: 1.6; }

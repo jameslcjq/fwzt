@@ -3,7 +3,7 @@ import express, { type RequestHandler } from 'express'
 import { readSession } from '../auth/sessions.js'
 import { isPlatformAdmin } from '../bureau/school-registry.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
-import { createDirectory, DirectoryError, editableSchemes, type Authority } from '../admin/directory.js'
+import { createDirectory, defaultInitialPassword, DirectoryError, editableSchemes, type Authority } from '../admin/directory.js'
 import { buildAccountImportPreview, importAccounts } from '../auth/account-preview.js'
 import { isRoleForScope, readAccountByLoginName, setAccountDisabled, storeImportedAccount } from '../auth/accounts.js'
 import { hashNewPassword } from '../auth/legacy-passwords.js'
@@ -14,14 +14,8 @@ import {
 import { readRegion } from '../regions.js'
 import { readSessionCookie } from './auth-routes.js'
 
-// 20 characters from a 56-symbol alphabet without look-alikes (0/O/o, 1/l/I); rejection sampling keeps it uniform.
-const passwordAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
 function initialPassword() {
-  let result = ''
-  while (result.length < 20) {
-    for (const byte of randomBytes(32)) if (byte < 224 && result.length < 20) result += passwordAlphabet[byte % 56]
-  }
-  return result
+  return defaultInitialPassword
 }
 
 // Platform-administrator account management: list accounts, adjust school grants, disable accounts.

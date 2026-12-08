@@ -56,7 +56,7 @@ function save() {
   })
 }
 async function reset(account: Account) {
-  if (!await confirmAction({ title: '重置 ' + account.loginName + ' 的密码？', message: '系统生成新的初始密码，只显示一次；正在用的登录立即失效，下次登录必须改密码。', confirm: '重置密码', danger: true })) return
+  if (!await confirmAction({ title: '重置 ' + account.loginName + ' 的密码？', message: '重置后默认密码为 admin123；正在用的登录立即失效，下次登录必须改密码。', confirm: '重置密码', danger: true })) return
   void run(async () => {
     const data = await schoolRequest(props.schoolUid, 'accounts/' + encodeURIComponent(account.accountUid) + '/reset-password', { method: 'POST', body: {} })
     if (!isRecord(data) || typeof data.initialPassword !== 'string') throw new Error('重置失败，请重试')
@@ -81,8 +81,8 @@ onMounted(() => { void run(load) })
     <p v-if="error && !editing.open" class="ui-error" role="alert">{{ error }}</p>
     <ToastNotice v-model="notice" />
     <div v-if="issued" class="issued" role="status">
-      <p>登录名 <strong>{{ issued.loginName }}</strong> 的初始密码 <code>{{ issued.initialPassword }}</code></p>
-      <p>请当面或电话告知本人；关闭后无法再次查看，首次登录必须修改。</p>
+      <p>登录名 <strong>{{ issued.loginName }}</strong> 的默认密码 <code>{{ issued.initialPassword }}</code></p>
+      <p>请告知本人；首次登录必须修改密码。</p>
       <ElButton size="small" @click="issued = null">我已告知，关闭</ElButton>
     </div>
     <div class="filter-bar">

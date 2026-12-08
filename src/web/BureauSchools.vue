@@ -303,5 +303,5 @@ const time = (value: string | null) => value ? new Date(value).toLocaleString('z
 .schools-key { display: grid; gap: 0.5rem; padding: 0.75rem 1rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .schools-key code { font-family: ui-monospace, Consolas, monospace; word-break: break-all; user-select: all; }
 .schools-backup { display: grid; gap: 0.75rem; }
-.schools-body select { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
+.schools-body select { height: 36px; min-height: 36px; padding: 0.3rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 </style>

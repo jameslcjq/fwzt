@@ -39,8 +39,13 @@ h2 { font-size: 14px; font-weight: 600; }
 .ui-field { display: grid; gap: 6px; }
 .ui-field label { font-weight: 600; }
 .ui-field small { color: var(--ui-text-3); font-size: 12px; }
-.ui-field .el-input { --el-input-height: 40px; }
-.ui-auth-card .ui-auth-submit { width: 100%; min-height: 40px; }
+.ui-field .el-input, .el-input { --el-input-height: 36px; }
+.el-button { height: 36px; min-height: 36px; padding: 0 14px; font-size: 13px; line-height: 1; white-space: nowrap; flex-shrink: 0; }
+.el-button.is-text, .el-button.is-link { padding: 0 8px; }
+.el-button--small { height: 28px; min-height: 28px; padding: 0 10px; font-size: 12px; }
+.el-button--small.is-text, .el-button--small.is-link { padding: 0 6px; }
+.el-button--large { height: 40px; min-height: 40px; padding: 0 18px; font-size: 14px; }
+.ui-auth-card .ui-auth-submit { width: 100%; height: 40px; min-height: 40px; }
 .ui-auth-card .ui-auth-return { margin-left: 0; justify-self: center; min-height: 32px; }
 .ui-success, .ui-error {
   padding: 8px 12px;
@@ -170,7 +175,8 @@ tr.is-selected td:first-child { box-shadow: inset 3px 0 0 var(--ui-brand); }
 .ui-archive-filter label { font-weight: 600; }
 .ui-archive-filter :where(input, select) {
   padding: 5px 8px;
-  min-height: 32px;
+  height: 36px;
+  min-height: 36px;
   font: inherit;
   color: var(--ui-text);
   background: var(--ui-surface);

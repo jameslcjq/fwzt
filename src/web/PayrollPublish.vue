@@ -134,5 +134,5 @@ onMounted(() => { void run(loadPublished) })
 .payroll-page { display: grid; gap: 1rem; max-width: 56rem; }
 .payroll-block { padding: 1rem; display: grid; gap: 0.75rem; }
 .payroll-block h3 { margin: 0; font-size: 0.95rem; }
-.payroll-block input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); max-width: 14rem; }
+.payroll-block input[type='month'] { height: 36px; min-height: 36px; padding: 0.3rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); max-width: 14rem; }
 </style>

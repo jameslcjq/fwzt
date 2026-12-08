@@ -116,7 +116,7 @@ test('a school account gets a server-generated initial password that works once 
   const created = await post({ ...vendor, ...write }, valid)
   assert.equal(created.status, 201)
   assert.equal(created.body.loginName, 'listed-hr')
-  assert.match(created.body.initialPassword, /^[A-HJ-NP-Za-kmnp-z2-9]{20}$/)
+  assert.equal(created.body.initialPassword, 'admin123')
   assert.equal((await post({ ...vendor, ...write }, valid)).status, 409)
   const stored = db.prepare<[], { must_change_password: number; password_algorithm: string; password_hash: string }>(
     "SELECT must_change_password, password_algorithm, password_hash FROM auth_accounts WHERE login_name = 'listed-hr'").get()

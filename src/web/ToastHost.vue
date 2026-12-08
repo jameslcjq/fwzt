@@ -11,7 +11,7 @@ import { toasts } from './toast'
 </template>
 
 <style scoped>
-.toast-host { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 70; display: grid; gap: 8px; width: min(92vw, 480px); pointer-events: none; }
+.toast-host { position: fixed; top: 64px; left: 50%; transform: translateX(-50%); z-index: 3100; display: grid; gap: 8px; width: min(92vw, 480px); pointer-events: none; }
 .toast { margin: 0; padding: 10px 14px; border-radius: 6px; background: var(--ui-success-bg, #ecfdf5); color: var(--ui-success-text, #065f46); border: 1px solid rgba(6, 95, 70, .18); box-shadow: 0 6px 18px rgba(15, 23, 42, .12); text-align: center; }
 .toast-enter-active, .toast-leave-active { transition: opacity .2s ease, transform .2s ease; }
 .toast-enter-from, .toast-leave-to { opacity: 0; transform: translateY(-6px); }

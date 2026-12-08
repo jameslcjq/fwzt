@@ -5,7 +5,7 @@ import { createAssessments } from '../people/assessments.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createProfileRecords } from '../people/profile-records.js'
 import { createRegisterImport, type BatchInitPlan, type BatchInputFile, type ImportMode, type ImportPlan, type PlannedRow } from '../people/register-import.js'
-import { buildRegisterView, detectRegisterForm, exportRegister, readRegister, registerFormLabels, RegisterReadError, resolveRegisterColumns, type PersonFile, type RegisterForm } from '../people/registers.js'
+import { buildRegisterView, detectRegisterForm, exportRegister, listWorkbookSheets, readRegister, registerFormLabels, RegisterReadError, resolveRegisterColumns, type PersonFile, type RegisterForm } from '../people/registers.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
 // The bureau's registers (附件1 在编教职工基本信息登记表, 附件4 年度考核结果登记表) as views of the HR master file:
@@ -134,10 +134,26 @@ export function createRegisterRouter(db: PlatformDatabase, options: GateOptions 
       if (typeof b64 !== 'string' || !b64) return null
       const data = Buffer.from(b64, 'base64')
       if (!data.length) return null
-      out.push({ fileName, data })
+      const rawSheet = (item as { sheetName?: unknown }).sheetName
+      const sheetName = typeof rawSheet === 'string' && rawSheet.trim() ? rawSheet.slice(0, 120) : undefined
+      out.push({ fileName, data, ...(sheetName ? { sheetName } : {}) })
     }
     return out
   }
+
+  router.post('/workbook-sheets', gate.requireSchool(writers, 'hr', true), raw, async (request, response, next) => {
+    try {
+      if (!Buffer.isBuffer(request.body) || !request.body.length) {
+        response.status(400).json({ error: 'invalid_body', message: '请选择有效的 Excel 文件' })
+        return
+      }
+      const sheets = await listWorkbookSheets(request.body)
+      response.json({ sheets })
+    } catch (error) {
+      if (error instanceof RegisterReadError) response.status(400).json({ error: 'rejected', message: error.message })
+      else next(error)
+    }
+  })
 
   router.post('/init-preview', gate.requireSchool(writers, 'hr', true), jsonLarge, async (request, response, next) => {
     try {

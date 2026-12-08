@@ -94,22 +94,26 @@ function removeLine(index: number) {
 
 function lineWarnings(index: number): string[] {
   const line = form.lines[index]
-  const flags = touched[index]
-  if (!line || !flags) return []
+  if (!line) return []
   const result = policyOf(index)
   if (result.scope.code === 'UNKNOWN') return []
   const warnings: string[] = []
   if (result.hotelOverLimit && result.hotelExcess !== null && result.hotelLimit !== null) {
-    warnings.push(`住宿费超标 ${fmtMoney(result.hotelExcess)} 元（限额 ${fmtMoney(result.hotelLimit)} 元）`)
+    const basis = result.hotelDailyLimit !== null ? `，按 ${result.hotelDailyLimit} 元/人/晚 × ${result.hotelNights} 晚 × ${result.travelerCount} 人` : ''
+    warnings.push(`住宿费超标 ${fmtMoney(result.hotelExcess)} 元（限额 ${fmtMoney(result.hotelLimit)} 元${basis}）`)
   }
-  if (flags.meal_allowance && money(line.meal_allowance) > result.mealTotal + 0.005) {
+  if (money(line.meal_allowance) > result.mealTotal + 0.005) {
     warnings.push(`伙食补助超标 ${fmtMoney(money(line.meal_allowance) - result.mealTotal)} 元（标准 ${fmtMoney(result.mealTotal)} 元）`)
   }
-  if (flags.city_transport_fee && money(line.city_transport_fee) > result.cityTransportFullCap + 0.005) {
+  if (money(line.city_transport_fee) > result.cityTransportFullCap + 0.005) {
     warnings.push(`市内交通费超标 ${fmtMoney(money(line.city_transport_fee) - result.cityTransportFullCap)} 元（标准 ${fmtMoney(result.cityTransportFullCap)} 元）`)
   }
   return warnings
 }
+
+const allWarnings = computed(() =>
+  form.lines.flatMap((_, index) => lineWarnings(index).map(msg => `第 ${index + 1} 条：${msg}`)),
+)
 
 watch(
   () => [form.traveler_count, form.lines.map(l => `${l.start_place}|${l.end_place}|${l.days}|${l.travel_date}`)],
@@ -123,6 +127,7 @@ const days = computed(() => money(form.lines.reduce((sum, line) => sum + (Number
 const ready = computed(() => form.applicant_name.trim() !== '' && form.lines.length > 0 && form.lines.every(line => line.start_place.trim() && line.end_place.trim() && line.purpose.trim() && Number(line.days) > 0))
 
 function submit() {
+  if (allWarnings.value.length > 0) return
   emit('submit', { applicant_name: form.applicant_name, department: form.department, transport: form.transport, traveler_count: Number(form.traveler_count) || 1, remark: form.remark,
     lines: form.lines.map(line => Object.fromEntries(Object.entries(line).filter(([, value]) => value !== '').map(([key, value]) => [key, key === 'travel_date' || key.endsWith('_place') || key === 'purpose' ? value : Number(value)]))) })
 }
@@ -144,7 +149,7 @@ function submit() {
       <div class="ui-field"><label :for="'tl-nights-' + index">住宿晚数<small>（默认天数减一）</small></label><ElInput :id="'tl-nights-' + index" v-model="line.hotel_nights" type="number" min="0" :disabled="busy" @input="onNightsInput(index)" /></div>
       <div v-for="[key, label] in feeFields" :key="key" class="ui-field"><label :for="'tl-' + key + '-' + index">{{ label }}（元）</label>
         <ElInput :id="'tl-' + key + '-' + index" v-model="line[key]" type="number" min="0" step="0.01" :disabled="busy" @input="onFeeInput(index, key)" /></div>
-      <p v-if="lineWarnings(index).length" class="line-warn" role="status">{{ lineWarnings(index).join('；') }}</p>
+      <p v-if="lineWarnings(index).length" class="line-warn" role="alert">{{ lineWarnings(index).join('；') }}</p>
       <div class="line-actions">
         <ElButton size="small" :disabled="busy" @click="applyAutoLine(index, true)">按标准重填补助</ElButton>
         <ElButton v-if="form.lines.length > 1" size="small" :disabled="busy" @click="removeLine(index)">删除这一条</ElButton>
@@ -153,8 +158,9 @@ function submit() {
     <ElButton :disabled="busy || form.lines.length >= 50" @click="addLine">增加一条明细</ElButton>
     <div class="ui-field"><label for="tf-remark">备注</label><ElInput id="tf-remark" v-model="form.remark" type="textarea" :rows="2" maxlength="500" :disabled="busy" /></div>
     <p class="travel-total">合计 {{ days }} 天，{{ total }} 元（伙食补助与市内交通费按地点、天数与人数自动填入，可手改或改为 0）</p>
+    <p v-if="allWarnings.length" class="line-warn" role="alert">存在超标费用（共 {{ allWarnings.length }} 项），请修改至标准以内后再提交。</p>
     <div class="travel-actions">
-      <ElButton type="primary" native-type="submit" :disabled="busy || !ready">{{ submitLabel }}</ElButton>
+      <ElButton type="primary" native-type="submit" :disabled="busy || !ready || allWarnings.length > 0">{{ submitLabel }}</ElButton>
       <ElButton :disabled="busy" @click="emit('cancel')">取消</ElButton>
     </div>
   </form>
@@ -163,7 +169,7 @@ function submit() {
 <style scoped>
 .travel-form { display: grid; gap: 0.75rem; max-width: 46rem; }
 .travel-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem 0.75rem; padding: 0.75rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
-.line-warn { grid-column: 1 / -1; margin: 0; padding: 0.45rem 0.65rem; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 0.875rem; }
+.line-warn { grid-column: 1 / -1; margin: 0; padding: 0.45rem 0.65rem; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 0.875rem; }
 .line-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .travel-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .travel-actions .el-button, .line-actions .el-button { margin-left: 0; justify-self: start; }

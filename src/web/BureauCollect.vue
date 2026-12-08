@@ -139,5 +139,5 @@ function save() {
 <style scoped>
 .collect-body { max-width: 32rem; display: grid; gap: 1rem; padding: 1rem; }
 .collect-body .ui-auth-form { margin: 0; }
-.collect-body select, .collect-body input[type='month'] { min-height: 40px; padding: 0.4rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
+.collect-body select, .collect-body input[type='month'] { height: 36px; min-height: 36px; padding: 0.3rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 </style>

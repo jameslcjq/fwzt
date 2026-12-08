@@ -798,6 +798,8 @@ test('2026-11-22: strict HR register validation catches bad checksum, gender mis
   const idCol = headerMap.get('身份证号码') ?? headerMap.get('身份证号')!
   const genderCol = headerMap.get('性别')!
   const phoneCol = headerMap.get('联系电话') ?? headerMap.get('手机号码')!
+  // Row 6 (first person): exact 11-digit numeric phone cell from Excel should be accepted losslessly
+  if (phoneCol) sheet.getRow(6).getCell(phoneCol).value = 13800000001
   // Row 7 (second person): bad checksum + wrong gender + bad phone
   sheet.getRow(7).getCell(idCol).value = '110101199001010019' // wrong check digit (should be 5)
   sheet.getRow(7).getCell(genderCol).value = '女' // 17th digit is 1 (男)

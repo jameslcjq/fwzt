@@ -142,7 +142,7 @@ export function calculateTravelPolicy(input: {
     : defaultNights
   const hotel = hotelRate(input.endPlace, input.travelDate)
   const hotelActual = Math.max(0, Number(input.hotelActual) || 0)
-  const hotelLimit = hotel ? money(hotel.daily * hotelNights) : null
+  const hotelLimit = hotel ? money(hotel.daily * hotelNights * travelerCount) : null
   const hotelExcess = hotelLimit === null ? null : money(Math.max(0, hotelActual - hotelLimit))
 
   return {

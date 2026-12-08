@@ -34,9 +34,10 @@ export interface PlannedRow {
 }
 export interface ImportPlan { form: RegisterForm; mode: ImportMode; fileName: string; fileSha256: string; found: string[]; missing: string[]; rows: PlannedRow[]
   summary: { create: number; update: number; skip: number; error: number; choose: number } }
-export interface BatchInputFile { fileName: string; data: Buffer }
+export interface BatchInputFile { fileName: string; data: Buffer; sheetName?: string }
 export interface BatchRecognizedFile {
   fileName: string
+  sheetName?: string
   form: RegisterForm
   label: string
   totalRows: number
@@ -136,12 +137,20 @@ function validateStrictRow(
       }
     }
   }
-  // 联系电话校验（拦截科学计数法/数值型、非 11 位手机号且非座机）
+  // 联系电话校验（11 位手机号在 Excel 数值精度内无损，允许精确 11 位整数数值自动转文本；仍拦截科学计数法文本、小数及不合法号码）
   if (row.cells.phone !== undefined) {
     const rawPhone = row.cells.phone.trim()
     if (rawPhone) {
-      if (row.numericCells?.phone !== undefined || scientificNotationPattern.test(rawPhone)) {
-        issues.push({ column: 'phone', message: '联系电话被表格存为数值或科学计数法格式，请设为文本格式后重新填写' })
+      const numericMeta = row.numericCells?.phone
+      if (numericMeta !== undefined) {
+        const numericText = Number.isInteger(numericMeta.raw) ? String(numericMeta.raw) : ''
+        if (/^1[3-9]\d{9}$/.test(numericText)) {
+          row.cells.phone = numericText
+        } else {
+          issues.push({ column: 'phone', message: `联系电话（${rawPhone}）格式不正确，须为 11 位手机号或区号+座机号` })
+        }
+      } else if (scientificNotationPattern.test(rawPhone)) {
+        issues.push({ column: 'phone', message: '联系电话被表格存为科学计数法格式，请设为文本格式后重新填写' })
       } else {
         const cleaned = rawPhone.replace(/[\s-]+/g, '')
         if (!/^1[3-9]\d{9}$/.test(cleaned) && !/^0\d{2,3}\d{7,8}$/.test(cleaned)) {
@@ -541,7 +550,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
       if (suspectedIdentity.test(item.fileName)) {
         throw new RegisterReadError('导入文件名中不能包含疑似身份证号码')
       }
-      const form = await detectRegisterForm(item.data)
+      const form = await detectRegisterForm(item.data, item.sheetName)
       if (form === 'staffInfo') {
         throw new RegisterReadError(`《${item.fileName}》被识别为《事业单位工作人员信息表》（仅用于导出），初始化请勿选入该表`)
       }
@@ -560,11 +569,11 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
       throw new RegisterReadError('缺少《在编教职工基本信息登记表》作为建档主表；请先选入《在编教职工基本信息登记表》（另两张表可选一起选入）')
     }
 
-    const primaryRead = await readRegister(primaryEntry.form, primaryEntry.file.data, resolveRegisterColumns(db, primaryEntry.form, now))
+    const primaryRead = await readRegister(primaryEntry.form, primaryEntry.file.data, resolveRegisterColumns(db, primaryEntry.form, now), primaryEntry.file.sheetName)
     const payrollFile = byForm.get('payrollRoster')
     const assessmentFile = byForm.get('assessment')
-    const payrollRead = payrollFile ? await readRegister('payrollRoster', payrollFile.data, resolveRegisterColumns(db, 'payrollRoster', now)) : null
-    const assessmentRead = assessmentFile ? await readRegister('assessment', assessmentFile.data, resolveRegisterColumns(db, 'assessment', now)) : null
+    const payrollRead = payrollFile ? await readRegister('payrollRoster', payrollFile.data, resolveRegisterColumns(db, 'payrollRoster', now), payrollFile.sheetName) : null
+    const assessmentRead = assessmentFile ? await readRegister('assessment', assessmentFile.data, resolveRegisterColumns(db, 'assessment', now), assessmentFile.sheetName) : null
 
     interface PrimaryMeta {
       index: number
@@ -627,7 +636,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
 
     const cleanDash = (raw?: string) => {
       const s = (raw ?? '').trim()
-      return !s || s === '--' || s === '—' || s === '-' ? '' : s
+      return !s || s === '--' || s === '—' || s === '-' || s === '.' ? '' : s
     }
 
     const mergedRows: RegisterRow[] = primaryMeta.map(meta => {
@@ -714,6 +723,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     const files: BatchRecognizedFile[] = [
       {
         fileName: primaryEntry.file.fileName,
+        ...(primaryEntry.file.sheetName ? { sheetName: primaryEntry.file.sheetName } : {}),
         form: primaryEntry.form,
         label: registerFormLabels[primaryEntry.form],
         totalRows: primaryRead.rows.length,
@@ -724,6 +734,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     if (assessmentFile && assessmentRead) {
       files.push({
         fileName: assessmentFile.fileName,
+        ...(assessmentFile.sheetName ? { sheetName: assessmentFile.sheetName } : {}),
         form: 'assessment',
         label: registerFormLabels.assessment,
         totalRows: assessmentRead.rows.length,
@@ -734,6 +745,7 @@ export function createRegisterImport(db: PlatformDatabase, keys: PersonKeys | un
     if (payrollFile && payrollRead) {
       files.push({
         fileName: payrollFile.fileName,
+        ...(payrollFile.sheetName ? { sheetName: payrollFile.sheetName } : {}),
         form: 'payrollRoster',
         label: registerFormLabels.payrollRoster,
         totalRows: payrollRead.rows.length,

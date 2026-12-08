@@ -125,7 +125,7 @@ test('account details: posts change, passwords reset once with forced change, an
 
   const reset = await request(app, 'POST', '/api/platform/accounts/' + uid('hr-a') + '/reset-password', { ...vendor, Origin: origin })
   assert.equal(reset.status, 200)
-  assert.match(reset.body.initialPassword, /^[A-Za-z0-9]{20}$/)
+  assert.equal(reset.body.initialPassword, 'admin123')
   const fresh = await startSession(db, 'hr-a', reset.body.initialPassword, now, day)
   assert.ok(fresh)
   assert.equal(readSession(db, fresh.token, now)?.state, 'password-change-required')

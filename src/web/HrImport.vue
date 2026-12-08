@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ElButton } from 'element-plus'
+import { ElButton, ElDialog } from 'element-plus'
 import { computed, onMounted, ref, watch } from 'vue'
 import PersonnelSheetView, { type SheetColumn, type SheetRow } from './PersonnelSheetView.vue'
 import ToastNotice from './ToastNotice.vue'
@@ -68,7 +68,8 @@ async function download() {
 interface Field { field: string; before: string; after: string }
 interface Change { kind: string; label: string; action: 'new' | 'update'; fields: Field[]; draft: boolean; period?: { validFrom: string | null; validTo: string | null } }
 interface Row { rowNumber: number; name: string; action: 'create' | 'update' | 'skip' | 'error' | 'choose'; reason?: string; changes: Change[]; issues: { column: string; message: string }[] }
-interface RecognizedFile { fileName: string; form: string; label: string; totalRows: number; matchedRows: number; discardedRows: number }
+interface RecognizedFile { fileName: string; sheetName?: string; form: string; label: string; totalRows: number; matchedRows: number; discardedRows: number }
+interface WorkbookSheetInfo { name: string; rowCount: number }
 interface BatchPlan {
   files: RecognizedFile[]
   missingOptionalForms: { form: string; label: string }[]
@@ -88,10 +89,103 @@ const slotFiles = ref<Record<InitSlotKey, File | null>>({
   assessment: null,
   payrollRoster: null,
 })
+const slotSheets = ref<Record<InitSlotKey, WorkbookSheetInfo[]>>({
+  basicInfo: [],
+  assessment: [],
+  payrollRoster: [],
+})
+const slotSelectedSheet = ref<Record<InitSlotKey, string>>({
+  basicInfo: '',
+  assessment: '',
+  payrollRoster: '',
+})
 const pickedFiles = computed(() => initSlots.map(s => slotFiles.value[s.key]).filter((f): f is File => f !== null))
+const sheetPicker = ref<{
+  open: boolean
+  slotKey: InitSlotKey | null
+  fileName: string
+  sheets: WorkbookSheetInfo[]
+  selected: string
+  isNewPick: boolean
+}>({
+  open: false,
+  slotKey: null,
+  fileName: '',
+  sheets: [],
+  selected: '',
+  isNewPick: true,
+})
+const hasPendingSheetChoice = computed(() =>
+  initSlots.some(s => slotFiles.value[s.key] && slotSheets.value[s.key].length > 1 && !slotSelectedSheet.value[s.key]),
+)
 const plan = ref<BatchPlan | null>(null)
 const errorsOnly = ref(false)
 const shownPlanRows = computed(() => !plan.value ? [] : errorsOnly.value ? plan.value.rows.filter(r => r.action === 'error' || r.action === 'choose') : plan.value.rows)
+
+async function loadSlotSheets(slotKey: InitSlotKey, file: File) {
+  slotSheets.value[slotKey] = []
+  slotSelectedSheet.value[slotKey] = ''
+  try {
+    const response = await fetch(`/api/schools/${encodeURIComponent(props.schoolUid)}/registers/workbook-sheets`, {
+      method: 'POST',
+      credentials: 'same-origin',
+      headers: { 'Content-Type': 'application/octet-stream' },
+      body: await file.arrayBuffer(),
+    })
+    if (response.status === 401) { emit('expired'); return }
+    if (!response.ok) return
+    const data = await response.json().catch(() => null)
+    if (slotFiles.value[slotKey] !== file) return
+    if (isRecord(data) && Array.isArray(data.sheets)) {
+      const list = data.sheets.filter((item): item is WorkbookSheetInfo => isRecord(item) && typeof item.name === 'string')
+      slotSheets.value[slotKey] = list
+      if (list.length > 1) {
+        sheetPicker.value = {
+          open: true,
+          slotKey,
+          fileName: file.name,
+          sheets: list,
+          selected: '',
+          isNewPick: true,
+        }
+      }
+    }
+  } catch {
+    // Fallback to automatic sheet detection on preview
+  }
+}
+
+function openSheetPicker(slotKey: InitSlotKey) {
+  const file = slotFiles.value[slotKey]
+  const list = slotSheets.value[slotKey]
+  if (!file || list.length <= 1) return
+  sheetPicker.value = {
+    open: true,
+    slotKey,
+    fileName: file.name,
+    sheets: list,
+    selected: '',
+    isNewPick: false,
+  }
+}
+
+function confirmSheetPick(sheetName?: string) {
+  const chosen = sheetName ?? sheetPicker.value.selected
+  const key = sheetPicker.value.slotKey
+  if (!key || !chosen) return
+  slotSelectedSheet.value[key] = chosen
+  sheetPicker.value.open = false
+  plan.value = null
+  error.value = ''
+}
+
+function cancelSheetPick() {
+  const { slotKey, isNewPick } = sheetPicker.value
+  sheetPicker.value.open = false
+  if (isNewPick && slotKey && !slotSelectedSheet.value[slotKey]) {
+    clearSlot(slotKey)
+  }
+}
 
 function pickSlotFile(slotKey: InitSlotKey, event: Event) {
   const input = event.target as HTMLInputElement
@@ -100,26 +194,32 @@ function pickSlotFile(slotKey: InitSlotKey, event: Event) {
     slotFiles.value[slotKey] = f
     plan.value = null
     error.value = ''
+    void loadSlotSheets(slotKey, f)
   }
   input.value = ''
 }
 
 function clearSlot(slotKey: InitSlotKey) {
   slotFiles.value[slotKey] = null
+  slotSheets.value[slotKey] = []
+  slotSelectedSheet.value[slotKey] = ''
   plan.value = null
   error.value = ''
 }
 
 async function encodeFilesPayload() {
-  const encoded: { fileName: string; dataBase64: string }[] = []
-  for (const f of pickedFiles.value) {
+  const encoded: { fileName: string; dataBase64: string; sheetName?: string }[] = []
+  for (const slot of initSlots) {
+    const f = slotFiles.value[slot.key]
+    if (!f) continue
     const bytes = new Uint8Array(await f.arrayBuffer())
     let binary = ''
     const chunkSize = 0x8000
     for (let i = 0; i < bytes.length; i += chunkSize) {
       binary += String.fromCharCode(...bytes.subarray(i, i + chunkSize))
     }
-    encoded.push({ fileName: f.name, dataBase64: btoa(binary) })
+    const chosenSheet = slotSheets.value[slot.key].length > 1 ? slotSelectedSheet.value[slot.key] : ''
+    encoded.push({ fileName: f.name, dataBase64: btoa(binary), ...(chosenSheet ? { sheetName: chosenSheet } : {}) })
   }
   return { files: encoded }
 }
@@ -212,6 +312,14 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
             <span class="slot-box" :class="{ filled: Boolean(slotFiles[slot.key]) }">
               {{ slotFiles[slot.key] ? slotFiles[slot.key]!.name : '未选择文件' }}
             </span>
+            <template v-if="slotSheets[slot.key].length > 1">
+              <span v-if="slotSelectedSheet[slot.key]" class="sheet-tag">
+                工作表：{{ slotSelectedSheet[slot.key] }}
+              </span>
+              <ElButton size="small" :disabled="busy" @click="openSheetPicker(slot.key)">
+                {{ slotSelectedSheet[slot.key] ? '切换工作表' : '选择工作表' }}
+              </ElButton>
+            </template>
             <ElButton v-if="slotFiles[slot.key]" size="small" text type="danger" :disabled="busy" @click="clearSlot(slot.key)">清除</ElButton>
             <strong class="slot-label">{{ slot.label }}</strong>
             <span :class="['step-badge', slot.required ? 'req' : 'opt']">{{ slot.required ? '必选' : '可选' }}</span>
@@ -219,7 +327,7 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
         </div>
 
         <div class="row">
-          <ElButton type="primary" :disabled="busy || !slotFiles.basicInfo" @click="previewBatch">预览合并结果</ElButton>
+          <ElButton type="primary" :disabled="busy || !slotFiles.basicInfo || hasPendingSheetChoice" @click="previewBatch">预览合并结果</ElButton>
         </div>
 
         <div v-if="plan" class="plan">
@@ -228,7 +336,7 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
             <ul class="recognized-list">
               <li v-for="rf in plan.files" :key="rf.form">
                 <span class="step-badge done">{{ rf.label }}</span>
-                <span>{{ rf.fileName }}：读取 {{ rf.totalRows }} 行</span>
+                <span>{{ rf.fileName }}<template v-if="rf.sheetName"> [工作表：{{ rf.sheetName }}]</template>：读取 {{ rf.totalRows }} 行</span>
                 <template v-if="rf.form === 'basicInfo' || rf.form === 'master'">（建档基准名册）</template>
                 <template v-else>（匹配合入 {{ rf.matchedRows }} 人<template v-if="rf.discardedRows">，自动舍弃不在册 {{ rf.discardedRows }} 人</template>）</template>
               </li>
@@ -277,6 +385,39 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
           </ul>
         </div>
       </section>
+
+      <ElDialog
+        v-model="sheetPicker.open"
+        title="选择要导入的工作表"
+        width="460px"
+        :close-on-click-modal="false"
+        @close="cancelSheetPick"
+      >
+        <p class="sheet-modal-desc">
+          《{{ sheetPicker.fileName }}》包含 {{ sheetPicker.sheets.length }} 个工作表，请点选本次要导入的一个：
+        </p>
+        <ul class="sheet-option-list" role="radiogroup" aria-label="工作表列表">
+          <li
+            v-for="s in sheetPicker.sheets"
+            :key="s.name"
+            :class="['sheet-option-item', { active: sheetPicker.selected === s.name }]"
+            role="radio"
+            :aria-checked="sheetPicker.selected === s.name"
+            tabindex="0"
+            @click="sheetPicker.selected = s.name"
+            @dblclick="confirmSheetPick(s.name)"
+            @keydown.enter.prevent="sheetPicker.selected = s.name"
+          >
+            <span class="sheet-radio" aria-hidden="true" />
+            <span class="sheet-name">{{ s.name }}</span>
+            <span class="sheet-rows">{{ s.rowCount }} 行</span>
+          </li>
+        </ul>
+        <template #footer>
+          <ElButton @click="cancelSheetPick">取消</ElButton>
+          <ElButton type="primary" :disabled="!sheetPicker.selected" @click="confirmSheetPick()">确定</ElButton>
+        </template>
+      </ElDialog>
     </template>
   </div>
 </template>
@@ -303,6 +444,16 @@ onMounted(() => { if (props.sheetForm) void loadSheetView() })
 .slot-row { display: flex; flex-wrap: wrap; align-items: center; gap: 0.55rem; }
 .slot-box { min-width: 15rem; padding: 0.35rem 0.65rem; border: 1px solid var(--ui-border, #d1d5db); border-radius: 6px; background: #f9fafb; color: var(--ui-text-3, #6b7280); font-size: 0.875rem; }
 .slot-box.filled { background: #fff; color: var(--ui-text, #111827); border-color: var(--ui-brand, #1d4ed8); }
+.sheet-tag { display: inline-flex; align-items: center; padding: 0.2rem 0.6rem; border-radius: 6px; background: #eff6ff; border: 1px solid #bfdbfe; color: #1e40af; font-size: 0.84rem; font-weight: 500; }
+.sheet-modal-desc { margin: 0 0 0.75rem; font-size: 0.9rem; color: var(--ui-text-2, #374151); line-height: 1.5; }
+.sheet-option-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.45rem; max-height: 50vh; overflow: auto; }
+.sheet-option-item { display: flex; align-items: center; gap: 0.6rem; padding: 0.6rem 0.75rem; border: 1px solid var(--ui-border, #d1d5db); border-radius: 6px; cursor: pointer; transition: border-color 0.15s, background-color 0.15s; }
+.sheet-option-item:hover { border-color: var(--ui-brand, #1d4ed8); background: #f8fafc; }
+.sheet-option-item.active { border-color: var(--ui-brand, #1d4ed8); background: #eff6ff; }
+.sheet-radio { width: 14px; height: 14px; border-radius: 50%; border: 2px solid #9ca3af; flex-shrink: 0; box-sizing: border-box; }
+.sheet-option-item.active .sheet-radio { border-color: var(--ui-brand, #1d4ed8); border-width: 4px; }
+.sheet-name { flex: 1; font-size: 0.92rem; color: var(--ui-text, #111827); word-break: break-all; }
+.sheet-rows { font-size: 0.82rem; color: var(--ui-text-3, #6b7280); white-space: nowrap; }
 .slot-label { font-size: 0.92rem; margin-left: 0.2rem; }
 .row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
 .recognized-box { padding: 0.65rem 0.85rem; border: 1px solid #bbf7d0; background: #f0fdf4; border-radius: 6px; display: grid; gap: 0.35rem; font-size: 0.9rem; }

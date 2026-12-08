@@ -1,4 +1,4 @@
-import { randomBytes, randomUUID } from 'node:crypto'
+import { randomUUID } from 'node:crypto'
 import { insertGrants, isRoleForScope, readAccountGrants, type AccountGrant, type GrantScope } from '../auth/accounts.js'
 import { hashNewPassword } from '../auth/legacy-passwords.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
@@ -23,14 +23,11 @@ export const editableSchemes = ['finance_code', 'school_id_code', 'bureau_code']
 export type EditableScheme = typeof editableSchemes[number]
 const schoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
 
-// 20 characters from a 56-symbol alphabet without look-alikes; rejection sampling keeps it uniform.
-const passwordAlphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789'
+export const defaultInitialPassword = 'admin123'
+export const defaultResetPassword = defaultInitialPassword
+
 export function initialPassword() {
-  let result = ''
-  while (result.length < 20) {
-    for (const byte of randomBytes(32)) if (byte < 224 && result.length < 20) result += passwordAlphabet[byte % 56]
-  }
-  return result
+  return defaultInitialPassword
 }
 
 export function createDirectory(db: PlatformDatabase, now: () => number, invoiceDb?: PlatformDatabase) {
@@ -358,7 +355,7 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
     const current = account(accountUid)
     assertManageable(authority, current.grants)
     if (accountUid === actor.accountUid) throw new DirectoryError('forbidden', '自己的密码请在右上角“修改密码”里改')
-    const password = initialPassword()
+    const password = defaultResetPassword
     const hash = await hashNewPassword(password)
     const loginName = db.transaction(() => {
       // Re-verify manageability inside the write transaction to close the async bcrypt TOCTOU window.

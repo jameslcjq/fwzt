@@ -398,7 +398,8 @@ function appointmentWrite(_cell: string, person: PersonDraft, ctx: Ctx): { chang
   const explicitPost = (has('appointment') ? (person.columns.appointment ?? '').trim() : '') || parsedJob.post
   const rawLevel = has('postLevel') ? (person.columns.postLevel ?? '').trim() : ''
   const level = rawLevel ? normalizeJobLevelForDisplay(rawLevel, rawLevel) : ''
-  const rawLevelSince = has('postLevelSince') ? (person.columns.postLevelSince ?? '').trim() : ''
+  const rawLevelSinceRaw = has('postLevelSince') ? (person.columns.postLevelSince ?? '').trim() : ''
+  const rawLevelSince = !rawLevelSinceRaw || rawLevelSinceRaw === '.' || rawLevelSinceRaw === '-' || rawLevelSinceRaw === '--' || rawLevelSinceRaw === '—' ? '' : rawLevelSinceRaw
   const salaryGrade = has('salaryGrade') ? (person.columns.salaryGrade ?? '').trim() : ''
   const unit = has('appointingUnit') ? (person.columns.appointingUnit ?? '').trim() : ''
   const approval = has('approvalNumber') ? (person.columns.approvalNumber ?? '').trim() : ''
@@ -1235,6 +1236,7 @@ async function loadSheets(data: Buffer): Promise<XlsSheet[]> {
         return cellInfoFromExcelValue(cell.value, typeof cell.numFmt === 'string' ? cell.numFmt : undefined)
       }
       return {
+        name: ws.name,
         rowCount: ws.rowCount,
         columnCount: Math.min(ws.columnCount, MAX_SCAN_COLS),
         getCellText(row: number, col: number) {
@@ -1268,9 +1270,23 @@ export const registerFormLabels: Record<RegisterForm, string> = {
   assessment: '年度考核结果登记表',
 }
 
-// Identifies which register form a workbook is solely from its header cells (never from its filename).
-export async function detectRegisterForm(data: Buffer): Promise<RegisterForm> {
+export async function listWorkbookSheets(data: Buffer): Promise<{ name: string; rowCount: number }[]> {
   const sheets = await loadSheets(data)
+  return sheets.map(s => ({ name: s.name, rowCount: s.rowCount }))
+}
+
+function selectTargetSheets(sheets: XlsSheet[], sheetName?: string): XlsSheet[] {
+  const raw = sheetName ?? ''
+  const wanted = raw.trim()
+  if (!wanted) return sheets
+  const matched = sheets.find(s => s.name === raw) ?? sheets.find(s => s.name.trim() === wanted)
+  if (!matched) throw new RegisterReadError(`工作簿中未找到名为“${wanted}”的工作表`)
+  return [matched]
+}
+
+// Identifies which register form a workbook is solely from its header cells (never from its filename).
+export async function detectRegisterForm(data: Buffer, sheetName?: string): Promise<RegisterForm> {
+  const sheets = selectTargetSheets(await loadSheets(data), sheetName)
   for (const sheet of sheets) {
     const maxCols = Math.min(sheet.columnCount, MAX_SCAN_COLS)
     let nameRow = 0
@@ -1300,8 +1316,8 @@ export async function detectRegisterForm(data: Buffer): Promise<RegisterForm> {
 
 // Finds the header by the columns' titles (newlines and spaces ignored, merged parents filled in) and returns the data rows
 // as { column id → cell text }. Columns the file lacks are simply absent.
-export async function readRegister(form: RegisterForm, data: Buffer, columns = registerForms[form].columns): Promise<{ rows: RegisterRow[]; found: string[]; missing: string[] }> {
-  const sheets = await loadSheets(data)
+export async function readRegister(form: RegisterForm, data: Buffer, columns = registerForms[form].columns, sheetName?: string): Promise<{ rows: RegisterRow[]; found: string[]; missing: string[] }> {
+  const sheets = selectTargetSheets(await loadSheets(data), sheetName)
   const spec = registerForms[form]
   for (const sheet of sheets) {
     const maxCols = Math.min(sheet.columnCount, MAX_SCAN_COLS)
