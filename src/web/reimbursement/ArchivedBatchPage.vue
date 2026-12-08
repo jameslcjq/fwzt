@@ -1,0 +1,610 @@
+<script setup lang="ts">
+import { ElButton, ElInput } from 'element-plus'
+import { computed, onMounted, reactive, ref } from 'vue'
+import { isRecord } from '../api'
+import { confirmAction } from '../dialog'
+import ToastNotice from '../ToastNotice.vue'
+import ReimburseReportModal from './ReimburseReportModal.vue'
+import {
+  formatCurrency,
+  handleReimburseError,
+  reimburseDownload,
+  reimburseRequest,
+  type BatchSummaryItem,
+  type ReimburseInvoiceItem,
+  type ReimbursePackage,
+} from './reimburse-api'
+
+const props = defineProps<{
+  schoolUid: string
+  roles: string[]
+  readOnly?: boolean
+}>()
+
+const emit = defineEmits<{ expired: [] }>()
+
+const canWrite = computed(() => !props.readOnly)
+const batches = ref<BatchSummaryItem[]>([])
+const selectedBatchNo = ref('')
+const checkedBatchNos = ref<string[]>([])
+const activeReport = ref<ReimbursePackage | null>(null)
+const archivedInvoices = ref<ReimburseInvoiceItem[]>([])
+
+const filter = reactive({ month: '', keyword: '' })
+const busy = ref(false)
+const error = ref('')
+const notice = ref('')
+
+const reportModalOpen = ref(false)
+const reportInitialTab = ref<'detail' | 'voucher' | 'import'>('detail')
+const modalPackage = ref<ReimbursePackage | null>(null)
+const multiVoucherPackages = ref<ReimbursePackage[]>([])
+
+const attachmentPreview = reactive({
+  open: false,
+  uid: '',
+  title: '',
+  mimeType: '' as string | null,
+  fileName: '' as string | null,
+})
+
+const selectedBatchMeta = computed(() => batches.value.find(b => b.batchNo === selectedBatchNo.value) ?? null)
+const allBatchTotal = computed(() => batches.value.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0))
+
+function canRevertBatch(batch: BatchSummaryItem | null): boolean {
+  if (!batch || !canWrite.value) return false
+  if (batch.sourceKind === 'invoice') return props.roles.includes('school_invoice')
+  return props.roles.includes('school_travel')
+}
+
+function attachmentUrl(uid: string): string {
+  return `/api/schools/${encodeURIComponent(props.schoolUid)}/reimbursement/invoices/${encodeURIComponent(uid)}/file`
+}
+
+async function run(action: () => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await action()
+  } catch (failure) {
+    error.value = handleReimburseError(failure, () => emit('expired'))
+  } finally {
+    busy.value = false
+  }
+}
+
+async function loadBatchesAndDetail() {
+  const qs = new URLSearchParams()
+  if (filter.month) qs.set('month', filter.month)
+  if (filter.keyword.trim()) qs.set('q', filter.keyword.trim())
+  const suffix = qs.toString() ? `?${qs.toString()}` : ''
+
+  const [batchRes, invRes] = await Promise.all([
+    reimburseRequest(props.schoolUid, `batches${suffix}`),
+    reimburseRequest(props.schoolUid, `invoices?status=archived${qs.toString() ? `&${qs.toString()}` : ''}`),
+  ])
+
+  if (isRecord(batchRes) && Array.isArray(batchRes.items)) {
+    batches.value = batchRes.items as BatchSummaryItem[]
+    const validNos = new Set(batches.value.map(b => b.batchNo))
+    checkedBatchNos.value = checkedBatchNos.value.filter(no => validNos.has(no))
+    if (selectedBatchNo.value && !validNos.has(selectedBatchNo.value)) {
+      selectedBatchNo.value = ''
+    }
+    if (!selectedBatchNo.value && batches.value.length > 0) {
+      selectedBatchNo.value = batches.value[0].batchNo
+    }
+  }
+  if (isRecord(invRes) && Array.isArray(invRes.items)) {
+    archivedInvoices.value = invRes.items as ReimburseInvoiceItem[]
+  }
+
+  if (selectedBatchNo.value) {
+    activeReport.value = (await reimburseRequest(
+      props.schoolUid,
+      `batches/${encodeURIComponent(selectedBatchNo.value)}`,
+    )) as ReimbursePackage
+  } else {
+    activeReport.value = null
+  }
+}
+
+function selectBatch(batchNo: string) {
+  selectedBatchNo.value = batchNo
+  if (!batchNo) {
+    activeReport.value = null
+    return
+  }
+  void run(async () => {
+    activeReport.value = (await reimburseRequest(
+      props.schoolUid,
+      `batches/${encodeURIComponent(batchNo)}`,
+    )) as ReimbursePackage
+  })
+}
+
+function toggleCheckBatch(batchNo: string, checked: boolean) {
+  if (checked) {
+    if (!checkedBatchNos.value.includes(batchNo)) checkedBatchNos.value = [...checkedBatchNos.value, batchNo]
+  } else {
+    checkedBatchNos.value = checkedBatchNos.value.filter(no => no !== batchNo)
+  }
+}
+
+function openBatchReportModal(tab: 'detail' | 'voucher' | 'import' = 'detail') {
+  if (!activeReport.value) return
+  multiVoucherPackages.value = []
+  modalPackage.value = activeReport.value
+  reportInitialTab.value = tab
+  reportModalOpen.value = true
+}
+
+function openContinuousVoucherPrint() {
+  if (checkedBatchNos.value.length < 1) return
+  void run(async () => {
+    const ordered = batches.value
+      .filter(b => checkedBatchNos.value.includes(b.batchNo))
+      .map(b => b.batchNo)
+    const reports = (await Promise.all(
+      ordered.map(no => reimburseRequest(props.schoolUid, `batches/${encodeURIComponent(no)}`)),
+    )) as ReimbursePackage[]
+    if (!reports.length) return
+    modalPackage.value = reports[0]
+    multiVoucherPackages.value = reports
+    reportInitialTab.value = 'voucher'
+    reportModalOpen.value = true
+  })
+}
+
+function downloadBatchXlsx(batchNo: string) {
+  void run(async () => {
+    await reimburseDownload(
+      props.schoolUid,
+      `batches/${encodeURIComponent(batchNo)}/import-xlsx`,
+      `报账导入_${batchNo}.xlsx`,
+    )
+  })
+}
+
+async function revertCurrentBatch() {
+  const batch = selectedBatchMeta.value
+  if (!batch) return
+  const kindLabel = batch.sourceKind === 'travel' ? '差旅登记' : '发票'
+  const ok = await confirmAction({
+    title: `撤销报账批次 ${batch.batchNo}？`,
+    message: `撤销后，该批次内的 ${batch.count} 笔${kindLabel}（合计 ${formatCurrency(batch.totalAmount)}）将全部退回待报账状态，可修改后重新生成新批次。`,
+    confirm: '确认撤销批次',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    const res = (await reimburseRequest(
+      props.schoolUid,
+      `batches/${encodeURIComponent(batch.batchNo)}/revert`,
+      { method: 'POST', body: {} },
+    )) as { revertedCount: number }
+    notice.value = `已撤销批次 ${batch.batchNo}（共恢复 ${res.revertedCount} 笔单据至待报状态）。`
+    selectedBatchNo.value = ''
+    await loadBatchesAndDetail()
+  })
+}
+
+function previewArchivedInvoiceAttachment(uid: string) {
+  const found = archivedInvoices.value.find(i => i.uid === uid)
+  if (!found || !found.has_attachment) return
+  attachmentPreview.uid = found.uid
+  attachmentPreview.title = `#${found.seq_no} ${found.actual_payee}（${found.invoice_no || '无票号'}）`
+  attachmentPreview.mimeType = found.file_mime_type
+  attachmentPreview.fileName = found.file_name
+  attachmentPreview.open = true
+}
+
+function resetFilters() {
+  filter.month = ''
+  filter.keyword = ''
+  void run(loadBatchesAndDetail)
+}
+
+onMounted(() => {
+  void run(loadBatchesAndDetail)
+})
+</script>
+
+<template>
+  <section class="rb-archived-page" aria-label="已报发票与报账批次">
+    <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+    <ToastNotice v-model="notice" />
+
+    <div class="rb-filter-bar">
+      <div class="rb-filter-inputs">
+        <div class="ui-field">
+          <label for="rb-arch-month">报账月份</label>
+          <input id="rb-arch-month" v-model="filter.month" type="month" class="rb-month-input" @change="run(loadBatchesAndDetail)">
+        </div>
+        <div class="ui-field">
+          <label for="rb-arch-kw">批次号 / 收款人 / 发票号</label>
+          <ElInput id="rb-arch-kw" v-model="filter.keyword" clearable placeholder="输入关键字" style="width: 240px" @keyup.enter="run(loadBatchesAndDetail)" />
+        </div>
+        <ElButton type="primary" :disabled="busy" @click="run(loadBatchesAndDetail)">查询</ElButton>
+        <ElButton :disabled="busy" @click="resetFilters">重置</ElButton>
+      </div>
+
+      <div v-if="checkedBatchNos.length > 0" class="rb-multi-print">
+        <span>已勾选 <b>{{ checkedBatchNos.length }}</b> 个批次</span>
+        <ElButton type="primary" plain :disabled="busy" @click="openContinuousVoucherPrint">
+          连打报销凭证（A4白纸一页双联 / 套打连打）
+        </ElButton>
+      </div>
+    </div>
+
+    <div class="rb-workbench">
+      <!-- Left Batch List -->
+      <aside class="rb-batch-sidebar">
+        <div class="rb-sidebar-head">
+          <span>报账批次（含发票与差旅）</span>
+          <span class="rb-badge">{{ batches.length }} 批</span>
+        </div>
+
+        <div class="rb-batch-cards">
+          <div
+            v-for="b in batches"
+            :key="b.batchNo"
+            class="rb-batch-card"
+            :class="{ active: selectedBatchNo === b.batchNo }"
+          >
+            <input
+              type="checkbox"
+              class="rb-card-check"
+              :checked="checkedBatchNos.includes(b.batchNo)"
+              :aria-label="`勾选批次 ${b.batchNo} 用于凭证连打`"
+              @change="toggleCheckBatch(b.batchNo, ($event.target as HTMLInputElement).checked)"
+            >
+            <button type="button" class="rb-card-btn" @click="selectBatch(b.batchNo)">
+              <span class="rb-card-main">
+                <b>{{ b.batchNo }}</b>
+                <small>{{ b.date }} · {{ b.count }} 笔 · {{ b.sourceKind === 'travel' ? '差旅报账' : '发票报账' }}</small>
+              </span>
+              <span class="rb-card-amt">{{ formatCurrency(b.totalAmount) }}</span>
+            </button>
+          </div>
+          <p v-if="!batches.length && !busy" class="rb-empty-side">暂无已确认的报账批次</p>
+        </div>
+
+        <button
+          v-if="batches.length"
+          type="button"
+          class="rb-all-summary-btn"
+          :class="{ active: !selectedBatchNo }"
+          @click="selectBatch('')"
+        >
+          <span><b>全部已报完发票</b><small>跨批次汇总查看</small></span>
+          <span class="rb-card-amt">{{ formatCurrency(allBatchTotal) }}</span>
+        </button>
+      </aside>
+
+      <!-- Right Detail Area -->
+      <section class="rb-detail-panel">
+        <template v-if="selectedBatchMeta && activeReport">
+          <div class="rb-batch-header">
+            <div>
+              <h3>
+                批次 {{ selectedBatchMeta.batchNo }}
+                <span class="rb-kind-tag" :class="selectedBatchMeta.sourceKind">
+                  {{ selectedBatchMeta.sourceKind === 'travel' ? '差旅批次' : '发票批次' }}
+                </span>
+              </h3>
+              <p class="rb-sub">
+                报账日期：{{ activeReport.date }} · 共 {{ activeReport.count }} 笔 · 合计 <b>{{ formatCurrency(activeReport.totalAmount) }}</b>
+              </p>
+            </div>
+            <div class="rb-batch-actions">
+              <ElButton size="small" type="primary" @click="openBatchReportModal('detail')">查看 / 打印明细表</ElButton>
+              <ElButton size="small" type="primary" plain @click="openBatchReportModal('voucher')">打印报销凭证</ElButton>
+              <ElButton size="small" type="success" @click="downloadBatchXlsx(selectedBatchMeta.batchNo)">下载导入用表 (.xlsx)</ElButton>
+              <ElButton
+                v-if="canRevertBatch(selectedBatchMeta)"
+                size="small"
+                type="danger"
+                :disabled="busy"
+                @click="revertCurrentBatch"
+              >撤销该批</ElButton>
+            </div>
+          </div>
+
+          <div class="ui-table-wrap">
+            <table class="rb-table">
+              <thead>
+                <tr>
+                  <th style="width: 54px">序号</th>
+                  <th>实际收款人</th>
+                  <th>记账科目</th>
+                  <th style="width: 120px; text-align: right">本次报账金额</th>
+                  <th>摘要</th>
+                  <th>开户行 / 收款账号</th>
+                  <th>单据号 / 备注</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="d in activeReport.detailRows" :key="d.seq">
+                  <td>{{ d.seq }}</td>
+                  <td class="strong">{{ d.payeeName }}</td>
+                  <td>{{ d.reimbursementSubject }} <small class="mono muted">({{ d.deptEcoClass }})</small></td>
+                  <td class="money">{{ formatCurrency(d.amount) }}</td>
+                  <td>{{ d.summary }}</td>
+                  <td>
+                    <div>{{ d.payeeBank }}</div>
+                    <small class="mono muted">{{ d.payeeAccount }}</small>
+                  </td>
+                  <td>
+                    <div class="mono">{{ d.invoiceNo || d.sourceNo || '—' }}</div>
+                    <small v-if="d.remark || d.notes" class="muted">{{ [d.remark, d.notes].filter(Boolean).join('；') }}</small>
+                    <ElButton
+                      v-if="d.sourceType === 'invoice' && archivedInvoices.some(i => i.uid === d.uid && i.has_attachment)"
+                      size="small"
+                      link
+                      type="primary"
+                      @click="previewArchivedInvoiceAttachment(d.uid)"
+                    >查看电子票</ElButton>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+
+        <template v-else>
+          <div class="rb-batch-header">
+            <div>
+              <h3>全部已报完归档发票（{{ archivedInvoices.length }} 张）</h3>
+              <p class="rb-sub">未报完的分批发票仍保留在「发票登记」待报列表中；点击左侧任意批次可重打报表、下载导入表或撤销批次。</p>
+            </div>
+          </div>
+          <p v-if="!archivedInvoices.length && !busy" class="ui-empty">暂无已报完归档的发票记录。</p>
+          <div v-else class="ui-table-wrap">
+            <table class="rb-table">
+              <thead>
+                <tr>
+                  <th>归档批次</th>
+                  <th>实际收款人</th>
+                  <th>记账科目</th>
+                  <th style="text-align: right">支付总额</th>
+                  <th>摘要</th>
+                  <th>发票号码</th>
+                  <th>附件</th>
+                </tr>
+              </thead>
+              <tbody>
+                <tr v-for="inv in archivedInvoices" :key="inv.uid">
+                  <td>
+                    <button v-if="inv.batch_no" type="button" class="rb-link-btn" @click="selectBatch(inv.batch_no)">
+                      {{ inv.batch_no }}
+                    </button>
+                    <span v-else>—</span>
+                  </td>
+                  <td class="strong">{{ inv.actual_payee }}</td>
+                  <td>{{ inv.reimbursement_subject || '—' }}</td>
+                  <td class="money">{{ formatCurrency(inv.pay_amount) }}</td>
+                  <td>{{ inv.summary || '—' }}</td>
+                  <td class="mono">{{ inv.invoice_no || '—' }}</td>
+                  <td>
+                    <ElButton v-if="inv.has_attachment" size="small" link type="primary" @click="previewArchivedInvoiceAttachment(inv.uid)">
+                      查看
+                    </ElButton>
+                    <span v-else class="muted">—</span>
+                  </td>
+                </tr>
+              </tbody>
+            </table>
+          </div>
+        </template>
+      </section>
+    </div>
+
+    <!-- Attachment viewer modal -->
+    <div v-if="attachmentPreview.open" class="rb-att-backdrop" @click.self="attachmentPreview.open = false">
+      <section class="rb-att-dialog" role="dialog" aria-modal="true">
+        <header class="rb-att-head">
+          <strong>{{ attachmentPreview.title }}</strong>
+          <button type="button" class="rb-x" @click="attachmentPreview.open = false">×</button>
+        </header>
+        <div class="rb-att-body">
+          <iframe
+            v-if="attachmentPreview.mimeType === 'application/pdf'"
+            :src="attachmentUrl(attachmentPreview.uid)"
+            class="rb-att-frame"
+          />
+          <img
+            v-else-if="attachmentPreview.mimeType?.startsWith('image/')"
+            :src="attachmentUrl(attachmentPreview.uid)"
+            class="rb-att-img"
+            alt="电子发票"
+          >
+          <div v-else class="rb-att-ofd">
+            <p>{{ attachmentPreview.fileName || '电子发票附件' }}</p>
+            <a :href="attachmentUrl(attachmentPreview.uid)" target="_blank" rel="noopener">下载原文件</a>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <ReimburseReportModal
+      v-model="reportModalOpen"
+      :school-uid="schoolUid"
+      :pkg="modalPackage"
+      :extra-voucher-packages="multiVoucherPackages"
+      :initial-tab="reportInitialTab"
+      :confirmable="false"
+      :can-write-settings="canWrite"
+      @expired="emit('expired')"
+    />
+  </section>
+</template>
+
+<style scoped>
+.rb-archived-page { display: grid; gap: 0.9rem; }
+.rb-filter-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 0.75rem; }
+.rb-filter-inputs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; }
+.rb-month-input { height: 32px; padding: 0 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; }
+.rb-multi-print { display: flex; align-items: center; gap: 0.6rem; font-size: 0.9rem; }
+
+.rb-workbench {
+  display: grid;
+  grid-template-columns: 290px 1fr;
+  gap: 1rem;
+  min-height: 520px;
+}
+.rb-batch-sidebar {
+  border: 1px solid var(--ui-border, #e2e8f0);
+  border-radius: 10px;
+  background: #f8fafc;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.rb-sidebar-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 12px;
+  border-bottom: 1px solid #e2e8f0;
+  font-weight: 600;
+  font-size: 0.9rem;
+}
+.rb-badge {
+  font-size: 0.78rem;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: #e2e8f0;
+}
+.rb-batch-cards {
+  flex: 1;
+  overflow-y: auto;
+  padding: 8px;
+  display: grid;
+  align-content: start;
+  gap: 6px;
+}
+.rb-batch-card {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 8px;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #fff;
+}
+.rb-batch-card.active {
+  border-color: #0f766e;
+  background: #f0fdfa;
+}
+.rb-card-check { flex: 0 0 auto; cursor: pointer; }
+.rb-card-btn {
+  flex: 1;
+  border: 0;
+  background: none;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  text-align: left;
+  cursor: pointer;
+  font: inherit;
+  padding: 2px 0;
+}
+.rb-card-main { display: grid; gap: 2px; }
+.rb-card-main b { font-size: 0.9rem; color: #0f172a; }
+.rb-card-main small { font-size: 0.76rem; color: #64748b; }
+.rb-card-amt { font-weight: 700; font-size: 0.88rem; color: #0f766e; font-variant-numeric: tabular-nums; }
+.rb-empty-side { text-align: center; color: #64748b; font-size: 0.86rem; padding: 2rem 0.5rem; }
+.rb-all-summary-btn {
+  border: 0;
+  border-top: 1px solid #e2e8f0;
+  background: #fff;
+  padding: 10px 12px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  cursor: pointer;
+  font: inherit;
+  text-align: left;
+}
+.rb-all-summary-btn.active { background: #f0fdfa; }
+.rb-all-summary-btn small { display: block; font-size: 0.76rem; color: #64748b; }
+
+.rb-detail-panel {
+  border: 1px solid var(--ui-border, #e2e8f0);
+  border-radius: 10px;
+  background: #fff;
+  padding: 14px 16px;
+  display: grid;
+  align-content: start;
+  gap: 0.85rem;
+}
+.rb-batch-header {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.75rem;
+  padding-bottom: 10px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.rb-batch-header h3 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 8px; }
+.rb-sub { margin: 4px 0 0; font-size: 0.86rem; color: #64748b; }
+.rb-kind-tag {
+  font-size: 0.76rem;
+  padding: 2px 8px;
+  border-radius: 999px;
+  font-weight: 500;
+}
+.rb-kind-tag.invoice { background: #e0f2fe; color: #0369a1; }
+.rb-kind-tag.travel { background: #fef3c7; color: #b45309; }
+.rb-batch-actions { display: flex; flex-wrap: wrap; gap: 6px; }
+.rb-batch-actions :deep(.el-button) { margin-left: 0; }
+
+.rb-table { width: 100%; border-collapse: collapse; font-size: 0.89rem; }
+.rb-table th, .rb-table td { padding: 0.5rem 0.65rem; border-bottom: 1px solid #e2e8f0; text-align: left; }
+.rb-table th { background: #f8fafc; font-weight: 600; color: #334155; }
+.rb-table td.strong { font-weight: 600; }
+.rb-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; }
+.rb-table td.money { text-align: right; font-variant-numeric: tabular-nums; }
+.muted { color: #64748b; font-size: 0.8rem; }
+.rb-link-btn { border: 0; background: none; color: #0f766e; text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
+
+.rb-att-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 85;
+  background: rgba(15, 23, 42, 0.5);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.rb-att-dialog {
+  width: min(94vw, 960px);
+  height: min(88vh, 780px);
+  background: #fff;
+  border-radius: 12px;
+  display: grid;
+  grid-template-rows: auto 1fr;
+  overflow: hidden;
+}
+.rb-att-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  padding: 10px 16px;
+  border-bottom: 1px solid #e2e8f0;
+}
+.rb-x { border: 0; background: none; font-size: 22px; cursor: pointer; }
+.rb-att-body { background: #1e293b; display: flex; align-items: center; justify-content: center; overflow: auto; }
+.rb-att-frame { width: 100%; height: 100%; border: 0; background: #fff; }
+.rb-att-img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.rb-att-ofd { color: #fff; text-align: center; }
+.rb-att-ofd a { color: #38bdf8; }
+
+@media (max-width: 900px) {
+  .rb-workbench { grid-template-columns: 1fr; }
+}
+</style>

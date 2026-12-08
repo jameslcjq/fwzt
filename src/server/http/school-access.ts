@@ -30,7 +30,7 @@ export function createSchoolGate(options: GateOptions) {
   const readSchool = db.prepare<[string], { name: string }>("SELECT name FROM org_schools WHERE school_uid = ? AND status <> 'inactive'")
   const readFinanceCode = db.prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme = 'finance_code' ORDER BY value LIMIT 1").pluck()
 
-  function requireSchool(roles: readonly string[], module?: ModuleName, write = false, allowExpiredPost = false): RequestHandler {
+  function requireSchool(roles: readonly string[], module?: ModuleName | readonly ModuleName[], write = false, allowExpiredPost = false): RequestHandler {
     return (request, response, next) => {
       response.set('Cache-Control', 'no-store')
       if (write && request.get('Origin') !== options.trustedOrigin) { response.status(403).json({ error: 'origin_not_allowed' }); return }
@@ -45,10 +45,12 @@ export function createSchoolGate(options: GateOptions) {
       if (!school) { response.status(404).json({ error: 'school_not_found' }); return }
       const code = readFinanceCode.get(schoolUid) ?? ''
       let readOnly = false
-      if (module && options.licenseEnforcement && hasLicensing()) {
+      const moduleList = module === undefined ? [] : Array.isArray(module) ? module : [module]
+      if (moduleList.length > 0 && options.licenseEnforcement && hasLicensing()) {
         const grace = options.graceMs ?? licenseGraceMs
-        const hasMod = (list: readonly ModuleName[]) =>
-          module === 'hr' ? list.some(m => m === 'hr' || m === 'academic' || m === 'verify') : list.includes(module)
+        const hasSingleMod = (target: ModuleName, list: readonly ModuleName[]) =>
+          target === 'hr' ? list.some(m => m === 'hr' || m === 'academic' || m === 'verify') : list.includes(target)
+        const hasMod = (list: readonly ModuleName[]) => moduleList.some(target => hasSingleMod(target, list))
         if (!hasMod(activeModules(db, schoolUid, now(), grace))) {
           const expired = hasMod(expiredModules(db, schoolUid, now(), grace))
           if (!expired) { response.status(403).json({ error: 'module_inactive' }); return }

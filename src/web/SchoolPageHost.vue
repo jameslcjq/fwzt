@@ -13,9 +13,12 @@ import HrRecordsAndTeaching from './HrRecordsAndTeaching.vue'
 import HrVerification from './HrVerification.vue'
 import HrImport from './HrImport.vue'
 import HrEvidence from './HrEvidence.vue'
-import InvoiceList from './InvoiceList.vue'
 import PayrollLedger from './PayrollLedger.vue'
 import TravelApplications from './TravelApplications.vue'
+import ReimburseInvoicePage from './reimbursement/ReimburseInvoicePage.vue'
+import ArchivedBatchPage from './reimbursement/ArchivedBatchPage.vue'
+import BankAccountPage from './reimbursement/BankAccountPage.vue'
+import AccountSubjectPage from './reimbursement/AccountSubjectPage.vue'
 import { schoolPages, type SchoolPageKey } from './school-pages'
 
 const props = defineProps<{ schoolUid: string; schoolName: string; pageKey: SchoolPageKey; roles: string[]; readOnly?: boolean }>()
@@ -67,7 +70,10 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onGuideKey))
       <HrSpecialties v-else-if="pageKey === 'specialties'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
       <HrTimetable v-else-if="pageKey === 'timetable'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
       <TravelApplications v-else-if="pageKey === 'travel'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
-      <InvoiceList v-else-if="pageKey === 'invoice'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
+      <ReimburseInvoicePage v-else-if="pageKey === 'invoice'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
+      <ArchivedBatchPage v-else-if="pageKey === 'reimburseArchived'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
+      <BankAccountPage v-else-if="pageKey === 'reimburseBank'" :school-uid="schoolUid" :read-only="readOnly" @expired="emit('expired')" />
+      <AccountSubjectPage v-else-if="pageKey === 'reimburseSubject'" :school-uid="schoolUid" :read-only="readOnly" @expired="emit('expired')" />
       <PayrollLedger v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" :read-only="readOnly" @expired="emit('expired')" />
       <SchoolAccounts v-else-if="pageKey === 'accounts'" :school-uid="schoolUid" @expired="emit('expired')" />
       <StatsPage v-else-if="pageKey === 'stats'" :base="'/api/schools/' + encodeURIComponent(schoolUid) + '/statistics'" :multi-school="false" @expired="emit('expired')" />

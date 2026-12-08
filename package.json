@@ -15,16 +15,20 @@
     "preview:web": "npm run build --silent && node dist/src/server/preview-web.js"
   },
   "dependencies": {
+    "adm-zip": "0.6.1",
     "bcryptjs": "3.0.3",
     "better-sqlite3": "11.10.0",
     "element-plus": "2.13.7",
     "exceljs": "4.4.0",
     "express": "4.22.1",
+    "fast-xml-parser": "5.2.5",
+    "pdf-parse": "1.1.1",
     "pinia": "2.3.1",
     "qrcode": "1.5.4",
     "vue": "3.5.32"
   },
   "devDependencies": {
+    "@types/adm-zip": "0.5.7",
     "@types/better-sqlite3": "7.6.13",
     "@types/express": "4.17.25",
     "@types/node": "25.5.2",

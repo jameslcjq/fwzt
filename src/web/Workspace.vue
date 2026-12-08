@@ -16,7 +16,7 @@ import FormFields from './FormFields.vue'
 import SystemBackup from './SystemBackup.vue'
 import SchoolPageHost from './SchoolPageHost.vue'
 import { navigate, route } from './router'
-import { actingRoleFor, pageGroups, schoolPages, visibleSchoolPages, type SchoolPage, type SchoolPageKey } from './school-pages'
+import { actingRoleFor, isSchoolPageReadOnly, pageGroups, schoolPages, visibleSchoolPages, type SchoolPage, type SchoolPageKey } from './school-pages'
 
 // The portal shell (UX round 1, 2026-11-18):
 // - A side navigation lists everything the account can do at the chosen school, plus the region and platform tools, so
@@ -109,7 +109,7 @@ const openPage = computed<SchoolPage | undefined>(() => {
 })
 const openTool = computed(() => { const r = route.value; return r.name === 'tool' ? tools.value.find(tool => tool.key === r.tool) : undefined })
 const actingRole = computed(() => openPage.value ? actingRoleFor(openPage.value, heldRoles.value) : undefined)
-const readOnlyPage = computed(() => Boolean(openPage.value && school.value?.expiredModules?.includes(openPage.value.module)))
+const readOnlyPage = computed(() => Boolean(openPage.value && isSchoolPageReadOnly(openPage.value, school.value?.modules, school.value?.expiredModules)))
 // An address this account cannot use (another school, a page its posts do not reach) falls back to the home page.
 watch([route, pages, tools], () => {
   if ((route.value.name === 'school' && !openPage.value) || (route.value.name === 'tool' && !openTool.value)) navigate({ name: 'home' }, { replace: true })
@@ -123,18 +123,6 @@ const roleText = computed(() => {
   if (actingRole.value) return roleName(actingRole.value)
   return [...new Set(heldRoles.value.map(roleName))].join('、')
 })
-
-// ---- 最近办理: the last few pages this account opened at this school, newest first ----
-const recentKey = computed(() => 'portal.recent.' + props.data.session.user.accountUid)
-const recentKeys = ref<string[]>((() => { try { const value: unknown = JSON.parse(window.localStorage.getItem(recentKey.value) ?? '[]'); return Array.isArray(value) ? value.filter((item): item is string => typeof item === 'string') : [] } catch { return [] } })())
-watch(openPage, page => {
-  if (!page || !school.value) return
-  const key = school.value.uid + ':' + page.key
-  recentKeys.value = [key, ...recentKeys.value.filter(item => item !== key)].slice(0, 6)
-  window.localStorage.setItem(recentKey.value, JSON.stringify(recentKeys.value))
-})
-const recentPages = computed(() => recentKeys.value.filter(key => key.startsWith((school.value?.uid ?? '') + ':'))
-  .map(key => pages.value.find(page => page.key === key.slice(key.indexOf(':') + 1))).filter((page): page is SchoolPage => Boolean(page)).slice(0, 4))
 
 // An account with exactly one thing to do (a teacher with only 我的工资, say) lands on it instead of a home page with one card.
 if (route.value.name === 'home' && pages.value.length === 1 && !tools.value.length && school.value) {
@@ -237,12 +225,6 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
             <h1>{{ school ? school.name : '首页' }}</h1>
             <p>点击下面的事项开始办理，随时可以从菜单切换到别的事项。</p>
           </div>
-          <section v-if="recentPages.length" class="home-group" aria-labelledby="group-recent">
-            <h2 id="group-recent">最近办理</h2>
-            <div class="recent-list">
-              <button v-for="page in recentPages" :key="page.key" type="button" class="recent-chip" :disabled="busy" @click="openSchoolPage(page)">{{ page.label }}</button>
-            </div>
-          </section>
           <section v-for="entry in grouped" :key="entry.group" class="home-group" :aria-labelledby="'group-' + entry.group">
             <h2 :id="'group-' + entry.group">{{ entry.group }}</h2>
             <ul class="school-page-list">

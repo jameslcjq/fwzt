@@ -39,6 +39,10 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
     else next()
   }, express.json({ limit: '256kb', inflate: false })]
+  const settingsJson = [(request: Request, response: Response, next: () => void) => {
+    if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
+    else next()
+  }, express.json({ limit: '6mb', inflate: false })]
   const notFound = (response: Response) => response.status(404).json({ error: 'application_not_found' })
 
   router.get('/applications', gate.requireSchool(staff, 'travel'), (request, response) => {
@@ -65,7 +69,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     const { school, readOnly } = access(response)
     response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid, false, readOnly) })
   })
-  router.put('/settings', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
+  router.put('/settings', gate.requireSchool(writers, 'travel', true), ...settingsJson, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.json({ settings: travel.saveSettings(access(response).school.schoolUid, body) })
@@ -153,17 +157,24 @@ export function createTravelIntegrationRouter(db: PlatformDatabase, token: strin
   const deny = (response: Response) => response.status(403).json({ success: false, error: '集成令牌无效或未配置' })
   const fail = (response: Response, error: unknown) => response.status(400).json({ success: false, error: error instanceof Error ? error.message : String(error) })
 
+  const desktopRetired = () => hasPlatformMigration(db, 39)
+  const retire = (response: Response) =>
+    response.status(403).json({ success: false, error: '报账业务已迁至服务中台网页端办理，桌面软件不再拉取或删除差旅登记' })
+
   router.get('/applications', (request, response) => {
     if (!authorized(request)) { deny(response); return }
+    if (desktopRetired()) { retire(response); return }
     response.set('Cache-Control', 'no-store')
     response.json({ success: true, data: travel.integrationList({ status: query(request, 'status'), month: query(request, 'month'), schoolCode: query(request, 'school_code'), keyword: query(request, 'keyword') }) })
   })
   router.post('/applications/:id/reimbursed', (request, response) => {
     if (!authorized(request)) { deny(response); return }
+    if (desktopRetired()) { retire(response); return }
     fail(response, new Error('差旅已改为登记打印模式，不再标记报销状态'))
   })
   router.delete('/applications/:id', (request, response) => {
     if (!authorized(request)) { deny(response); return }
+    if (desktopRetired()) { retire(response); return }
     try {
       const id = Number(request.params.id)
       response.json({ success: true, data: travel.integrationDelete(id, query(request, 'school_code') ?? '') })

@@ -1,0 +1,500 @@
+<script setup lang="ts">
+import { ElButton, ElInput } from 'element-plus'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { confirmAction } from './dialog'
+import {
+  applyTravelTemplate, collectTemplateFields, defaultFieldAdjustment, emptyTravelTemplates,
+  moveTemplateField, parseTravelTemplates, MM_PX, TRAVEL_TEMPLATE_TYPES,
+  type FieldAdjustment, type TravelTemplates, type TravelTemplateType, type TemplateFieldGroup,
+} from './travel-template-layout'
+
+const props = defineProps<{
+  modelValue: boolean
+  templates: TravelTemplates
+  preview: (type: TravelTemplateType) => string
+  previewCss: string
+  save: (templates: TravelTemplates) => Promise<void>
+  printSample: (type: TravelTemplateType, templates: TravelTemplates) => Promise<void>
+}>()
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+
+const labels: Record<TravelTemplateType, string> = {
+  approval: '出差登记单',
+  reimbursement: '差旅费报销单',
+  'school-expense': '学校报销单',
+  'school-audit': '财务支出审核监督表',
+}
+const draft = ref(emptyTravelTemplates())
+const active = ref<TravelTemplateType>('approval')
+const selected = ref('')
+const fields = ref<Array<{ key: string; label: string; value: string }>>([])
+const host = ref<HTMLElement>()
+const dirty = ref(false)
+const busy = ref(false)
+const error = ref('')
+const statusNotice = ref('')
+const search = ref('')
+const zoom = ref(100)
+let shadow: ShadowRoot | undefined
+let paper: HTMLElement | undefined
+let groups: TemplateFieldGroup[] = []
+let drag: { pointer: number; clientX: number; clientY: number; field: FieldAdjustment; scale: number } | undefined
+
+const adjustment = computed(() => draft.value.forms[active.value].fields[selected.value] || defaultFieldAdjustment())
+const filteredFields = computed(() => fields.value.filter(field => `${field.label} ${field.value}`.includes(search.value)))
+const size = computed(() => active.value.startsWith('school') ? { width: 225, height: 135 } : { width: 230, height: 140 })
+
+watch(() => props.modelValue, async visible => {
+  if (!visible) { stopDrag(); return }
+  draft.value = parseTravelTemplates(props.templates)
+  dirty.value = false
+  error.value = ''
+  statusNotice.value = ''
+  selected.value = ''
+  await nextTick()
+  renderPreview()
+})
+watch(active, async () => { selected.value = ''; search.value = ''; stopDrag(); await nextTick(); renderPreview() })
+
+function renderPreview() {
+  if (!props.modelValue || !host.value) return
+  try {
+    shadow = host.value.shadowRoot || host.value.attachShadow({ mode: 'open' })
+    shadow.replaceChildren()
+    const style = document.createElement('style')
+    style.textContent = props.previewCss + `
+      :host {display:block;position:relative;background:white;width:${size.value.width}mm;height:${size.value.height}mm;}
+      .travel-print-root {display:block!important;position:relative!important;left:0!important;top:0!important;margin:0!important;}
+      .travel-print-root .print-page,.school-form {margin:0!important;height:${size.value.height}mm!important;overflow:visible!important;}
+      .travel-print-root td {overflow:visible!important;}
+      .tv-v {cursor:move;outline:1px dashed #6aa1c5;user-select:none;touch-action:none;}
+      [data-template-selected] {outline:2px solid #1767ae!important;background:#edf6ff;}
+      .vte-bottom-image {position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;}
+      :host(.vte-with-image) .print-page,:host(.vte-with-image) .school-form {background:transparent!important;}
+      :host(.vte-with-image) .travel-print-root * {visibility:hidden;}
+      :host(.vte-with-image) .travel-print-root .tv-v {visibility:visible;}
+    `
+    shadow.append(style)
+    const content = document.createElement('div')
+    content.innerHTML = props.preview(active.value)
+    content.querySelectorAll('.print-page,.school-form').forEach((page, index) => { if (index) page.remove() })
+    content.querySelectorAll('.sp-half').forEach((page, index) => { if (index) page.remove() })
+    shadow.append(content)
+    paper = content.querySelector<HTMLElement>('.travel-print-root') || undefined
+    if (!paper) throw new Error('缺少模板预览区域')
+    groups = collectTemplateFields(paper)
+    fields.value = groups.map(group => ({ key: group.key, label: group.label, value: group.values.map(value => value.textContent).join(' ').slice(0, 35) }))
+    renderAdjustments()
+    shadow.addEventListener('pointerdown', startDrag)
+    error.value = ''
+  } catch (cause) {
+    error.value = `模板预览失败：${cause instanceof Error ? cause.message : String(cause)}`
+  }
+}
+
+function renderAdjustments() {
+  if (!paper || !shadow) return
+  applyTravelTemplate(paper, draft.value.forms[active.value])
+  shadow.querySelector('.vte-bottom-image')?.remove()
+  const background = draft.value.forms[active.value].background
+  host.value?.classList.toggle('vte-with-image', !!background)
+  if (background) {
+    const image = document.createElement('img')
+    image.className = 'vte-bottom-image'
+    image.alt = '仅预览的空白单据底图'
+    image.src = background
+    shadow.insertBefore(image, paper.parentElement)
+  }
+  highlight()
+}
+
+function highlight() {
+  if (!paper) return
+  paper.querySelectorAll('[data-template-selected]').forEach(element => element.removeAttribute('data-template-selected'))
+  const group = groups.find(item => item.key === selected.value)
+  if (!group) return
+  const outputs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(element => element.getAttribute('data-template-output') === group.key)
+  for (const element of outputs.length ? outputs : group.values) element.setAttribute('data-template-selected', '')
+}
+
+function select(key: string) { selected.value = key; highlight() }
+
+function setField(patch: Partial<FieldAdjustment>) {
+  if (!selected.value || busy.value) return
+  draft.value.forms[active.value].fields[selected.value] = { ...adjustment.value, ...patch }
+  dirty.value = true
+  statusNotice.value = ''
+  renderAdjustments()
+}
+
+function parseInputNum(event: Event, nullable: boolean): number | null {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  if (raw === '') return nullable ? null : 0
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : (nullable ? null : 0)
+}
+
+function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
+  if (key === 'x' || key === 'y') {
+    const val = parseInputNum(event, false) ?? 0
+    setField({ [key]: Math.max(-50, Math.min(50, val)) })
+    return
+  }
+  const val = parseInputNum(event, true)
+  if (val === null) { setField({ [key]: null }); return }
+  const clamped = key === 'fontPt' ? Math.max(6, Math.min(24, val)) : Math.max(1, Math.min(220, val))
+  setField({ [key]: clamped })
+}
+
+function setAlign(event: Event) {
+  const value = (event.target as HTMLSelectElement).value
+  if (value === 'original' || value === 'left' || value === 'center' || value === 'right') {
+    setField({ align: value })
+  }
+}
+
+function startDrag(event: Event) {
+  const pointer = event as PointerEvent
+  if (busy.value || pointer.button !== 0) return
+  const target = pointer.composedPath().find(node => node instanceof HTMLElement && node.classList.contains('tv-v')) as HTMLElement | undefined
+  if (!target) return
+  const key = target.getAttribute('data-template-output') || groups.find(group => group.values.includes(target))?.key
+  if (!key) return
+  select(key)
+  pointer.preventDefault()
+  drag = {
+    pointer: pointer.pointerId,
+    clientX: pointer.clientX,
+    clientY: pointer.clientY,
+    field: { ...adjustment.value },
+    scale: host.value!.getBoundingClientRect().width / (size.value.width * MM_PX),
+  }
+  window.addEventListener('pointermove', moveDrag)
+  window.addEventListener('pointerup', stopDrag)
+  window.addEventListener('pointercancel', stopDrag)
+  window.addEventListener('blur', stopDrag)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (!drag || event.pointerId !== drag.pointer) return
+  setField(moveTemplateField(drag.field, (event.clientX - drag.clientX) / (MM_PX * drag.scale), (event.clientY - drag.clientY) / (MM_PX * drag.scale)))
+}
+
+function stopDrag() {
+  drag = undefined
+  window.removeEventListener('pointermove', moveDrag)
+  window.removeEventListener('pointerup', stopDrag)
+  window.removeEventListener('pointercancel', stopDrag)
+  window.removeEventListener('blur', stopDrag)
+}
+onBeforeUnmount(stopDrag)
+
+async function close() {
+  if (busy.value) return
+  if (dirty.value) {
+    const ok = await confirmAction({
+      title: '关闭模板编辑？',
+      message: '有未保存的模板调整，放弃这些调整并关闭？',
+      confirm: '放弃调整',
+      danger: true,
+    })
+    if (!ok) return
+  }
+  stopDrag()
+  emit('update:modelValue', false)
+}
+
+async function save() {
+  busy.value = true
+  error.value = ''
+  statusNotice.value = ''
+  try {
+    const templates = parseTravelTemplates(draft.value)
+    await props.save(templates)
+    dirty.value = false
+    statusNotice.value = '四张模板已保存，本校财务下次打印自动使用。'
+  } catch (cause) {
+    error.value = `保存失败，调整仍保留：${cause instanceof Error ? cause.message : String(cause)}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function printSample() {
+  busy.value = true
+  error.value = ''
+  try {
+    await props.printSample(active.value, parseTravelTemplates(draft.value))
+  } catch (cause) {
+    error.value = `试打失败：${cause instanceof Error ? cause.message : String(cause)}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function resetForm() {
+  const ok = await confirmAction({
+    title: '恢复本张默认？',
+    message: '恢复本张单据的默认排版并移除参考底图？保存后生效。',
+    confirm: '恢复默认',
+    danger: true,
+  })
+  if (!ok) return
+  draft.value.forms[active.value] = { fields: {} }
+  dirty.value = true
+  statusNotice.value = ''
+  renderAdjustments()
+}
+
+function resetField() {
+  delete draft.value.forms[active.value].fields[selected.value]
+  dirty.value = true
+  statusNotice.value = ''
+  renderAdjustments()
+}
+
+function setRowGap(event: Event) {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  const val = raw === '' ? 0 : Number(raw)
+  draft.value.forms[active.value].rowGapMm = Number.isFinite(val) ? Math.max(-3, Math.min(8, val)) : 0
+  dirty.value = true
+  statusNotice.value = ''
+  renderAdjustments()
+}
+
+async function uploadBackground(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  busy.value = true
+  error.value = ''
+  try {
+    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      throw new Error('请选择 5MB 以内的 PNG/JPEG 空白单据图片')
+    }
+    const url = URL.createObjectURL(file)
+    const image = new Image()
+    try {
+      image.src = url
+      await image.decode()
+      if (image.width > 10000 || image.height > 10000) throw new Error('图片尺寸过大')
+      const ratio = Math.min(1, 1600 / Math.max(image.width, image.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(image.width * ratio)
+      canvas.height = Math.round(image.height * ratio)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('无法处理底图')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const background = canvas.toDataURL('image/jpeg', 0.85)
+      if (background.length > 1400000) throw new Error('图片内容过大，请裁剪空白单据后重试')
+      draft.value.forms[active.value].background = background
+      dirty.value = true
+      statusNotice.value = ''
+      renderAdjustments()
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    busy.value = false
+    input.value = ''
+  }
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div v-if="modelValue" class="vte-backdrop travel-template-dialog" role="dialog" aria-modal="true" aria-labelledby="vte-title">
+      <div class="vte-dialog">
+        <header class="vte-head">
+          <h3 id="vte-title">四种单据模板编辑</h3>
+          <ElButton size="small" :disabled="busy" @click="close">关闭</ElButton>
+        </header>
+
+        <div class="vte-body">
+          <div class="template-tools">
+            <div class="template-tabs" role="tablist">
+              <button
+                v-for="type in TRAVEL_TEMPLATE_TYPES"
+                :key="type"
+                type="button"
+                role="tab"
+                class="template-tab"
+                :class="{ active: active === type }"
+                :aria-selected="active === type"
+                :disabled="busy"
+                @click="active = type"
+              >{{ labels[type] }}</button>
+            </div>
+            <label class="zoom-label">显示比例
+              <select v-model.number="zoom" class="vte-select">
+                <option :value="75">75%</option>
+                <option :value="100">100%</option>
+                <option :value="125">125%</option>
+              </select>
+            </label>
+            <ElButton size="small" :disabled="busy" @click="resetForm">恢复本张默认</ElButton>
+          </div>
+
+          <p class="template-note">拖动蓝框内容，或选中后输入毫米数。这里调整相对当前默认版式的位置；打印机整体偏移仍用“打印设置”。示例不入库，计算与分页不变。</p>
+          <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+          <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
+
+          <div class="template-workspace">
+            <div class="template-canvas-scroll">
+              <div class="template-paper-space" :style="{ width: `${size.width * zoom / 100 + 30}mm`, height: `${size.height * zoom / 100 + 30}mm` }">
+                <div ref="host" class="template-paper" :style="{ width: `${size.width}mm`, height: `${size.height}mm`, transform: `scale(${zoom / 100})` }"></div>
+              </div>
+            </div>
+
+            <aside class="template-properties">
+              <ElInput v-model="search" placeholder="查找字段或示例内容" clearable />
+              <select class="template-field-list" :value="selected" size="7" aria-label="模板字段" @change="select(($event.target as HTMLSelectElement).value)">
+                <option v-for="field in filteredFields" :key="field.key" :value="field.key">{{ field.label }} · {{ field.value }}</option>
+              </select>
+
+              <div class="prop-grid">
+                <label class="prop-row"><span>左右 mm</span><input type="number" step="0.5" min="-50" max="50" :disabled="busy || !selected" :value="adjustment.x" @input="setNumber('x', $event)"></label>
+                <label class="prop-row"><span>上下 mm</span><input type="number" step="0.5" min="-50" max="50" :disabled="busy || !selected" :value="adjustment.y" @input="setNumber('y', $event)"></label>
+                <label class="prop-row"><span>字号 pt</span><input type="number" step="0.5" min="6" max="24" placeholder="原字号" :disabled="busy || !selected" :value="adjustment.fontPt ?? ''" @input="setNumber('fontPt', $event)"></label>
+                <label class="prop-row"><span>宽度 mm</span><input type="number" step="0.5" min="1" max="220" placeholder="原宽度" :disabled="busy || !selected" :value="adjustment.widthMm ?? ''" @input="setNumber('widthMm', $event)"></label>
+                <label class="prop-row"><span>对齐</span>
+                  <select class="vte-select" :disabled="busy || !selected" :value="adjustment.align" @change="setAlign">
+                    <option value="original">保持原样</option>
+                    <option value="left">左对齐</option>
+                    <option value="center">居中</option>
+                    <option value="right">右对齐</option>
+                  </select>
+                </label>
+                <div><ElButton size="small" :disabled="!selected || busy" @click="resetField">恢复选中字段</ElButton></div>
+              </div>
+
+              <p class="template-note">正数向右／向下；字号、宽度留空沿用原值。签字空栏不自动填字。</p>
+
+              <template v-if="active === 'reimbursement' || active === 'school-expense'">
+                <label class="prop-row"><span>明细行距增量 mm</span><input type="number" step="0.5" min="-3" max="8" :disabled="busy" :value="draft.forms[active].rowGapMm || 0" @input="setRowGap"></label>
+                <p class="template-note">第一行不动，后续各行逐行增加间距；不增加明细行数，合计位置单独调。</p>
+              </template>
+
+              <label class="template-image-label">参考底图（仅预览）
+                <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="uploadBackground">
+              </label>
+              <p class="template-note">请使用裁剪好的空白单据图片，按本张纸张比例铺满。不要上传已填人员资料的单据。</p>
+            </aside>
+          </div>
+        </div>
+
+        <footer class="vte-foot">
+          <span class="template-note">{{ dirty ? '有未保存调整' : '已保存状态' }} · 按本校保存，本校财务通用</span>
+          <div class="vte-foot-actions">
+            <ElButton :disabled="busy || !!error" @click="printSample">试打当前草稿（虚构数据）</ElButton>
+            <ElButton :disabled="busy" @click="close">关闭</ElButton>
+            <ElButton type="primary" :disabled="busy || !!error" @click="save">{{ busy ? '保存中…' : '保存全部四张模板' }}</ElButton>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.vte-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(15, 23, 42, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2vh 2vw;
+}
+.vte-dialog {
+  width: 96vw;
+  max-width: 1400px;
+  max-height: 94vh;
+  background: var(--ui-surface, #fff);
+  border-radius: 10px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.vte-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--ui-border, #e2e8f0);
+}
+.vte-head h3 { margin: 0; font-size: 1rem; }
+.vte-body {
+  padding: 12px 18px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.vte-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--ui-border, #e2e8f0);
+  background: var(--ui-bg-subtle, #f8fafc);
+}
+.vte-foot-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.vte-foot-actions :deep(.el-button) { margin-left: 0; }
+.template-tools { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; }
+.template-tabs { display: inline-flex; border: 1px solid var(--ui-border-strong, #cbd5e1); border-radius: 6px; overflow: hidden; }
+.template-tab {
+  border: 0;
+  background: #fff;
+  padding: 6px 12px;
+  font: inherit;
+  font-size: 13px;
+  cursor: pointer;
+  color: var(--ui-text, #1e293b);
+}
+.template-tab + .template-tab { border-left: 1px solid var(--ui-border-strong, #cbd5e1); }
+.template-tab.active { background: var(--ui-primary, #1f5f99); color: #fff; font-weight: 600; }
+.zoom-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.vte-select {
+  padding: 4px 8px;
+  border: 1px solid var(--ui-border-strong, #cbd5e1);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+  background: #fff;
+}
+.template-note { font-size: 12px; color: #667085; line-height: 1.5; margin: 6px 0; }
+.vte-success { margin: 6px 0; padding: 6px 10px; border-radius: 6px; background: #ecfdf5; color: #065f46; font-size: 13px; }
+.template-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; height: 64vh; min-height: 400px; margin-top: 6px; }
+.template-canvas-scroll { overflow: auto; background: #e8edf2; border: 1px solid #d0d7df; border-radius: 6px; }
+.template-paper-space { padding: 15mm; box-sizing: border-box; }
+.template-paper { transform-origin: top left; box-shadow: 0 2px 10px #0002; }
+.template-properties { overflow: auto; padding: 2px 6px; display: flex; flex-direction: column; gap: 6px; }
+.template-field-list { width: 100%; border: 1px solid #d0d7df; border-radius: 4px; font-size: 12px; }
+.template-field-list option { padding: 4px 6px; }
+.prop-grid { display: grid; gap: 8px; margin-top: 4px; }
+.prop-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.prop-row input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--ui-border-strong, #cbd5e1);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+}
+.template-image-label { display: block; font-size: 13px; margin-top: 8px; font-weight: 500; }
+.template-image-label input { display: block; width: 100%; margin-top: 6px; font-size: 12px; }
+@media (max-width: 900px) {
+  .template-workspace { grid-template-columns: 1fr; height: auto; }
+  .template-canvas-scroll { height: 48vh; }
+}
+@media print { .travel-template-dialog { display: none !important; } }
+</style>

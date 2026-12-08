@@ -1,9 +1,11 @@
-import { createHash, createHmac, randomUUID, timingSafeEqual } from 'node:crypto'
+import { createHash, createHmac, pbkdf2Sync, randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
 import { join } from 'node:path'
 import express, { type Express, type Request, type RequestHandler } from 'express'
+import { readSession, revokeSession, startSession } from '../auth/sessions.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from '../http/school-access.js'
 import { expiredModules, isModuleActive, licenseGraceMs } from '../licensing/claims.js'
+import { importPayeesIntoDirectory, parsePayeeImportFile, readMultipartSingleFile } from './payee-import.js'
 
 // Invoices: the legacy invoice module (vendor/invoice-legacy, byte-identical to the one running in production) is mounted
 // as it is, so the mobile mini-program and desktop protocols stay exactly compatible. It keeps its own SQLite file
@@ -134,31 +136,172 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
     return expired ? 'module_expired' : 'module_inactive'
   }
 
+  const DESKTOP_SESSION_TTL_MS = 30 * 86_400_000
+  const desktopFinanceRoles = new Set(['school_invoice', 'school_finance'])
+  const activeSchoolByUid = platformDb.prepare<[string], { school_uid: string; name: string }>(
+    "SELECT school_uid, name FROM org_schools WHERE school_uid = ? AND status = 'active'",
+  )
+
+  type ResolvedDesktopSchool = { schoolUid: string; schoolName: string; financeCode: string }
+  function resolveDesktopFinanceSchool(
+    grants: ReadonlyArray<{ scope: string; schoolUid: string | null; role: string }>,
+    requestedCode: string,
+  ): { ok: true; school: ResolvedDesktopSchool } | { ok: false; error: string; message: string } {
+    const seen = new Set<string>()
+    const schools: ResolvedDesktopSchool[] = []
+    for (const grant of grants) {
+      if (grant.scope !== 'school' || !grant.schoolUid || !desktopFinanceRoles.has(grant.role)) continue
+      if (seen.has(grant.schoolUid)) continue
+      seen.add(grant.schoolUid)
+      const school = activeSchoolByUid.get(grant.schoolUid)
+      if (!school) continue
+      const financeCode = financeCodeOf.get(school.school_uid) ?? ''
+      if (!/^\d{6}$/.test(financeCode)) continue
+      schools.push({ schoolUid: school.school_uid, schoolName: school.name, financeCode })
+    }
+    if (!schools.length) {
+      return { ok: false, error: 'role_not_allowed', message: '该账号没有有效的学校财务或发票管理权限（或所属学校未配置 6 位财政编码）' }
+    }
+    const cleanCode = requestedCode.trim()
+    if (cleanCode) {
+      const matched = schools.find(item => item.financeCode === cleanCode)
+      if (!matched) {
+        return { ok: false, error: 'school_mismatch', message: `该账号无权访问当前单位（${cleanCode}）` }
+      }
+      return { ok: true, school: matched }
+    }
+    if (schools.length > 1) {
+      return { ok: false, error: 'school_required', message: '该账号关联多个学校，请先在客户端「单位设置」中填写 6 位单位代码后再配对' }
+    }
+    return { ok: true, school: schools[0] }
+  }
+
   app.use('/api/fpgl', express.json({ limit: '2mb', inflate: false }))
 
-  // Desktop authentication (constant-time token compare), licence enforcement for school-scoped requests, and unit alignment.
+  // Desktop pairing via unified school finance/invoice account (loginName + password -> 30-day auth_sessions token).
+  app.post('/api/fpgl/desktop/session', async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store')
+    const forwarded = request.get('X-Forwarded-For')?.split(',')[0].trim()
+    const client = forwarded || request.socket.remoteAddress || 'unknown'
+    const loginName = String(request.body?.loginName ?? request.body?.username ?? request.body?.account ?? '').trim()
+    const password = String(request.body?.password ?? '')
+    const unitCode = String(request.body?.unitCode ?? request.headers['x-tenant-code'] ?? '').trim()
+    if (!allowMp('desktop:ip:' + client, 15, 60_000) || (loginName && !allowMp('desktop:acct:' + loginName.toLowerCase(), 10, 60_000))) {
+      response.status(429).json({ error: 'rate_limited', message: '登录尝试过于频繁，请稍后再试' })
+      return
+    }
+    if (!loginName || !password) {
+      response.status(400).json({ error: 'credentials_required', message: '请输入登录名和密码' })
+      return
+    }
+    const now = gateOptions.now()
+    const started = await startSession(platformDb, loginName, password, now, DESKTOP_SESSION_TTL_MS)
+    if (!started) {
+      response.status(401).json({ error: 'invalid_credentials', message: '账号或密码错误，或账号已停用' })
+      return
+    }
+    const state = readSession(platformDb, started.token, now)
+    if (!state) {
+      revokeSession(platformDb, started.token, now)
+      response.status(401).json({ error: 'invalid_credentials', message: '账号会话不可用' })
+      return
+    }
+    if (state.state === 'password-change-required') {
+      revokeSession(platformDb, started.token, now)
+      response.status(403).json({ error: 'password_change_required', message: '该账号需先在网页端修改初始密码后再配对桌面端' })
+      return
+    }
+    const resolved = resolveDesktopFinanceSchool(state.grants, unitCode)
+    if (!resolved.ok) {
+      revokeSession(platformDb, started.token, now)
+      response.status(403).json({ error: resolved.error, message: resolved.message })
+      return
+    }
+    const lic = checkSchoolInvoiceLicense(resolved.school.financeCode, false)
+    if (lic !== 'ok') {
+      revokeSession(platformDb, started.token, now)
+      response.status(403).json({ error: lic, message: lic === 'module_expired' ? '本校发票模块授权已到期，当前仅可查看' : '本校尚未开通发票模块授权' })
+      return
+    }
+    response.json({
+      token: started.token,
+      expiresAt: started.expiresAt,
+      loginName: state.loginName,
+      displayName: state.displayName,
+      schoolUid: resolved.school.schoolUid,
+      schoolCode: resolved.school.financeCode,
+      schoolName: resolved.school.schoolName,
+    })
+  })
+
+  app.delete('/api/fpgl/desktop/session', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store')
+    const auth = String(request.headers.authorization ?? '')
+    const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : ''
+    if (token) revokeSession(platformDb, token, gateOptions.now())
+    response.json({ ok: true })
+  })
+
+  // Desktop authentication: supports both unified school finance/invoice session tokens (bound to that school)
+  // and the legacy shared desktop token (constant-time compare), plus licence enforcement and unit alignment.
   const desktopGuard: RequestHandler = (request, response, next) => {
     const auth = String(request.headers.authorization ?? '')
     const token = auth.toLowerCase().startsWith('bearer ') ? auth.slice(7).trim() : ''
-    const actualDigest = createHash('sha256').update(token).digest()
-    if (!token || !timingSafeEqual(actualDigest, expectedDesktopDigest)) {
+    if (!token) {
       response.status(401).json({ error: 'Invalid desktop token' })
       return
     }
+    if (hasPlatformMigration(platformDb, 39)) {
+      response.status(403).json({
+        error: 'desktop_reimbursement_retired',
+        message: '报账业务已迁至服务中台网页端办理，桌面软件不再拉取或同步发票',
+      })
+      return
+    }
+    const actualDigest = createHash('sha256').update(token).digest()
+    const isStaticDesktopToken = timingSafeEqual(actualDigest, expectedDesktopDigest)
     const rawId = request.headers['x-tenant-id']
     const rawCode = request.headers['x-tenant-code']
     const tenantId = typeof rawId === 'string' ? rawId.trim() : ''
     const tenantCode = typeof rawCode === 'string' ? rawCode.trim() : ''
-    const resolvedCode = tenantCode || (tenantId ? findUnitById(tenantId)?.code ?? '' : '')
-    const lic = checkSchoolInvoiceLicense(resolvedCode, request.method !== 'GET' && request.method !== 'HEAD')
+    const isWrite = request.method !== 'GET' && request.method !== 'HEAD'
+
+    if (isStaticDesktopToken) {
+      const resolvedCode = tenantCode || (tenantId ? findUnitById(tenantId)?.code ?? '' : '')
+      const lic = checkSchoolInvoiceLicense(resolvedCode, isWrite)
+      if (lic !== 'ok') {
+        response.status(403).json({ error: lic, message: lic === 'module_expired' ? '本校发票模块授权已到期，当前仅可查看' : '本校尚未开通发票模块授权' })
+        return
+      }
+      if (tenantId && tenantCode && !findUnitById(tenantId)) {
+        const existing = findActiveUnitsByCode(tenantCode)
+        if (existing.length === 1) request.headers['x-tenant-id'] = existing[0].id
+      }
+      next()
+      return
+    }
+
+    const session = readSession(platformDb, token, gateOptions.now())
+    if (!session || session.state !== 'active') {
+      response.status(401).json({ error: 'Invalid desktop token' })
+      return
+    }
+    const resolved = resolveDesktopFinanceSchool(session.grants, tenantCode)
+    if (!resolved.ok) {
+      response.status(403).json({ error: resolved.error, message: resolved.message })
+      return
+    }
+    const lic = checkSchoolInvoiceLicense(resolved.school.financeCode, isWrite)
     if (lic !== 'ok') {
       response.status(403).json({ error: lic, message: lic === 'module_expired' ? '本校发票模块授权已到期，当前仅可查看' : '本校尚未开通发票模块授权' })
       return
     }
-    if (tenantId && tenantCode && !findUnitById(tenantId)) {
-      const existing = findActiveUnitsByCode(tenantCode)
-      if (existing.length === 1) request.headers['x-tenant-id'] = existing[0].id
-    }
+    const existingByCode = findActiveUnitsByCode(resolved.school.financeCode)
+    const boundTenantId = existingByCode.length === 1 ? existingByCode[0].id : ('unt_' + resolved.school.financeCode)
+    request.headers.authorization = 'Bearer ' + options.desktopToken
+    request.headers['x-tenant-id'] = boundTenantId
+    request.headers['x-tenant-code'] = resolved.school.financeCode
+    request.headers['x-tenant-name'] = encodeURIComponent(resolved.school.schoolName)
     next()
   }
   app.use('/api/fpgl/desktop', desktopGuard)
@@ -175,6 +318,77 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
     next()
   }
   app.post('/api/fpgl/mp/session', mpAuthRateLimit)
+  // Allow unified school finance/invoice accounts to log directly into the mini-program without modifying the mini-program:
+  // verify against platform auth_accounts, sync a matching fpgl_mobile_accounts mirror + unit bindings, then delegate to legacy.
+  app.post('/api/fpgl/mp/session', async (request, response, next) => {
+    try {
+      const loginName = String(request.body?.account ?? request.body?.username ?? '').trim()
+      const password = String(request.body?.password ?? '')
+      if (!loginName || !password) { next(); return }
+      const now = gateOptions.now()
+      const started = await startSession(platformDb, loginName, password, now, 60_000)
+      if (!started) { next(); return }
+      const state = readSession(platformDb, started.token, now)
+      revokeSession(platformDb, started.token, now)
+      if (!state || state.state !== 'active') { next(); return }
+
+      const seen = new Set<string>()
+      const schools: ResolvedDesktopSchool[] = []
+      for (const grant of state.grants) {
+        if (grant.scope !== 'school' || !grant.schoolUid || !desktopFinanceRoles.has(grant.role)) continue
+        if (seen.has(grant.schoolUid)) continue
+        seen.add(grant.schoolUid)
+        const school = activeSchoolByUid.get(grant.schoolUid)
+        if (!school) continue
+        const financeCode = financeCodeOf.get(school.school_uid) ?? ''
+        if (!/^\d{6}$/.test(financeCode)) continue
+        if (checkSchoolInvoiceLicense(financeCode, false) !== 'ok') continue
+        schools.push({ schoolUid: school.school_uid, schoolName: school.name, financeCode })
+      }
+      if (!schools.length) { next(); return }
+
+      const normalizedUser = loginName.toLowerCase()
+      const stamp = new Date(now).toISOString()
+      const salt = randomBytes(16).toString('base64url')
+      const derived = pbkdf2Sync(password, salt, 120_000, 32, 'sha256').toString('base64url')
+      const legacyHash = `pbkdf2_sha256$120000$${salt}$${derived}`
+      const displayName = (state.displayName || loginName).slice(0, 80)
+
+      const existingAcct = options.db.prepare<[string], { id: string }>(
+        'SELECT id FROM fpgl_mobile_accounts WHERE username = ?',
+      ).get(normalizedUser)
+      let accountId = existingAcct?.id
+      if (accountId) {
+        options.db.prepare(
+          "UPDATE fpgl_mobile_accounts SET password_hash = ?, display_name = ?, status = 'active', updated_at = ? WHERE id = ?",
+        ).run(legacyHash, displayName, stamp, accountId)
+      } else {
+        accountId = 'acct_' + randomUUID().replace(/-/g, '').slice(0, 16)
+        options.db.prepare(
+          "INSERT INTO fpgl_mobile_accounts (id, username, password_hash, display_name, status, created_at, updated_at) VALUES (?, ?, ?, ?, 'active', ?, ?)",
+        ).run(accountId, normalizedUser, legacyHash, displayName, stamp, stamp)
+      }
+
+      for (const school of schools) {
+        let unitId = findUnitByCode(school.financeCode)?.id
+        if (!unitId) {
+          const preferredId = 'unt_' + school.financeCode
+          unitId = findUnitById(preferredId) ? 'unit_' + randomUUID() : preferredId
+          options.db.prepare("INSERT INTO fpgl_units (id, name, code, status, created_at, updated_at) VALUES (?, ?, ?, 'active', ?, ?)")
+            .run(unitId, school.schoolName, school.financeCode, stamp, stamp)
+        }
+        options.db.prepare(
+          "INSERT OR IGNORE INTO fpgl_mobile_account_units (id, account_id, tenant_id, role, status, created_at, updated_at) VALUES (?, ?, ?, 'owner', 'active', ?, ?)",
+        ).run('mau_' + randomUUID().replace(/-/g, '').slice(0, 16), accountId, unitId, stamp, stamp)
+        options.db.prepare(
+          "UPDATE fpgl_mobile_account_units SET role = 'owner', status = 'active', updated_at = ? WHERE account_id = ? AND tenant_id = ?",
+        ).run(stamp, accountId, unitId)
+      }
+      next()
+    } catch (error) {
+      next(error)
+    }
+  })
   app.post('/api/fpgl/mp/password', mpAuthRateLimit)
   app.use('/api/fpgl/mp', (request, response, next) => {
     const rawTenant = typeof request.query?.tenant_id === 'string' ? request.query.tenant_id.trim()
@@ -268,6 +482,102 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
       })
       return
     }
+    next()
+  })
+
+  app.get('/api/fpgl/web/payees', (request, response) => {
+    response.setHeader('Cache-Control', 'no-store')
+    const tenantId = tenantIdForRequest(response)
+    if (!tenantId) { response.json({ items: [] }); return }
+    const q = String(request.query.q ?? '').trim()
+    if (q.length > 120) { response.status(400).json({ error: '查询内容过长' }); return }
+    const rows = options.db.prepare<[string], { source_uid: string; payee_name: string; payee_bank: string; payee_account: string; state: string; merged_into: string | null }>(
+      "SELECT source_uid, payee_name, payee_bank, payee_account, state, merged_into FROM fpgl_payee_directory WHERE tenant_id = ? AND state = 'active' AND merged_into IS NULL ORDER BY payee_name, source_uid",
+    ).all(tenantId)
+    const lower = q.toLowerCase()
+    const items = q
+      ? rows.filter(row => row.payee_name.toLowerCase().includes(lower) || row.payee_bank.toLowerCase().includes(lower) || row.payee_account.toLowerCase().includes(lower)).slice(0, 50)
+      : rows.slice(0, 100)
+    response.json({ items })
+  })
+
+  app.post('/api/fpgl/web/payee-management/import', async (request, response) => {
+    response.setHeader('Cache-Control', 'no-store')
+    const tenantId = tenantIdForRequest(response)
+    if (!tenantId) { response.status(400).json({ error: '本校尚未建立发票单位记录' }); return }
+    const access = response.locals.access as SchoolAccess | undefined
+    if (access?.readOnly) { response.status(403).json({ error: '发票模块已到期只读，不能导入收款账户' }); return }
+    try {
+      const file = await readMultipartSingleFile(request)
+      const rows = await parsePayeeImportFile(file)
+      const summary = importPayeesIntoDirectory(options.db, tenantId, rows)
+      response.json(summary)
+    } catch (error) {
+      const status = error && typeof error === 'object' && 'statusCode' in error && typeof error.statusCode === 'number' ? error.statusCode : 500
+      response.status(status).json({ error: error instanceof Error ? error.message : '导入收款账户失败' })
+    }
+  })
+
+  // Legacy desktop clients (without registration=1/workflow=1) expect mini-program capture fields:
+  // seller_name / reimburser_name, total_amount, account_subject, verify_result.salerBank, and remark.
+  // Adapt web-registered captures on the fly so existing desktop installations can pull them without upgrading.
+  app.get('/api/fpgl/desktop/invoice-captures/pull', (request, response, next) => {
+    const wantsNewProtocol = request.query.registration === '1' || request.query.workflow === '1'
+    if (wantsNewProtocol) { next(); return }
+    request.query.registration = '1'
+    request.query.workflow = '1'
+    const originalJson = response.json.bind(response)
+    response.json = ((payload: unknown) => {
+      if (payload && typeof payload === 'object' && Array.isArray((payload as { items?: unknown }).items)) {
+        const items = (payload as { items: Record<string, unknown>[] }).items.map(item => {
+          const workflow = item.workflow && typeof item.workflow === 'object'
+            ? item.workflow as { finance?: Record<string, unknown> | null }
+            : null
+          const finance = workflow?.finance && typeof workflow.finance === 'object' ? workflow.finance : null
+          const isWebOrProcessed = Boolean(item.payee_type || finance)
+          if (!isWebOrProcessed) {
+            const { workflow: _drop, ...plain } = item
+            return plain
+          }
+          const merged: Record<string, unknown> = { ...item, ...(finance ?? {}) }
+          const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '')
+          const payeeType = str(merged.payee_type)
+          const payeeName = str(merged.payee_name)
+          const reimburserName = str(merged.reimburser_name)
+          const payeeBank = str(merged.payee_bank)
+          const payeeAccount = str(merged.payee_account)
+          const sellerName = str(merged.seller_name)
+          const baseRemark = str(merged.remark)
+          const webNotes = str(merged.notes)
+          const combinedRemark = webNotes
+            ? (baseRemark ? (baseRemark.includes(webNotes) ? baseRemark : `${baseRemark}\n备注：${webNotes}`) : `备注：${webNotes}`)
+            : (baseRemark || null)
+          const existingVerify = item.verify_result && typeof item.verify_result === 'object'
+            ? item.verify_result as Record<string, unknown>
+            : null
+          const salerBankText = [payeeBank, payeeAccount].filter(Boolean).join(' ')
+          const nextVerify = salerBankText && !existingVerify?.salerBank
+            ? { ...(existingVerify ?? {}), salerBank: salerBankText }
+            : item.verify_result
+          const nextAmount = merged.pay_amount !== null && merged.pay_amount !== undefined && merged.pay_amount !== ''
+            ? merged.pay_amount
+            : merged.total_amount
+          const { workflow: _drop, ...rest } = item
+          return {
+            ...rest,
+            seller_name: payeeType === 'advance' ? (sellerName || null) : (sellerName || payeeName || null),
+            reimburser_name: payeeType === 'advance' ? (reimburserName || payeeName || null) : (reimburserName || null),
+            total_amount: nextAmount ?? null,
+            pay_amount: nextAmount ?? null,
+            account_subject: str(merged.account_subject) || item.account_subject || null,
+            remark: combinedRemark,
+            verify_result: nextVerify ?? null,
+          }
+        })
+        return originalJson({ ...(payload as Record<string, unknown>), items })
+      }
+      return originalJson(payload)
+    }) as typeof response.json
     next()
   })
 

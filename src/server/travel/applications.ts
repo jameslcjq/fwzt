@@ -11,7 +11,7 @@ export const localText = (time: number) => {
   return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())} ${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())}:${pad(d.getUTCSeconds())}`
 }
 
-const settingKeys = ['approvalTitle', 'reimbursementTitle', 'defaultTransport', 'defaultAllowanceStandard', 'approverName', 'handlerName', 'reimbursementSubject', 'noteText'] as const
+const settingKeys = ['approvalTitle', 'reimbursementTitle', 'defaultTransport', 'defaultAllowanceStandard', 'approverName', 'handlerName', 'reimbursementSubject', 'noteText', 'printLayout', 'printEnabledForms'] as const
 
 interface AppRow {
   uid: string; seq: number | null; application_no: string; school_uid: string | null; unit_name: string; applicant_name: string; department: string | null
@@ -50,8 +50,9 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     const lines = withLines ? linesOf.all(row.uid) : undefined
     return { uid: row.uid, seq: row.seq, applicationNo: row.application_no, schoolUid: row.school_uid, unitName: row.unit_name, applicantName: row.applicant_name,
       department: row.department ?? '', transport: row.transport ?? '', status: row.status, sourceChannel: row.source_channel, travelerCount: row.traveler_count,
-      totalDays: row.total_days, totalAmount: row.total_amount, remark: row.remark ?? '', approvalPrintCount: row.approval_print_count,
-      reimbursementPrintCount: row.reimbursement_print_count, createdAt: row.created_at, updatedAt: row.updated_at, ...(lines ? { lines } : {}) }
+      totalDays: row.total_days, totalAmount: row.total_amount, remark: row.remark ?? '', batchNo: row.batch_no ?? '', archivedAt: row.archived_at ?? null,
+      approvalPrintCount: row.approval_print_count, reimbursementPrintCount: row.reimbursement_print_count,
+      createdAt: row.created_at, updatedAt: row.updated_at, ...(lines ? { lines } : {}) }
   }
 
   function insertLines(applicationUid: string, lines: ReturnType<typeof validateApplication>['lines']) {
@@ -92,7 +93,11 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     const stamp = localText(now())
     const { app, lines } = validateApplication(payload, settings(schoolUid), stamp.slice(0, 10))
     return db.transaction(() => {
-      if (!appByUid.get(uid, schoolUid)) return null
+      const existing = appByUid.get(uid, schoolUid)
+      if (!existing) return null
+      if (existing.status === 'reimbursed' || existing.batch_no) {
+        throw new Error(`该差旅登记已归入报账批次 ${existing.batch_no || ''}，如需修改请先在「已报发票」页面撤销该批次`)
+      }
       db.prepare(`UPDATE travel_applications SET unit_name = ?, applicant_name = ?, department = ?, transport = ?, traveler_count = ?, total_days = ?, total_amount = ?,
         remark = ?, updated_at = ? WHERE uid = ?`).run(app.unit_name, app.applicant_name, app.department, app.transport, app.traveler_count, app.total_days, app.total_amount, app.remark, stamp, uid)
       db.prepare('DELETE FROM travel_trip_lines WHERE application_uid = ?').run(uid)
@@ -102,6 +107,11 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
   }
 
   function remove(schoolUid: string, uid: string): boolean {
+    const existing = appByUid.get(uid, schoolUid)
+    if (!existing) return false
+    if (existing.status === 'reimbursed' || existing.batch_no) {
+      throw new Error(`该差旅登记已归入报账批次 ${existing.batch_no || ''}，不能直接删除；请先在「已报发票」撤销该批次`)
+    }
     const stamp = localText(now())
     return db.prepare('UPDATE travel_applications SET deleted_at = ?, updated_at = ? WHERE uid = ? AND school_uid = ? AND deleted_at IS NULL').run(stamp, stamp, uid, schoolUid).changes > 0
   }

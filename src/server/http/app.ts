@@ -25,6 +25,7 @@ import { createPayrollLedgerRouter } from './payroll-routes.js'
 import { createTimetableRouter } from './timetable-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
+import { createReimbursementRouter } from './reimbursement-routes.js'
 import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRouter } from './travel-routes.js'
 import type { TrustedKeys } from '../licensing/claims.js'
 import type { PersonKeys } from '../people/person-import.js'
@@ -147,6 +148,17 @@ export function createPlatformApp(options: PlatformAppOptions) {
     app.use('/api/platform/fund', createFundAdminRouter(db, now, fund, fundOptions))
   }
   if (options.invoices !== undefined) mountInvoices(app, db, options.invoices, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true })
+  if (!db.readonly && hasMigration.get(39) && (options.travel === true || options.invoices !== undefined)) {
+    app.use('/api/schools/:schoolUid/reimbursement', createReimbursementRouter(db, {
+      db,
+      now,
+      trustedOrigin,
+      licenseEnforcement: options.licenseEnforcement === true,
+      attachmentDir: options.attachmentDir ?? options.invoices?.attachmentDir,
+      legacyInvoiceDb: options.invoices?.db,
+      legacyInvoiceAttachmentDir: options.invoices?.attachmentDir,
+    }))
+  }
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now, options.invoices?.db))
   app.use('/api/platform/forms', createFormFieldRouter(db, trustedOrigin, now))
   app.use('/api/platform/accounts', createAccountRouter(db, trustedOrigin, now, options.invoices?.db))

@@ -1,9 +1,9 @@
 // Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
 // (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
-export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
+export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'reimburseArchived' | 'reimburseBank' | 'reimburseSubject' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
 
-export type SchoolPageGroup = '人事' | '工资' | '差旅' | '发票' | '管理'
+export type SchoolPageGroup = '人事' | '报账' | '工资' | '管理'
 
 export interface SchoolPage {
   key: SchoolPageKey
@@ -11,7 +11,7 @@ export interface SchoolPage {
   group: SchoolPageGroup
   label: string
   description: string
-  module: string
+  module: string | readonly string[]
   roles: readonly string[]
 }
 
@@ -32,24 +32,51 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_academic', 'school_hr'] },
   { key: 'stats', group: '人事', label: '统计分析', description: '本校人事信息的 17 张统计报表和自定义透视，可导出 Excel。', module: 'hr',
     roles: ['school_hr'] },
+  { key: 'invoice', group: '报账', label: '发票登记', description: '上传 PDF/OFD 电子发票或表格自动解析查重，同步手机扫码发票，勾选生成报账表（支持分批报销）。', module: 'invoice',
+    roles: ['school_invoice'] },
+  { key: 'reimburseArchived', group: '报账', label: '已报发票', description: '按批次查看已报完发票与差旅批次，打印报账明细表与报销凭证（支持 A4 白纸连打），下载 13 列财政导入表或撤销批次。', module: ['invoice', 'travel'],
+    roles: ['school_invoice', 'school_travel'] },
+  { key: 'travel', group: '报账', label: '差旅报账', description: '查看、编辑、删除本校差旅登记，支持四联单网页套打、模板编辑、生成差旅报账批次及管理扫码二维码。', module: 'travel',
+    roles: ['school_travel'] },
+  { key: 'reimburseBank', group: '报账', label: '银行账号', description: '维护发票与差旅共用的收款人、开户行和银行账号字典，支持 Excel 导入导出。', module: ['invoice', 'travel'],
+    roles: ['school_invoice', 'school_travel'] },
+  { key: 'reimburseSubject', group: '报账', label: '记账科目', description: '维护本校报账记账科目、部门经济分类编码、常用置顶与默认摘要，支持 Excel 导入导出。', module: ['invoice', 'travel'],
+    roles: ['school_invoice', 'school_travel'] },
   { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对、查看只读人事信息及生成工资年报。', module: 'hr',
     roles: ['school_finance'] },
-  { key: 'travel', group: '差旅', label: '差旅登记', description: '查看、编辑、删除本校差旅登记并管理教师扫码登记二维码（差旅由教师扫码提交，打印在工资报账软件里完成）。', module: 'travel',
-    roles: ['school_travel'] },
-  { key: 'invoice', group: '发票', label: '发票登记', description: '登记本校发票，财务处理与终审，上传附件；小程序和工资报账软件里办理的也在这里。', module: 'invoice',
-    roles: ['school_invoice'] },
   // module '' : not tied to a licensed module, so a school can always manage its own accounts.
   { key: 'accounts', group: '管理', label: '本校账号', description: '给本校人员建账号、改岗位、重置密码、停用账号。', module: '',
     roles: ['school_admin'] },
 ]
 
-export const pageGroups: readonly SchoolPageGroup[] = ['人事', '工资', '差旅', '发票', '管理']
+export const pageGroups: readonly SchoolPageGroup[] = ['人事', '报账', '工资', '管理']
 
 // The post an account acts in on a page: the first of the page's roles (listed most relevant first) that the account holds.
 export function actingRoleFor(page: SchoolPage, held: readonly string[]): string | undefined {
   return page.roles.find(role => held.includes(role))
 }
 
+function pageModuleList(module: string | readonly string[]): readonly string[] {
+  if (Array.isArray(module)) return module
+  return module === '' ? [] : [module as string]
+}
+
 export function visibleSchoolPages(roles: readonly string[], modules: readonly string[] | undefined): SchoolPage[] {
-  return schoolPages.filter(page => page.roles.some(role => roles.includes(role)) && (modules === undefined || page.module === '' || modules.includes(page.module)))
+  return schoolPages.filter(page => {
+    if (!page.roles.some(role => roles.includes(role))) return false
+    if (modules === undefined) return true
+    const required = pageModuleList(page.module)
+    return required.length === 0 || required.some(mod => modules.includes(mod))
+  })
+}
+
+export function isSchoolPageReadOnly(
+  page: SchoolPage,
+  activeModules: readonly string[] | undefined,
+  expiredModules: readonly string[] | undefined,
+): boolean {
+  const required = pageModuleList(page.module)
+  if (!required.length || !expiredModules?.length) return false
+  if (activeModules && required.some(mod => activeModules.includes(mod))) return false
+  return required.some(mod => expiredModules.includes(mod))
 }
