@@ -459,9 +459,13 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
     const schoolAuthority: Authority = { kind: 'school', schoolUid }
 
     const issued = db.transaction(() => {
-      if (!db.prepare("SELECT 1 FROM org_schools WHERE school_uid = ? AND status <> 'inactive'").get(schoolUid)) {
+      const schoolRow = db.prepare<[string], { name: string }>(
+        "SELECT name FROM org_schools WHERE school_uid = ? AND status <> 'inactive'",
+      ).get(schoolUid)
+      if (!schoolRow) {
         throw new DirectoryError('not_found', '学校不存在或已停用')
       }
+      const cashierDisplayName = `${schoolRow.name}现金`
       const cw = findSchoolLedgerAccount(schoolUid)
       if (!cw) {
         throw new DirectoryError('invalid', '本校尚未建立财务总账账号（cw），请先新增一个勾选“总账”岗位的财务账号')
@@ -504,11 +508,11 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
           const accountUid = randomUUID()
           const grants = normalizeGrants([{ scope: 'school', schoolUid, role: 'school_cashier' }])
           db.prepare(`INSERT INTO auth_accounts (account_uid, login_name, display_name, password_algorithm, password_hash, disabled, must_change_password)
-            VALUES (?, ?, '现金会计', 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, hash)
+            VALUES (?, ?, ?, 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, cashierDisplayName, hash)
           db.prepare('INSERT INTO migration_account_id_map (source_system, source_table, source_id, target_uid) VALUES (?, ?, ?, ?)')
             .run('platform', 'auth_accounts', loginName, accountUid)
           insertGrants(db, accountUid, grants)
-          record('account', accountUid, 'create', { loginName, displayName: '现金会计', grants: [{ scope: 'school', role: 'school_cashier', schoolUid }] }, actor)
+          record('account', accountUid, 'create', { loginName, displayName: cashierDisplayName, grants: [{ scope: 'school', role: 'school_cashier', schoolUid }] }, actor)
           createdCredentials = { loginName, initialPassword: password }
         }
       } else {

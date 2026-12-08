@@ -120,7 +120,6 @@ const regionGrant = computed(() => props.data.session.grants.find(grant => grant
 const scopeText = computed(() => openTool.value ? (regionGrant.value?.scope === 'platform' ? '本地区平台' : props.data.region.name) : school.value?.name ?? props.data.region.name)
 const roleText = computed(() => {
   if (openTool.value) return [...new Set(props.data.session.grants.filter(grant => grant.scope !== 'school').map(grant => roleName(grant.role)))].join('、')
-  if (actingRole.value) return roleName(actingRole.value)
   return [...new Set(heldRoles.value.map(roleName))].join('、')
 })
 
