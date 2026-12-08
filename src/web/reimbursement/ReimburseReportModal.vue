@@ -1,13 +1,15 @@
 <script setup lang="ts">
-import { ElButton, ElInput } from 'element-plus'
+import { ElButton } from 'element-plus'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
 import voucherBgUrl from './reimbursement-voucher.background.jpg'
 import {
   buildExpenseSubjectSummary,
   datePartsOfText,
+  emptyVoucherFieldTemplate,
   formatAmount,
   formatCurrency,
   formatGridAmount,
+  parseVoucherFieldTemplate,
   reimburseDownload,
   reimburseRequest,
   reimbursementVoucherTemplateItems,
@@ -16,12 +18,12 @@ import {
   voucherTemplateItemStyle,
   voucherTemplateItemText,
   type ReimbursePackage,
+  type VoucherFieldTemplate,
   type VoucherTemplateItem,
 } from './reimburse-api'
 import {
   buildPaginatedDetailPages,
   defaultDetailPrintLayout,
-  PRINT_FONT_OPTIONS,
   resolveFontCss,
   type ReimburseDetailPrintLayout,
 } from './reimburse-report-preview'
@@ -71,7 +73,17 @@ const printHtml = ref('')
 const previewPageCount = ref(0)
 const previewError = ref('')
 const downloading = ref(false)
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+const voucherFieldTemplate = ref<VoucherFieldTemplate>(emptyVoucherFieldTemplate())
+
+const activeVoucherBgUrl = computed(() => voucherFieldTemplate.value.background || voucherBgUrl)
+const voucherModeSummary = computed(() => {
+  if (voucherConfig.mode === 'overprint-sheet') return '预印凭证纸套打 · 单据纸（230×132mm）'
+  if (voucherConfig.mode === 'overprint-a4-rot') return '预印凭证纸套打 · A4 竖塞自动转 90°'
+  return 'A4 白纸连框线全打（可双联连打）'
+})
+const detailPaperSummary = computed(() =>
+  detailLayout.paper === 'small' ? '小纸张（210×130mm 裁剪）' : 'A4（210×297mm）',
+)
 
 const voucherPackages = computed<ReimbursePackage[]>(() => {
   if (props.extraVoucherPackages && props.extraVoucherPackages.length > 0) {
@@ -139,23 +151,10 @@ async function loadSavedSettings() {
       if (typeof parsed.offsetYmm === 'number' && Number.isFinite(parsed.offsetYmm)) voucherConfig.offsetYmm = parsed.offsetYmm
       if (typeof parsed.title === 'string' && parsed.title.trim()) voucherConfig.title = parsed.title.trim()
     }
+    voucherFieldTemplate.value = parseVoucherFieldTemplate(saved.voucherFieldTemplate)
   } catch {
     // Keep defaults if settings unavailable
   }
-}
-
-function scheduleSaveSettings() {
-  if (props.canWriteSettings === false) return
-  if (saveTimer) clearTimeout(saveTimer)
-  saveTimer = setTimeout(() => {
-    void reimburseRequest(props.schoolUid, 'settings', {
-      method: 'PUT',
-      body: {
-        detailReportLayout: JSON.stringify(detailLayout),
-        voucherPrintLayout: JSON.stringify(voucherConfig),
-      },
-    }).catch(() => undefined)
-  }, 400)
 }
 
 async function refreshDetailPagination() {
@@ -194,28 +193,6 @@ watch(
     void refreshDetailPagination()
   },
 )
-
-function onDetailSettingChange() {
-  scheduleSaveSettings()
-  void refreshDetailPagination()
-}
-
-function onVoucherSettingChange() {
-  scheduleSaveSettings()
-}
-
-function resetCurrentLayout() {
-  if (activeTab.value === 'detail') {
-    Object.assign(detailLayout, defaultDetailPrintLayout(detailLayout.paper))
-    onDetailSettingChange()
-  } else if (activeTab.value === 'voucher') {
-    voucherConfig.offsetXmm = 0
-    voucherConfig.offsetYmm = 0
-    voucherConfig.fontFamily = 'SimSun'
-    if (!voucherConfig.title.trim()) voucherConfig.title = '报销凭证汇总表'
-    onVoucherSettingChange()
-  }
-}
 
 function formatImportCell(row: Record<string, unknown>, header: string): string {
   const val = row[header]
@@ -494,74 +471,16 @@ onMounted(() => {
         </div>
       </div>
 
-      <!-- Per-tab print layout controls -->
+      <!-- Compact print summary bar (settings & template editor live in left-nav 设置) -->
       <div v-if="activeTab === 'detail'" class="rb-controls-bar">
-        <label>
-          <span>纸张规格</span>
-          <select v-model="detailLayout.paper" @change="onDetailSettingChange">
-            <option value="a4">A4（整张 210×297mm）</option>
-            <option value="small">小纸张（A4 顶部 210×130mm 裁剪）</option>
-          </select>
-        </label>
-        <label>
-          <span>字体</span>
-          <select v-model="detailLayout.fontFamily" @change="onDetailSettingChange">
-            <option v-for="f in PRINT_FONT_OPTIONS" :key="f.value" :value="f.value">{{ f.label }}</option>
-          </select>
-        </label>
-        <label>
-          <span>缩放 %</span>
-          <input v-model.number="detailLayout.scalePercent" type="number" min="50" max="160" step="1" @change="onDetailSettingChange">
-        </label>
-        <label>
-          <span>左右偏移 mm</span>
-          <input v-model.number="detailLayout.offsetXmm" type="number" min="-30" max="30" step="0.5" @change="onDetailSettingChange">
-        </label>
-        <label>
-          <span>上下偏移 mm</span>
-          <input v-model.number="detailLayout.offsetYmm" type="number" min="-30" max="30" step="0.5" @change="onDetailSettingChange">
-        </label>
-        <label>
-          <span>上下边距 mm</span>
-          <input v-model.number="detailLayout.marginTopBottomMm" type="number" min="0" max="40" step="1" @change="onDetailSettingChange">
-        </label>
-        <label>
-          <span>左右边距 mm</span>
-          <input v-model.number="detailLayout.marginSideMm" type="number" min="0" max="40" step="1" @change="onDetailSettingChange">
-        </label>
-        <ElButton size="small" link @click="resetCurrentLayout">恢复默认</ElButton>
+        <span class="rb-print-tip">
+          当前打印规格：<b>{{ detailPaperSummary }}</b> · 缩放 {{ detailLayout.scalePercent }}% · 浏览器打印框请设「边距：无」「缩放：100%」。如需调整打印设置，请前往左侧「设置」。
+        </span>
       </div>
 
       <div v-else-if="activeTab === 'voucher'" class="rb-controls-bar">
-        <label>
-          <span>打印方式</span>
-          <select v-model="voucherConfig.mode" @change="onVoucherSettingChange">
-            <option value="plain-a4-continuous">A4 白纸连框线全打（普通激光机 · 可一页双联连打）</option>
-            <option value="overprint-sheet">预印凭证纸套打 · 单据纸（针式机 230×132mm）</option>
-            <option value="overprint-a4-rot">预印凭证纸套打 · A4 竖塞自动转 90°（激光机手动槽）</option>
-          </select>
-        </label>
-        <label v-if="voucherConfig.mode === 'plain-a4-continuous'">
-          <span>单据标题</span>
-          <ElInput v-model="voucherConfig.title" size="small" style="width: 220px" @change="onVoucherSettingChange" />
-        </label>
-        <label>
-          <span>字体</span>
-          <select v-model="voucherConfig.fontFamily" @change="onVoucherSettingChange">
-            <option v-for="f in PRINT_FONT_OPTIONS" :key="f.value" :value="f.value">{{ f.label }}</option>
-          </select>
-        </label>
-        <label>
-          <span>左右偏移 mm</span>
-          <input v-model.number="voucherConfig.offsetXmm" type="number" min="-45" max="45" step="0.5" @change="onVoucherSettingChange">
-        </label>
-        <label>
-          <span>上下偏移 mm</span>
-          <input v-model.number="voucherConfig.offsetYmm" type="number" min="-45" max="45" step="0.5" @change="onVoucherSettingChange">
-        </label>
-        <ElButton size="small" link @click="resetCurrentLayout">恢复默认偏移</ElButton>
         <span class="rb-print-tip">
-          提示：浏览器打印框中请将「边距」设为「无」、「缩放」设为「100%」。
+          当前打印方式：<b>{{ voucherModeSummary }}</b> · 浏览器打印框请设「边距：无」「缩放：100%」。如需切换打印方式、调整偏移或编辑凭证模板，请前往左侧「设置」。
         </span>
       </div>
 
@@ -722,14 +641,14 @@ onMounted(() => {
               v-for="vPkg in voucherPackages"
               :key="vPkg.batchNo"
               class="rb-overprint-page rb-screen-sheet"
-              :style="{ backgroundImage: `url(${voucherBgUrl})`, backgroundSize: '100% 100%' }"
+              :style="{ backgroundImage: `url(${activeVoucherBgUrl})`, backgroundSize: '100% 100%' }"
             >
               <span
                 v-for="item in reimbursementVoucherTemplateItems"
                 :key="item.id"
                 class="rb-overprint-field"
                 :class="{ 'is-multiline': item.multiline }"
-                :style="voucherTemplateItemStyle(item)"
+                :style="voucherTemplateItemStyle(item, voucherFieldTemplate.fields[item.id])"
               >{{ formatOverprintField(vPkg, item) }}</span>
             </div>
           </div>

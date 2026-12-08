@@ -1,7 +1,7 @@
 // Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
 // (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
-export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'reimburseArchived' | 'reimburseBank' | 'reimburseSubject' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
+export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'reimburseArchived' | 'reimburseBank' | 'reimburseSubject' | 'reimburseSettings' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
 
 export type SchoolPageGroup = '人事' | '报账' | '工资' | '管理'
 
@@ -41,6 +41,8 @@ export const schoolPages: readonly SchoolPage[] = [
   { key: 'reimburseBank', group: '报账', label: '银行账号', description: '维护发票与差旅共用的收款人、开户行和银行账号字典，支持 Excel 导入导出。', module: ['invoice', 'travel'],
     roles: ['school_cashier', 'school_ledger', 'school_invoice', 'school_travel'] },
   { key: 'reimburseSubject', group: '报账', label: '记账科目', description: '维护本校报账记账科目、部门经济分类编码、常用置顶与默认摘要，支持 Excel 导入导出。', module: ['invoice', 'travel'],
+    roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
+  { key: 'reimburseSettings', group: '报账', label: '设置', description: '集中管理报账明细与报销凭证的打印设置与模板编辑、差旅四联单模板与打印设置、差旅默认参数与扫码二维码。', module: ['invoice', 'travel'],
     roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
   { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对、查看只读人事信息及生成工资年报。', module: 'hr',
     roles: ['school_finance'] },

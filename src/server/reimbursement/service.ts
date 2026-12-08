@@ -2140,6 +2140,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       'detailReportLayout',
       'importReportLayout',
       'voucherPrintLayout',
+      'voucherFieldTemplate',
     ])
     const stamp = localText(now())
     const upsert = db.prepare(`
@@ -2150,7 +2151,11 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     db.transaction(() => {
       for (const [key, val] of Object.entries(patch)) {
         if (!allowedKeys.has(key)) continue
-        upsert.run(randomUUID(), schoolUid, key, String(val ?? ''), stamp)
+        const text = String(val ?? '')
+        if (key === 'voucherFieldTemplate' && text.length > 2_200_000) {
+          throw new Error('凭证模板数据过大，请压缩参考底图后重试')
+        }
+        upsert.run(randomUUID(), schoolUid, key, text, stamp)
       }
     }).immediate()
     return getSettings(schoolUid)

@@ -133,6 +133,14 @@ export function createReimbursementRouter(
     express.json({ limit: '2mb', inflate: false }),
   ]
 
+  const settingsJson = [
+    (request: Request, response: Response, next: () => void) => {
+      if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })
+      else next()
+    },
+    express.json({ limit: '6mb', inflate: false }),
+  ]
+
   // ---- Bank Accounts (shared between invoice & travel) ----
   router.get('/bank-accounts', gate.requireSchool(sharedRoles, sharedModules), (request, response) => {
     const { school, readOnly } = access(response)
@@ -548,7 +556,7 @@ export function createReimbursementRouter(
     response.json({ settings: service.getSettings(access(response).school.schoolUid) })
   })
 
-  router.put('/settings', gate.requireSchool(batchManageRoles, sharedModules, true), ...json, (request, response) => {
+  router.put('/settings', gate.requireSchool(batchManageRoles, sharedModules, true), ...settingsJson, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.json({ settings: service.saveSettings(access(response).school.schoolUid, body) })

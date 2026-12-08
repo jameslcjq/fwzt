@@ -46,6 +46,8 @@ const props = defineProps<{
   schoolSettings: Record<string, string>
   selectedCount: number
   canWrite: boolean
+  mode?: 'toolbar' | 'settings'
+  hideSettings?: boolean
   loadSelected: () => Promise<TravelPrintApplication[]>
   saveServerSettings: (patch: Record<string, string>) => Promise<void>
 }>()
@@ -858,7 +860,10 @@ defineExpose({ printSingle })
 
 <template>
   <div class="travel-print-bar">
-    <div class="travel-print-actions">
+    <div v-if="mode === 'settings'" class="travel-print-actions">
+      <ElButton v-if="canWrite" type="primary" plain @click="templateEditorVisible = true">编辑差旅四种单据模板</ElButton>
+    </div>
+    <div v-else class="travel-print-actions">
       <ElButton
         v-for="type in activeForms"
         :key="type"
@@ -873,14 +878,14 @@ defineExpose({ printSingle })
         :disabled="!selectedCount"
         @click="doPrint('all')"
       >全部打印</ElButton>
-      <ElButton v-if="canWrite" size="small" @click="templateEditorVisible = true">编辑四种模板</ElButton>
-      <ElButton v-if="canWrite" size="small" @click="printSettingsVisible = !printSettingsVisible">
+      <ElButton v-if="canWrite && !hideSettings" size="small" @click="templateEditorVisible = true">编辑四种模板</ElButton>
+      <ElButton v-if="canWrite && !hideSettings" size="small" @click="printSettingsVisible = !printSettingsVisible">
         {{ printSettingsVisible ? '收起打印设置' : '打印设置' }}
       </ElButton>
       <span v-if="selectedCount" class="selected-hint">已勾选 {{ selectedCount }} 条</span>
     </div>
 
-    <div v-if="printSettingsVisible && canWrite" class="ui-panel print-settings-panel">
+    <div v-if="(mode === 'settings' || (printSettingsVisible && !hideSettings)) && canWrite" class="ui-panel print-settings-panel">
       <p class="config-tip">
         浏览器打印窗口中请选择目标打印机，并将“边距”设为“无”、“缩放”设为“100%”。
         针式打印机纸张选单据纸，激光打印机选 A4。对不准请调左右/上下偏移，不要改纸宽、纸高和缩放。
@@ -935,7 +940,7 @@ defineExpose({ printSingle })
       </div>
 
       <div class="settings-actions">
-        <ElButton size="small" :disabled="savingSettings" @click="printSettingsVisible = false">取消</ElButton>
+        <ElButton v-if="mode !== 'settings'" size="small" :disabled="savingSettings" @click="printSettingsVisible = false">取消</ElButton>
         <ElButton size="small" type="primary" :disabled="savingSettings" @click="savePrintSettingsAndClose">
           {{ savingSettings ? '保存中…' : '保存打印设置' }}
         </ElButton>

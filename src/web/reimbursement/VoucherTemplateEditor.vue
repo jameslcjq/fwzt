@@ -1,0 +1,603 @@
+<script setup lang="ts">
+import { ElButton, ElInput } from 'element-plus'
+import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { confirmAction } from '../dialog'
+import voucherBgUrl from './reimbursement-voucher.background.jpg'
+import {
+  defaultVoucherFieldAdjustment,
+  emptyVoucherFieldTemplate,
+  isVoucherFieldAdjusted,
+  parseVoucherFieldTemplate,
+  pxToTemplateMm,
+  reimbursementVoucherTemplateItems,
+  VOUCHER_FIELD_LABELS,
+  VOUCHER_FIELD_ORDER,
+  VOUCHER_SAMPLE_FIELD_VALUES,
+  voucherTemplateItemStyle,
+  type VoucherFieldAdjustment,
+  type VoucherFieldAlign,
+  type VoucherFieldTemplate,
+  type VoucherTemplateItem,
+} from './reimburse-api'
+
+const PAPER_WIDTH_MM = 230
+const PAPER_HEIGHT_MM = 132
+
+const props = defineProps<{
+  modelValue: boolean
+  template: VoucherFieldTemplate
+  fontCss: string
+  save: (template: VoucherFieldTemplate) => Promise<void>
+  printSample: (template: VoucherFieldTemplate) => Promise<void>
+}>()
+
+const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
+
+const draft = ref<VoucherFieldTemplate>(emptyVoucherFieldTemplate())
+const selected = ref('')
+const search = ref('')
+const zoom = ref(100)
+const dirty = ref(false)
+const busy = ref(false)
+const error = ref('')
+const statusNotice = ref('')
+const paperRef = ref<HTMLElement | null>(null)
+
+let drag:
+  | {
+      pointer: number
+      clientX: number
+      clientY: number
+      startX: number
+      startY: number
+      pxPerMm: number
+    }
+  | undefined
+
+const orderedItems = computed<VoucherTemplateItem[]>(() => {
+  const map = new Map(reimbursementVoucherTemplateItems.map(item => [item.id, item]))
+  const list: VoucherTemplateItem[] = []
+  for (const id of VOUCHER_FIELD_ORDER) {
+    const found = map.get(id)
+    if (found) list.push(found)
+  }
+  for (const item of reimbursementVoucherTemplateItems) {
+    if (!VOUCHER_FIELD_ORDER.includes(item.id)) list.push(item)
+  }
+  return list
+})
+
+const filteredItems = computed(() => {
+  const kw = search.value.trim().toLowerCase()
+  return orderedItems.value.filter(item => {
+    if (!kw) return true
+    const label = VOUCHER_FIELD_LABELS[item.id] || item.field
+    const sample = VOUCHER_SAMPLE_FIELD_VALUES[item.id] || ''
+    return `${label} ${sample}`.toLowerCase().includes(kw)
+  })
+})
+
+const selectedItem = computed(() => orderedItems.value.find(item => item.id === selected.value) || null)
+
+const adjustment = computed<VoucherFieldAdjustment>(() => {
+  if (!selected.value) return defaultVoucherFieldAdjustment()
+  return draft.value.fields[selected.value] || defaultVoucherFieldAdjustment()
+})
+
+const activeBgUrl = computed(() => draft.value.background || voucherBgUrl)
+
+watch(
+  () => props.modelValue,
+  visible => {
+    if (!visible) {
+      stopDrag()
+      return
+    }
+    draft.value = parseVoucherFieldTemplate(props.template)
+    selected.value = ''
+    search.value = ''
+    dirty.value = false
+    error.value = ''
+    statusNotice.value = ''
+  },
+)
+
+function fieldLabel(item: VoucherTemplateItem): string {
+  return VOUCHER_FIELD_LABELS[item.id] || item.field
+}
+
+function fieldSample(item: VoucherTemplateItem): string {
+  return VOUCHER_SAMPLE_FIELD_VALUES[item.id] || item.field
+}
+
+function defaultWidthText(item: VoucherTemplateItem | null): string {
+  if (!item) return '原宽度'
+  return `原宽 ${pxToTemplateMm(item.width).toFixed(1)}`
+}
+
+function setField(patch: Partial<VoucherFieldAdjustment>) {
+  if (!selected.value || busy.value) return
+  const next: VoucherFieldAdjustment = { ...adjustment.value, ...patch }
+  if (isVoucherFieldAdjusted(next)) {
+    draft.value.fields[selected.value] = next
+  } else {
+    delete draft.value.fields[selected.value]
+  }
+  dirty.value = true
+  statusNotice.value = ''
+}
+
+function parseInputNum(event: Event, nullable: boolean): number | null {
+  const raw = (event.target as HTMLInputElement).value.trim()
+  if (raw === '') return nullable ? null : 0
+  const n = Number(raw)
+  return Number.isFinite(n) ? n : nullable ? null : 0
+}
+
+function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
+  if (key === 'x' || key === 'y') {
+    const val = parseInputNum(event, false) ?? 0
+    setField({ [key]: Math.round(Math.max(-50, Math.min(50, val)) * 10) / 10 })
+    return
+  }
+  const val = parseInputNum(event, true)
+  if (val === null) {
+    setField({ [key]: null })
+    return
+  }
+  const clamped = key === 'fontPt' ? Math.max(6, Math.min(24, val)) : Math.max(1, Math.min(225, val))
+  setField({ [key]: Math.round(clamped * 10) / 10 })
+}
+
+function setAlign(event: Event) {
+  const value = (event.target as HTMLSelectElement).value as VoucherFieldAlign
+  if (value === 'original' || value === 'left' || value === 'center' || value === 'right') {
+    setField({ align: value })
+  }
+}
+
+function startDrag(itemId: string, event: PointerEvent) {
+  if (busy.value || event.button !== 0 || !paperRef.value) return
+  selected.value = itemId
+  event.preventDefault()
+  const rect = paperRef.value.getBoundingClientRect()
+  const pxPerMm = rect.width / PAPER_WIDTH_MM
+  if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return
+  const current = draft.value.fields[itemId] || defaultVoucherFieldAdjustment()
+  drag = {
+    pointer: event.pointerId,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    startX: current.x,
+    startY: current.y,
+    pxPerMm,
+  }
+  window.addEventListener('pointermove', moveDrag)
+  window.addEventListener('pointerup', stopDrag)
+  window.addEventListener('pointercancel', stopDrag)
+  window.addEventListener('blur', stopDrag)
+}
+
+function moveDrag(event: PointerEvent) {
+  if (!drag || event.pointerId !== drag.pointer) return
+  const dxMm = (event.clientX - drag.clientX) / drag.pxPerMm
+  const dyMm = (event.clientY - drag.clientY) / drag.pxPerMm
+  const nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
+  const nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
+  setField({ x: nextX, y: nextY })
+}
+
+function stopDrag() {
+  drag = undefined
+  window.removeEventListener('pointermove', moveDrag)
+  window.removeEventListener('pointerup', stopDrag)
+  window.removeEventListener('pointercancel', stopDrag)
+  window.removeEventListener('blur', stopDrag)
+}
+
+onBeforeUnmount(stopDrag)
+
+function resetField() {
+  if (!selected.value || busy.value) return
+  delete draft.value.fields[selected.value]
+  dirty.value = true
+  statusNotice.value = ''
+}
+
+function clearCustomBackground() {
+  if (!draft.value.background || busy.value) return
+  delete draft.value.background
+  dirty.value = true
+  statusNotice.value = ''
+}
+
+async function resetAll() {
+  const ok = await confirmAction({
+    title: '恢复默认凭证模板？',
+    message: '恢复所有字段的默认位置、字号和宽度，并恢复内置默认底图？保存后生效。',
+    confirm: '恢复默认',
+    danger: true,
+  })
+  if (!ok) return
+  draft.value = emptyVoucherFieldTemplate()
+  dirty.value = true
+  statusNotice.value = ''
+}
+
+async function uploadBackground(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  if (!file) return
+  busy.value = true
+  error.value = ''
+  try {
+    if (!['image/png', 'image/jpeg'].includes(file.type) || file.size > 5 * 1024 * 1024) {
+      throw new Error('请选择 5MB 以内的 PNG/JPEG 空白凭证单据图片')
+    }
+    const url = URL.createObjectURL(file)
+    const image = new Image()
+    try {
+      image.src = url
+      await image.decode()
+      if (image.width > 10000 || image.height > 10000) throw new Error('图片尺寸过大')
+      const ratio = Math.min(1, 1600 / Math.max(image.width, image.height))
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(image.width * ratio)
+      canvas.height = Math.round(image.height * ratio)
+      const ctx = canvas.getContext('2d')
+      if (!ctx) throw new Error('无法处理底图')
+      ctx.fillStyle = '#fff'
+      ctx.fillRect(0, 0, canvas.width, canvas.height)
+      ctx.drawImage(image, 0, 0, canvas.width, canvas.height)
+      const background = canvas.toDataURL('image/jpeg', 0.85)
+      if (background.length > 1_400_000) throw new Error('图片内容过大，请裁剪空白单据后重试')
+      draft.value.background = background
+      dirty.value = true
+      statusNotice.value = ''
+    } finally {
+      URL.revokeObjectURL(url)
+    }
+  } catch (cause) {
+    error.value = cause instanceof Error ? cause.message : String(cause)
+  } finally {
+    busy.value = false
+    input.value = ''
+  }
+}
+
+async function handlePrintSample() {
+  busy.value = true
+  error.value = ''
+  try {
+    await props.printSample(parseVoucherFieldTemplate(draft.value))
+  } catch (cause) {
+    error.value = `试打失败：${cause instanceof Error ? cause.message : String(cause)}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleSave() {
+  busy.value = true
+  error.value = ''
+  statusNotice.value = ''
+  try {
+    const normalized = parseVoucherFieldTemplate(draft.value)
+    await props.save(normalized)
+    draft.value = parseVoucherFieldTemplate(normalized)
+    dirty.value = false
+    statusNotice.value = '报销凭证模板已保存，本校财务下次预览和套打自动使用。'
+  } catch (cause) {
+    error.value = `保存失败，调整仍保留：${cause instanceof Error ? cause.message : String(cause)}`
+  } finally {
+    busy.value = false
+  }
+}
+
+async function handleClose() {
+  if (busy.value) return
+  if (dirty.value) {
+    const ok = await confirmAction({
+      title: '关闭模板编辑？',
+      message: '有未保存的模板调整，放弃这些调整并关闭？',
+      confirm: '放弃调整',
+      danger: true,
+    })
+    if (!ok) return
+  }
+  stopDrag()
+  emit('update:modelValue', false)
+}
+</script>
+
+<template>
+  <Teleport to="body">
+    <div
+      v-if="modelValue"
+      class="vte-backdrop voucher-template-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="vte-voucher-title"
+    >
+      <div class="vte-dialog">
+        <header class="vte-head">
+          <h3 id="vte-voucher-title">报销凭证汇总表模板编辑（230×132mm 套打）</h3>
+          <ElButton size="small" :disabled="busy" @click="handleClose">关闭</ElButton>
+        </header>
+
+        <div class="vte-body">
+          <div class="template-tools">
+            <label class="zoom-label">显示比例
+              <select v-model.number="zoom" class="vte-select">
+                <option :value="75">75%</option>
+                <option :value="100">100%</option>
+                <option :value="125">125%</option>
+              </select>
+            </label>
+            <ElButton size="small" :disabled="busy" @click="resetAll">恢复默认模板</ElButton>
+            <ElButton v-if="draft.background" size="small" :disabled="busy" @click="clearCustomBackground">恢复内置底图</ElButton>
+          </div>
+
+          <p class="template-note">
+            拖动蓝框字段，或在右侧选中字段输入毫米数。此处调整单个字段相对默认版式的位置、字号、宽度和对齐；打印机整体偏移仍用外面的“左右/上下偏移”。仅对「预印凭证纸套打（单据纸 / A4 竖塞转 90°）」生效，示例数据不入库。
+          </p>
+          <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
+          <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
+
+          <div class="template-workspace">
+            <div class="template-canvas-scroll">
+              <div
+                class="template-paper-space"
+                :style="{
+                  width: `${(PAPER_WIDTH_MM * zoom) / 100 + 30}mm`,
+                  height: `${(PAPER_HEIGHT_MM * zoom) / 100 + 30}mm`,
+                }"
+              >
+                <div
+                  ref="paperRef"
+                  class="template-paper voucher-paper"
+                  :style="{
+                    width: `${PAPER_WIDTH_MM}mm`,
+                    height: `${PAPER_HEIGHT_MM}mm`,
+                    transform: `scale(${zoom / 100})`,
+                    fontFamily: fontCss,
+                    backgroundImage: `url(${activeBgUrl})`,
+                    backgroundSize: '100% 100%',
+                  }"
+                  @pointerdown.self="selected = ''"
+                >
+                  <span
+                    v-for="item in orderedItems"
+                    :key="item.id"
+                    class="voucher-field-box"
+                    :class="{
+                      'is-multiline': item.multiline,
+                      'is-selected': selected === item.id,
+                      'is-adjusted': isVoucherFieldAdjusted(draft.fields[item.id]),
+                    }"
+                    :style="voucherTemplateItemStyle(item, draft.fields[item.id])"
+                    :title="fieldLabel(item)"
+                    @pointerdown="startDrag(item.id, $event)"
+                  >{{ fieldSample(item) }}</span>
+                </div>
+              </div>
+            </div>
+
+            <aside class="template-properties">
+              <ElInput v-model="search" placeholder="查找字段或示例内容" clearable />
+              <select
+                class="template-field-list"
+                :value="selected"
+                size="9"
+                aria-label="凭证模板字段"
+                @change="selected = ($event.target as HTMLSelectElement).value"
+              >
+                <option v-for="item in filteredItems" :key="item.id" :value="item.id">
+                  {{ isVoucherFieldAdjusted(draft.fields[item.id]) ? '★ ' : '' }}{{ fieldLabel(item) }} · {{ fieldSample(item).replace(/\n/g, ' / ').slice(0, 22) }}
+                </option>
+              </select>
+
+              <div class="prop-grid">
+                <label class="prop-row">
+                  <span>左右 mm</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="-50"
+                    max="50"
+                    :disabled="busy || !selected"
+                    :value="adjustment.x"
+                    @input="setNumber('x', $event)"
+                  >
+                </label>
+                <label class="prop-row">
+                  <span>上下 mm</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="-50"
+                    max="50"
+                    :disabled="busy || !selected"
+                    :value="adjustment.y"
+                    @input="setNumber('y', $event)"
+                  >
+                </label>
+                <label class="prop-row">
+                  <span>字号 pt</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="6"
+                    max="24"
+                    :placeholder="selectedItem ? `原字号 ${selectedItem.fontSize}` : '原字号'"
+                    :disabled="busy || !selected"
+                    :value="adjustment.fontPt ?? ''"
+                    @input="setNumber('fontPt', $event)"
+                  >
+                </label>
+                <label class="prop-row">
+                  <span>宽度 mm</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="1"
+                    max="225"
+                    :placeholder="defaultWidthText(selectedItem)"
+                    :disabled="busy || !selected"
+                    :value="adjustment.widthMm ?? ''"
+                    @input="setNumber('widthMm', $event)"
+                  >
+                </label>
+                <label class="prop-row">
+                  <span>对齐</span>
+                  <select class="vte-select" :disabled="busy || !selected" :value="adjustment.align" @change="setAlign">
+                    <option value="original">保持原样</option>
+                    <option value="left">左对齐</option>
+                    <option value="center">居中</option>
+                    <option value="right">右对齐</option>
+                  </select>
+                </label>
+                <div>
+                  <ElButton size="small" :disabled="!selected || busy" @click="resetField">恢复选中字段</ElButton>
+                </div>
+              </div>
+
+              <p class="template-note">正数向右／向下；字号、宽度留空沿用原值。带 ★ 表示该字段已微调。</p>
+
+              <label class="template-image-label">参考底图（仅预览，不打印）
+                <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="uploadBackground">
+              </label>
+              <p class="template-note">如果本校使用的空白《报销凭证》纸与内置底图版式不同，可拍照裁剪后上传作为对齐参考。</p>
+            </aside>
+          </div>
+        </div>
+
+        <footer class="vte-foot">
+          <span class="template-note">{{ dirty ? '有未保存调整' : '已保存状态' }} · 按本校保存，本校财务通用</span>
+          <div class="vte-foot-actions">
+            <ElButton :disabled="busy" @click="handlePrintSample">试打当前草稿（虚构数据）</ElButton>
+            <ElButton :disabled="busy" @click="handleClose">关闭</ElButton>
+            <ElButton type="primary" :disabled="busy" @click="handleSave">{{ busy ? '保存中…' : '保存凭证模板' }}</ElButton>
+          </div>
+        </footer>
+      </div>
+    </div>
+  </Teleport>
+</template>
+
+<style scoped>
+.vte-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 2000;
+  background: rgba(15, 23, 42, 0.52);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 2vh 2vw;
+}
+.vte-dialog {
+  width: 96vw;
+  max-width: 1400px;
+  max-height: 94vh;
+  background: var(--ui-surface, #fff);
+  border-radius: 10px;
+  box-shadow: 0 20px 50px rgba(0, 0, 0, 0.25);
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+.vte-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 18px;
+  border-bottom: 1px solid var(--ui-border, #e2e8f0);
+}
+.vte-head h3 { margin: 0; font-size: 1rem; }
+.vte-body {
+  padding: 12px 18px;
+  overflow: auto;
+  flex: 1;
+  min-height: 0;
+}
+.vte-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 10px 18px;
+  border-top: 1px solid var(--ui-border, #e2e8f0);
+  background: var(--ui-bg-subtle, #f8fafc);
+}
+.vte-foot-actions { display: flex; gap: 8px; flex-wrap: wrap; }
+.vte-foot-actions :deep(.el-button) { margin-left: 0; }
+.template-tools { display: flex; gap: 12px; align-items: center; flex-wrap: wrap; }
+.zoom-label { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.vte-select {
+  padding: 4px 8px;
+  border: 1px solid var(--ui-border-strong, #cbd5e1);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+  background: #fff;
+}
+.template-note { font-size: 12px; color: #667085; line-height: 1.5; margin: 6px 0; }
+.vte-success { margin: 6px 0; padding: 6px 10px; border-radius: 6px; background: #ecfdf5; color: #065f46; font-size: 13px; }
+.template-workspace { display: grid; grid-template-columns: minmax(0, 1fr) 310px; gap: 16px; height: 64vh; min-height: 400px; margin-top: 6px; }
+.template-canvas-scroll { overflow: auto; background: #e8edf2; border: 1px solid #d0d7df; border-radius: 6px; }
+.template-paper-space { padding: 15mm; box-sizing: border-box; }
+.template-paper { transform-origin: top left; box-shadow: 0 2px 10px #0002; }
+.voucher-paper {
+  position: relative;
+  background-color: #fff;
+  overflow: hidden;
+  color: #000;
+}
+.voucher-field-box {
+  position: absolute;
+  color: #000;
+  white-space: nowrap;
+  line-height: 1.25;
+  cursor: move;
+  outline: 1px dashed #6aa1c5;
+  background: rgba(255, 255, 255, 0.35);
+  user-select: none;
+  touch-action: none;
+  box-sizing: border-box;
+}
+.voucher-field-box.is-multiline {
+  white-space: pre-wrap;
+  line-height: 1.35;
+}
+.voucher-field-box.is-adjusted {
+  outline-color: #0f766e;
+}
+.voucher-field-box.is-selected {
+  outline: 2px solid #1767ae !important;
+  background: rgba(237, 246, 255, 0.88);
+  z-index: 2;
+}
+.template-properties { overflow: auto; padding: 2px 6px; display: flex; flex-direction: column; gap: 6px; }
+.template-field-list { width: 100%; border: 1px solid #d0d7df; border-radius: 4px; font-size: 12px; }
+.template-field-list option { padding: 4px 6px; }
+.prop-grid { display: grid; gap: 8px; margin-top: 4px; }
+.prop-row { display: grid; grid-template-columns: 76px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.prop-row input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 5px 8px;
+  border: 1px solid var(--ui-border-strong, #cbd5e1);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 13px;
+}
+.template-image-label { display: block; font-size: 13px; margin-top: 8px; font-weight: 500; }
+.template-image-label input { display: block; width: 100%; margin-top: 6px; font-size: 12px; }
+@media (max-width: 900px) {
+  .template-workspace { grid-template-columns: 1fr; height: auto; }
+  .template-canvas-scroll { height: 48vh; }
+}
+@media print { .voucher-template-dialog { display: none !important; } }
+</style>

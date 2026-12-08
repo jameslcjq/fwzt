@@ -1,7 +1,6 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref } from 'vue'
-import QrCodeBox from './QrCodeBox.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
@@ -29,7 +28,6 @@ const isPureLedger = computed(() => isLedger.value && !isCashier.value)
 const canWrite = computed(() => !props.readOnly && (isCashier.value || isLedger.value))
 const canCashierManage = computed(() => !props.readOnly && isCashier.value)
 const canExecuteReimburse = computed(() => !props.readOnly && isLedger.value)
-const canManageSettings = computed(() => canCashierManage.value)
 const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const applications = ref<Record<string, unknown>[]>([])
 const selectedUids = ref<string[]>([])
@@ -41,9 +39,6 @@ const filter = reactive({
 })
 const editing = ref<{ uid?: string; initial?: Partial<TravelPayload> } | null>(null)
 const settings = ref<Record<string, string>>({})
-const qrSlug = ref('')
-const settingsForm = reactive({ defaultTransport: '', defaultAllowanceStandard: '', approverName: '', handlerName: '', reimbursementSubject: '' })
-const showSettings = ref(false)
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -91,7 +86,6 @@ const unreimbursedSelectedRows = computed(() =>
 const uncheckedSelectedRows = computed(() =>
   unreimbursedSelectedRows.value.filter(item => !isRowChecked(item)),
 )
-const registerLink = computed(() => qrSlug.value ? window.location.origin + '/travel/register?s=' + qrSlug.value : '')
 
 async function run(action: () => Promise<void>) {
   if (busy.value) return
@@ -176,16 +170,8 @@ async function savePrintServerSettings(patch: Record<string, string>) {
 
 async function loadSettings() {
   const data = await schoolRequest(props.schoolUid, 'travel/settings')
-  if (!isRecord(data) || !isRecord(data.settings) || typeof data.qrSlug !== 'string') throw new Error('Unexpected settings response')
+  if (!isRecord(data) || !isRecord(data.settings)) throw new Error('Unexpected settings response')
   settings.value = data.settings as Record<string, string>
-  qrSlug.value = data.qrSlug
-  Object.assign(settingsForm, {
-    defaultTransport: settings.value.defaultTransport ?? '',
-    defaultAllowanceStandard: settings.value.defaultAllowanceStandard ?? '',
-    approverName: settings.value.approverName ?? '',
-    handlerName: settings.value.handlerName ?? '',
-    reimbursementSubject: settings.value.reimbursementSubject ?? '',
-  })
 }
 
 function edit(item?: Record<string, unknown>) {
@@ -215,34 +201,6 @@ async function remove(item: Record<string, unknown>) {
     await schoolRequest(props.schoolUid, 'travel/applications/' + encodeURIComponent(String(item.uid)), { method: 'DELETE' })
     notice.value = '已删除 ' + item.applicationNo + '。'
     await load()
-  })
-}
-
-function saveSettings() {
-  void run(async () => {
-    await schoolRequest(props.schoolUid, 'travel/settings', { method: 'PUT', body: { ...settingsForm } })
-    notice.value = '差旅设置已保存。'
-    await loadSettings()
-  })
-}
-
-async function copyRegisterLink() {
-  if (!registerLink.value) return
-  try {
-    await navigator.clipboard.writeText(registerLink.value)
-    notice.value = '已复制差旅扫码登记链接。'
-  } catch {
-    notice.value = '请选中链接框中的地址复制。'
-  }
-}
-
-async function resetQr() {
-  if (!await confirmAction({ title: '重置扫码登记二维码？', message: '重置后，已经印出去或发出去的旧二维码立即失效，需要换用新二维码。', confirm: '重置二维码', danger: true })) return
-  void run(async () => {
-    const data = await schoolRequest(props.schoolUid, 'travel/qr/reset', { method: 'POST', body: {} })
-    if (!isRecord(data) || typeof data.qrSlug !== 'string') throw new Error('Unexpected reset response')
-    qrSlug.value = data.qrSlug
-    notice.value = '二维码链接已重置。'
   })
 }
 
@@ -404,6 +362,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         :school-settings="settings"
         :selected-count="selectedUids.length"
         :can-write="canWrite"
+        :hide-settings="true"
         :load-selected="loadSelectedForPrint"
         :save-server-settings="savePrintServerSettings"
         @notice="msg => { notice = msg }"
@@ -488,30 +447,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
           :base-path="'travel/applications/' + encodeURIComponent(String(attachmentsOf.uid)) + '/attachments'"
           :title="'车票、会议通知等'" :can-write="canWrite" @close="attachmentsOf = null" @expired="emit('expired')" />
       </SidePanel>
-      <p class="hint">差旅登记由教师扫码提交，财务可勾选单条或多条进行套打（同一人自动合并分单），并可通过“编辑四种模板”与“打印设置”微调纸面位置。</p>
-
-      <section v-if="canManageSettings" class="ui-panel settings" aria-labelledby="travel-settings-title">
-        <div class="ui-panel-head"><h3 id="travel-settings-title">本校差旅设置</h3></div>
-        <ElButton @click="showSettings = !showSettings">{{ showSettings ? '收起' : '展开' }}</ElButton>
-        <template v-if="showSettings">
-          <div class="ui-field"><label for="ts-transport">默认交通工具</label><ElInput id="ts-transport" v-model="settingsForm.defaultTransport" :disabled="busy" /></div>
-          <div class="ui-field"><label for="ts-standard">默认补助标准（元/天）</label><ElInput id="ts-standard" v-model="settingsForm.defaultAllowanceStandard" type="number" min="0" :disabled="busy" /></div>
-          <div class="ui-field"><label for="ts-approver">审批人</label><ElInput id="ts-approver" v-model="settingsForm.approverName" :disabled="busy" /></div>
-          <div class="ui-field"><label for="ts-handler">经办人</label><ElInput id="ts-handler" v-model="settingsForm.handlerName" :disabled="busy" /></div>
-          <div class="ui-field"><label for="ts-subject">报销内容（会计科目）</label><ElInput id="ts-subject" v-model="settingsForm.reimbursementSubject" placeholder="如：差旅费" :disabled="busy" /></div>
-          <ElButton type="primary" :disabled="busy" @click="saveSettings">保存设置</ElButton>
-          <QrCodeBox
-            :url="registerLink"
-            caption="教师扫码即可填写差旅登记表"
-            download-name="差旅扫码登记二维码"
-          />
-          <div class="ui-field"><label for="ts-link">教师扫码登记链接</label><ElInput id="ts-link" :model-value="registerLink" readonly /></div>
-          <div class="qr-actions">
-            <ElButton type="primary" :disabled="!registerLink" @click="copyRegisterLink">复制链接</ElButton>
-            <ElButton :disabled="busy" @click="resetQr">重置二维码链接</ElButton>
-          </div>
-        </template>
-      </section>
+      <p class="hint">差旅登记由教师扫码提交，财务可勾选单条或多条进行套打（同一人自动合并分单）；如需调整四联单模板、打印设置、默认参数或扫码二维码，请前往左侧「设置」。</p>
     </div>
 
     <!-- The form opens beside the list; a save error is shown inside it, next to the work, not at the top of the page. -->

@@ -275,14 +275,161 @@ export const reimbursementVoucherTemplateItems: readonly VoucherTemplateItem[] =
   { id: 'unit', field: '报账单位', format: '无', left: 160, top: 133.22047, width: 140, height: 16, fontSize: 11 },
 ]
 
-export function voucherTemplateItemStyle(item: VoucherTemplateItem): CSSProperties {
-  const textAlign: CSSProperties['textAlign'] = item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
+export type VoucherFieldAlign = 'original' | 'left' | 'center' | 'right'
+
+export interface VoucherFieldAdjustment {
+  x: number
+  y: number
+  fontPt: number | null
+  widthMm: number | null
+  align: VoucherFieldAlign
+}
+
+export interface VoucherFieldTemplate {
+  fields: Record<string, VoucherFieldAdjustment>
+  background?: string
+}
+
+export const VOUCHER_FIELD_ORDER: readonly string[] = [
+  'unit',
+  'year',
+  'month',
+  'day',
+  'reimburse-upper',
+  'reimburse-accounting',
+  'unpaid-upper',
+  'unpaid-accounting',
+  'actual-upper',
+  'actual-accounting',
+  'payment-order-upper',
+  'payment-order-accounting',
+  'subjects',
+]
+
+export const VOUCHER_FIELD_LABELS: Record<string, string> = {
+  unit: '报账单位',
+  year: '年份',
+  month: '月份',
+  day: '日期',
+  'reimburse-upper': '报销金额（大写）',
+  'reimburse-accounting': '报销金额（小写）',
+  'unpaid-upper': '未付款金额（大写）',
+  'unpaid-accounting': '未付款金额（小写）',
+  'actual-upper': '实际付款金额（大写）',
+  'actual-accounting': '实际付款金额（小写）',
+  'payment-order-upper': '支付令（大写）',
+  'payment-order-accounting': '支付令（小写）',
+  subjects: '备注（科目汇总）',
+}
+
+export const VOUCHER_SAMPLE_FIELD_VALUES: Record<string, string> = {
+  unit: '虚构示例学校',
+  year: '2026',
+  month: '12',
+  day: '8',
+  'reimburse-upper': '壹万贰仟叁佰肆拾伍元陆角柒分',
+  'reimburse-accounting': '¥12,345.67',
+  'unpaid-upper': '（未付款金额大写）',
+  'unpaid-accounting': '¥0.00',
+  'actual-upper': '壹万贰仟叁佰肆拾伍元陆角柒分',
+  'actual-accounting': '¥12,345.67',
+  'payment-order-upper': '壹万贰仟叁佰肆拾伍元陆角柒分',
+  'payment-order-accounting': '¥12,345.67',
+  subjects: '办公费 10000\n差旅费 2345.67\n汇总 12345.67',
+}
+
+export function defaultVoucherFieldAdjustment(): VoucherFieldAdjustment {
+  return { x: 0, y: 0, fontPt: null, widthMm: null, align: 'original' }
+}
+
+export function emptyVoucherFieldTemplate(): VoucherFieldTemplate {
+  return { fields: {} }
+}
+
+function clampNum(value: unknown, min: number, max: number, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.round(Math.max(min, Math.min(max, n)) * 10) / 10
+}
+
+function clampNullableNum(value: unknown, min: number, max: number): number | null {
+  if (value === null || value === undefined || value === '') return null
+  const n = Number(value)
+  if (!Number.isFinite(n)) return null
+  return Math.round(Math.max(min, Math.min(max, n)) * 10) / 10
+}
+
+export function isVoucherFieldAdjusted(adj?: VoucherFieldAdjustment | null): boolean {
+  if (!adj) return false
+  return adj.x !== 0 || adj.y !== 0 || adj.fontPt !== null || adj.widthMm !== null || adj.align !== 'original'
+}
+
+export function parseVoucherFieldTemplate(raw: unknown): VoucherFieldTemplate {
+  let obj: unknown = raw
+  if (typeof raw === 'string') {
+    if (!raw.trim()) return emptyVoucherFieldTemplate()
+    try {
+      obj = JSON.parse(raw)
+    } catch {
+      return emptyVoucherFieldTemplate()
+    }
+  }
+  if (!obj || typeof obj !== 'object' || Array.isArray(obj)) {
+    return emptyVoucherFieldTemplate()
+  }
+  const src = obj as Record<string, unknown>
+  const knownIds = new Set(reimbursementVoucherTemplateItems.map(item => item.id))
+  const fields: Record<string, VoucherFieldAdjustment> = {}
+  const rawFields = src.fields
+  if (rawFields && typeof rawFields === 'object' && !Array.isArray(rawFields)) {
+    for (const [id, entry] of Object.entries(rawFields as Record<string, unknown>)) {
+      if (!knownIds.has(id) || !entry || typeof entry !== 'object' || Array.isArray(entry)) continue
+      const e = entry as Record<string, unknown>
+      const align: VoucherFieldAlign =
+        e.align === 'left' || e.align === 'center' || e.align === 'right' || e.align === 'original'
+          ? e.align
+          : 'original'
+      const normalized: VoucherFieldAdjustment = {
+        x: clampNum(e.x, -50, 50, 0),
+        y: clampNum(e.y, -50, 50, 0),
+        fontPt: clampNullableNum(e.fontPt, 6, 24),
+        widthMm: clampNullableNum(e.widthMm, 1, 225),
+        align,
+      }
+      if (isVoucherFieldAdjusted(normalized)) {
+        fields[id] = normalized
+      }
+    }
+  }
+  const result: VoucherFieldTemplate = { fields }
+  if (
+    typeof src.background === 'string' &&
+    src.background.length <= 1_500_000 &&
+    /^data:image\/(?:jpeg|png);base64,[A-Za-z0-9+/=]+$/.test(src.background)
+  ) {
+    result.background = src.background
+  }
+  return result
+}
+
+export function voucherTemplateItemStyle(
+  item: VoucherTemplateItem,
+  adj?: VoucherFieldAdjustment | null,
+): CSSProperties {
+  const defaultAlign: CSSProperties['textAlign'] =
+    item.alignment === 1 ? 'center' : item.alignment === 2 ? 'right' : 'left'
+  const textAlign: CSSProperties['textAlign'] =
+    adj?.align && adj.align !== 'original' ? adj.align : defaultAlign
+  const leftMm = pxToTemplateMm(item.left) + (adj?.x ?? 0)
+  const topMm = pxToTemplateMm(item.top) + (adj?.y ?? 0)
+  const widthMm = adj?.widthMm != null ? adj.widthMm : pxToTemplateMm(item.width)
+  const fontSizePt = adj?.fontPt != null ? adj.fontPt : item.fontSize
   return {
-    left: `${pxToTemplateMm(item.left)}mm`,
-    top: `${pxToTemplateMm(item.top)}mm`,
-    width: `${pxToTemplateMm(item.width)}mm`,
-    height: `${pxToTemplateMm(item.height)}mm`,
-    fontSize: `${item.fontSize}pt`,
+    left: `${leftMm.toFixed(2)}mm`,
+    top: `${topMm.toFixed(2)}mm`,
+    width: `${widthMm.toFixed(2)}mm`,
+    height: `${pxToTemplateMm(item.height).toFixed(2)}mm`,
+    fontSize: `${fontSizePt}pt`,
     textAlign,
   }
 }
