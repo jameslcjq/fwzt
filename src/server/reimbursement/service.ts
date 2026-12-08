@@ -896,7 +896,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
   // ---- Invoices CRUD, Upload/Parse & Workbook Import ----
   function listInvoices(
     schoolUid: string,
-    filter: { status?: 'pending' | 'archived' | 'all'; keyword?: string; batchNo?: string; month?: string; readOnly?: boolean } = {},
+    filter: { status?: 'pending' | 'archived' | 'all'; keyword?: string; batchNo?: string; year?: string; month?: string; readOnly?: boolean } = {},
   ) {
     if (!filter.readOnly) syncFromLegacyInvoiceDb(schoolUid)
     const clauses = ['school_uid = ?']
@@ -914,6 +914,9 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     if (filter.month?.trim()) {
       clauses.push('substr(coalesce(reimbursement_date, invoice_date, created_at), 1, 7) = ?')
       params.push(filter.month.trim())
+    } else if (filter.year?.trim()) {
+      clauses.push('substr(coalesce(reimbursement_date, invoice_date, created_at), 1, 4) = ?')
+      params.push(filter.year.trim())
     }
     if (filter.keyword?.trim()) {
       const kw = `%${filter.keyword.trim()}%`
@@ -1767,6 +1770,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     dateStr: string,
     batchNo: string,
     subjectSelections: Record<string, string> = {},
+    requirePreliminaryCheck = false,
   ): ReimbursementPackageData {
     if (!applicationUids.length) throw new Error('请先勾选需要报账的差旅登记')
     const unit = requireSchoolReimbursementUnit(schoolUid)
@@ -1799,7 +1803,9 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       const activeHit = activeSourceStmt.get(schoolUid, app.uid)
       if (activeHit || app.batch_no || app.status === 'reimbursed') {
         errors.push(`差旅登记 ${app.application_no} 已进入批次 ${activeHit?.batch_no || app.batch_no || '已报账'}，请取消勾选`)
-      } else if (!['registered', 'approved'].includes(app.status)) {
+      } else if (requirePreliminaryCheck && app.status !== 'checked' && app.status !== 'approved') {
+        errors.push(`差旅登记 ${app.application_no}（${app.applicant_name}）尚未经现金岗初审通过，请先由现金岗核对初审后再执行报账`)
+      } else if (!['registered', 'checked', 'approved'].includes(app.status)) {
         errors.push(`差旅登记 ${app.application_no} 当前状态不可报账`)
       }
 
@@ -1882,11 +1888,18 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
   function previewTravelPackage(
     schoolUid: string,
-    input: { applicationUids: string[]; date: string; subjectSelections?: Record<string, string> },
+    input: { applicationUids: string[]; date: string; subjectSelections?: Record<string, string>; requirePreliminaryCheck?: boolean },
   ): ReimbursementPackageData {
     ensureSchoolInitialized(schoolUid)
     const batchNo = nextBatchNo(schoolUid, input.date)
-    const pkg = buildTravelPackageInternal(schoolUid, input.applicationUids, input.date, batchNo, input.subjectSelections)
+    const pkg = buildTravelPackageInternal(
+      schoolUid,
+      input.applicationUids,
+      input.date,
+      batchNo,
+      input.subjectSelections,
+      input.requirePreliminaryCheck === true,
+    )
     if (pkg.errors.length) {
       throw new Error(pkg.errors.join('；'))
     }
@@ -1903,13 +1916,21 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       batchNo: string
       expectedFingerprint: string
       subjectSelections?: Record<string, string>
+      requirePreliminaryCheck?: boolean
     },
   ): ReimbursementPackageData {
     ensureSchoolInitialized(schoolUid)
     if (db.prepare('SELECT 1 FROM fin_reimburse_batches WHERE school_uid = ? AND batch_no = ?').get(schoolUid, input.batchNo)) {
       throw new Error(`批次号 ${input.batchNo} 已被占用，请重新点击「生成报账表」`)
     }
-    const pkg = buildTravelPackageInternal(schoolUid, input.applicationUids, input.date, input.batchNo, input.subjectSelections)
+    const pkg = buildTravelPackageInternal(
+      schoolUid,
+      input.applicationUids,
+      input.date,
+      input.batchNo,
+      input.subjectSelections,
+      input.requirePreliminaryCheck === true,
+    )
     if (pkg.errors.length) throw new Error(pkg.errors.join('；'))
     if (pkg.missingBanks?.length) {
       throw new Error(`以下收款人缺少银行账号信息：${pkg.missingBanks.map(b => b.payeeName).join('、')}`)
@@ -1997,13 +2018,16 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     updated_at: string
   }
 
-  function listBatches(schoolUid: string, filter: { month?: string; keyword?: string; readOnly?: boolean } = {}) {
+  function listBatches(schoolUid: string, filter: { year?: string; month?: string; keyword?: string; readOnly?: boolean } = {}) {
     if (!filter.readOnly) ensureSchoolInitialized(schoolUid)
     const clauses = ['school_uid = ?', 'cancelled = 0']
     const params: unknown[] = [schoolUid]
     if (filter.month?.trim()) {
       clauses.push('substr(reimbursement_date, 1, 7) = ?')
       params.push(filter.month.trim())
+    } else if (filter.year?.trim()) {
+      clauses.push('substr(reimbursement_date, 1, 4) = ?')
+      params.push(filter.year.trim())
     }
     if (filter.keyword?.trim()) {
       const kw = `%${filter.keyword.trim()}%`
@@ -2081,7 +2105,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
         if (item.source_type === 'travel') {
           db.prepare(`
             UPDATE travel_applications
-            SET status = 'registered', batch_no = NULL, archived_at = NULL, updated_at = ?
+            SET status = CASE WHEN approved_at IS NOT NULL THEN 'checked' ELSE 'registered' END,
+                batch_no = NULL, archived_at = NULL, updated_at = ?
             WHERE uid = ? AND school_uid = ?
           `).run(stamp, item.source_uid, schoolUid)
           db.prepare(`

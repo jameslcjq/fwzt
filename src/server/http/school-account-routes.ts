@@ -43,7 +43,18 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
     return accountUid
   }
 
-  router.get('/', admin, handle((_request, response) => ({ accounts: directory.accountsOfSchool(access(response).school.schoolUid).map(item => visible(response, item)) })))
+  router.get('/', admin, handle((_request, response) => {
+    const schoolUid = access(response).school.schoolUid
+    return {
+      accounts: directory.accountsOfSchool(schoolUid).map(item => visible(response, item)),
+      financeSeparation: directory.financeSeparationStatus(schoolUid),
+    }
+  }))
+  router.put('/finance-separation', adminWrite, json, handle((request, response) => {
+    const separated = body(request).separated
+    if (typeof separated !== 'boolean') throw new DirectoryError('invalid', '请求内容不正确')
+    return directory.setFinanceSeparation(access(response).school.schoolUid, separated, actor(response))
+  }))
   router.post('/', adminWrite, json, handle((request, response) => directory.createAccount(authority(response),
     { loginName: body(request).loginName, displayName: body(request).displayName, grants: schoolGrants(request, response) }, actor(response))))
   router.put('/:accountUid', adminWrite, json, handle((request, response) => {

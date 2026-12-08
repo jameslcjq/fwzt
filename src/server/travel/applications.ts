@@ -50,7 +50,8 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     const lines = withLines ? linesOf.all(row.uid) : undefined
     return { uid: row.uid, seq: row.seq, applicationNo: row.application_no, schoolUid: row.school_uid, unitName: row.unit_name, applicantName: row.applicant_name,
       department: row.department ?? '', transport: row.transport ?? '', status: row.status, sourceChannel: row.source_channel, travelerCount: row.traveler_count,
-      totalDays: row.total_days, totalAmount: row.total_amount, remark: row.remark ?? '', batchNo: row.batch_no ?? '', archivedAt: row.archived_at ?? null,
+      totalDays: row.total_days, totalAmount: row.total_amount, remark: row.remark ?? '', batchNo: row.batch_no ?? '',
+      approvedAt: row.approved_at ?? null, archivedAt: row.archived_at ?? null,
       approvalPrintCount: row.approval_print_count, reimbursementPrintCount: row.reimbursement_print_count,
       createdAt: row.created_at, updatedAt: row.updated_at, ...(lines ? { lines } : {}) }
   }
@@ -114,6 +115,43 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     }
     const stamp = localText(now())
     return db.prepare('UPDATE travel_applications SET deleted_at = ?, updated_at = ? WHERE uid = ? AND school_uid = ? AND deleted_at IS NULL').run(stamp, stamp, uid, schoolUid).changes > 0
+  }
+
+  function setPreliminaryCheck(schoolUid: string, uids: ReadonlyArray<string>, checked: boolean, actorName: string): { updatedCount: number } {
+    const cleanUids = [...new Set(uids.map(u => String(u || '').trim()).filter(Boolean))]
+    if (!cleanUids.length) throw new Error('请先勾选差旅登记记录')
+    const stamp = localText(now())
+    let updatedCount = 0
+    db.transaction(() => {
+      for (const uid of cleanUids) {
+        const existing = appByUid.get(uid, schoolUid)
+        if (!existing) continue
+        if (existing.status === 'reimbursed' || existing.batch_no) {
+          throw new Error(`差旅登记 ${existing.application_no} 已入账归档，不能变更初审状态`)
+        }
+        const nextStatus = checked ? 'checked' : 'registered'
+        if (existing.status === nextStatus) continue
+        db.prepare(`
+          UPDATE travel_applications
+          SET status = ?, approved_at = ?, updated_at = ?
+          WHERE uid = ? AND school_uid = ? AND deleted_at IS NULL
+        `).run(nextStatus, checked ? stamp : null, stamp, uid, schoolUid)
+        db.prepare(`
+          INSERT INTO travel_approval_logs (uid, application_uid, step_name, approver_name, decision, comment, created_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
+        `).run(
+          randomUUID(),
+          uid,
+          checked ? '现金初审' : '撤回初审',
+          actorName || '现金岗',
+          checked ? 'check' : 'uncheck',
+          checked ? '现金岗初审通过' : '现金岗撤回初审状态',
+          stamp,
+        )
+        updatedCount += 1
+      }
+    }).immediate()
+    return { updatedCount }
   }
 
   function detail(schoolUid: string, uid: string) {
@@ -193,5 +231,5 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     return { id: row.seq, application_no: row.application_no, applicant_name: row.applicant_name, unit_name: row.unit_name, total_amount: row.total_amount, deleted_at: stamp }
   }
 
-  return { settings, saveSettings, create, update, remove, detail, list, qrSlug, schoolBySlug, integrationList, integrationDelete }
+  return { settings, saveSettings, create, update, remove, setPreliminaryCheck, detail, list, qrSlug, schoolBySlug, integrationList, integrationDelete }
 }

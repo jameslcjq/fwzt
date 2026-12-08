@@ -37,8 +37,8 @@ function checkSecret(name: string, value: unknown, length: number) {
   if (typeof value !== 'string' || value.length < length || devDefaults.has(value)) throw new Error(`The invoice ${name} must be at least ${length} characters and not a development default`)
 }
 
-const legacyBridgeRoles: Record<string, 'finance' | 'admin' | 'registrar'> = { school_invoice: 'finance', school_finance: 'finance', school_admin: 'admin', school_hr: 'registrar' }
-const strictBridgeRoles: Record<string, 'finance'> = { school_invoice: 'finance' }
+const legacyBridgeRoles: Record<string, 'finance' | 'admin' | 'registrar'> = { school_invoice: 'finance', school_finance: 'finance', school_admin: 'admin', school_hr: 'registrar', school_cashier: 'finance', school_ledger: 'finance' }
+const strictBridgeRoles: Record<string, 'finance'> = { school_invoice: 'finance', school_cashier: 'finance', school_ledger: 'finance' }
 
 export function mountInvoices(app: Express, platformDb: PlatformDatabase, options: InvoiceOptions, gateOptions: GateOptions) {
   checkSecret('session secret', options.sessionSecret, 32)
@@ -137,7 +137,7 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
   }
 
   const DESKTOP_SESSION_TTL_MS = 30 * 86_400_000
-  const desktopFinanceRoles = new Set(['school_invoice', 'school_finance'])
+  const desktopFinanceRoles = new Set(['school_cashier', 'school_ledger', 'school_invoice', 'school_finance'])
   const activeSchoolByUid = platformDb.prepare<[string], { school_uid: string; name: string }>(
     "SELECT school_uid, name FROM org_schools WHERE school_uid = ? AND status = 'active'",
   )

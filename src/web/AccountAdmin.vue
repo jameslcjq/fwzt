@@ -187,7 +187,7 @@ const accountCategories = computed(() => [
   { key: 'bureau' as const, label: '教育局与片区', count: accounts.value.filter(a => matchesCategory(a, 'bureau')).length },
   { key: 'school' as const, label: '学校账号', count: accounts.value.filter(a => matchesCategory(a, 'school')).length },
 ])
-const schoolRoleOptions = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
+const schoolRoleOptions = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_cashier', 'school_ledger'] as const
 const bureauRoleOptions = ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator', 'bureau_viewer', 'district_viewer'] as const
 const roleFilterOptions = computed<string[]>(() => {
   if (accountCategory.value === 'platform') return ['platform_admin']

@@ -29,8 +29,10 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const travel = createTravelApplications(db, options.now)
-  const staff = hasPlatformMigration(db, 38) ? ['school_travel'] : legacyStaff
+  const hasV40 = hasPlatformMigration(db, 40)
+  const staff = hasV40 ? ['school_cashier', 'school_ledger', 'school_travel'] : (hasPlatformMigration(db, 38) ? ['school_travel'] : legacyStaff)
   const writers = staff
+  const cashierOnly = hasV40 ? ['school_cashier', 'school_travel'] : writers
   if (hasPlatformMigration(db, 26)) {
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/applications/:uid/attachments', param: 'uid',
       ownerType: 'travel_application', module: 'travel', readers: staff, writers })
@@ -61,8 +63,17 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     const saved = travel.update(access(response).school.schoolUid, String(request.params.uid), body)
     if (saved) response.json(saved); else notFound(response)
   })
-  router.delete('/applications/:uid', gate.requireSchool(writers, 'travel', true), (request, response) => {
+  router.delete('/applications/:uid', gate.requireSchool(cashierOnly, 'travel', true), (request, response) => {
     if (travel.remove(access(response).school.schoolUid, String(request.params.uid))) response.json({ success: true }); else notFound(response)
+  })
+  router.post('/applications/preliminary-check', gate.requireSchool(cashierOnly, 'travel', true), ...json, (request, response) => {
+    const body = object(request.body)
+    if (!body || !Array.isArray(body.uids) || typeof body.checked !== 'boolean') {
+      response.status(400).json({ error: 'invalid_body', message: '请勾选差旅记录并指明初审动作' })
+      return
+    }
+    const { school, accountName } = access(response)
+    response.json({ ok: true, ...travel.setPreliminaryCheck(school.schoolUid, body.uids.map(String), body.checked, accountName) })
   })
 
   router.get('/settings', gate.requireSchool(staff, 'travel'), (_request, response) => {
@@ -74,7 +85,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.json({ settings: travel.saveSettings(access(response).school.schoolUid, body) })
   })
-  router.post('/qr/reset', gate.requireSchool(writers, 'travel', true), (_request, response) => {
+  router.post('/qr/reset', gate.requireSchool(cashierOnly, 'travel', true), (_request, response) => {
     response.json({ qrSlug: travel.qrSlug(access(response).school.schoolUid, true) })
   })
   router.use(handleError)

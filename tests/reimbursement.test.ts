@@ -114,16 +114,25 @@ async function setupReimburseEnv(t: TestContext) {
     rows: [
       {
         source: { system: 'travel', table: 'users', id: 'full_fin' },
-        loginName: 'full_fin',
-        displayName: '虚构财务员',
+        loginName: '100001cw',
+        displayName: '虚构总账兼现金',
         passwordHash,
         disabled: false,
         mustChangePassword: false,
         grants: [
           { scope: 'school', schoolSource: schoolSrc('1'), role: 'school_finance' },
-          { scope: 'school', schoolSource: schoolSrc('1'), role: 'school_invoice' },
-          { scope: 'school', schoolSource: schoolSrc('1'), role: 'school_travel' },
+          { scope: 'school', schoolSource: schoolSrc('1'), role: 'school_cashier' },
+          { scope: 'school', schoolSource: schoolSrc('1'), role: 'school_ledger' },
         ],
+      },
+      {
+        source: { system: 'travel', table: 'users', id: 's1_admin' },
+        loginName: '100001gl',
+        displayName: '虚构校管',
+        passwordHash,
+        disabled: false,
+        mustChangePassword: false,
+        grants: [{ scope: 'school', schoolSource: schoolSrc('1'), role: 'school_admin' }],
       },
       {
         source: { system: 'travel', table: 'users', id: 'payroll_only' },
@@ -135,25 +144,35 @@ async function setupReimburseEnv(t: TestContext) {
         grants: [{ scope: 'school', schoolSource: schoolSrc('1'), role: 'school_finance' }],
       },
       {
-        source: { system: 'travel', table: 'users', id: 'travel_only' },
-        loginName: 'travel_only',
-        displayName: '仅差旅员',
+        source: { system: 'travel', table: 'users', id: 'cashier_only' },
+        loginName: 'cashier_only',
+        displayName: '仅现金员',
         passwordHash,
         disabled: false,
         mustChangePassword: false,
-        grants: [{ scope: 'school', schoolSource: schoolSrc('1'), role: 'school_travel' }],
+        grants: [{ scope: 'school', schoolSource: schoolSrc('1'), role: 'school_cashier' }],
       },
       {
         source: { system: 'travel', table: 'users', id: 's2_fin' },
-        loginName: 's2_fin',
+        loginName: '100002cw',
         displayName: '二校财务',
         passwordHash,
         disabled: false,
         mustChangePassword: false,
         grants: [
-          { scope: 'school', schoolSource: schoolSrc('2'), role: 'school_invoice' },
-          { scope: 'school', schoolSource: schoolSrc('2'), role: 'school_travel' },
+          { scope: 'school', schoolSource: schoolSrc('2'), role: 'school_finance' },
+          { scope: 'school', schoolSource: schoolSrc('2'), role: 'school_cashier' },
+          { scope: 'school', schoolSource: schoolSrc('2'), role: 'school_ledger' },
         ],
+      },
+      {
+        source: { system: 'travel', table: 'users', id: 's2_admin' },
+        loginName: '100002gl',
+        displayName: '二校校管',
+        passwordHash,
+        disabled: false,
+        mustChangePassword: false,
+        grants: [{ scope: 'school', schoolSource: schoolSrc('2'), role: 'school_admin' }],
       },
     ],
   })
@@ -176,8 +195,9 @@ async function setupReimburseEnv(t: TestContext) {
     },
   })
 
-  const login = async (loginName: string) => {
-    const session = await startSession(db, loginName, password, current, 30 * day)
+  const login = async (loginName: string, pwd = password) => {
+    const resolved = loginName === 'full_fin' ? '100001cw' : loginName === 's2_fin' ? '100002cw' : loginName
+    const session = await startSession(db, resolved, pwd, current, 30 * day)
     assert.ok(session)
     return { Cookie: `__Host-platform_session=${session.token}` }
   }
@@ -187,10 +207,10 @@ async function setupReimburseEnv(t: TestContext) {
 
 test('subjects auto-seed 29 defaults, bank account import blocks scientific notation whole-table, and role boundaries hold', async t => {
   const { app, login } = await setupReimburseEnv(t)
-  const [fin, payrollOnly, travelOnly, s2Fin] = await Promise.all([
+  const [fin, payrollOnly, cashierOnly, s2Fin] = await Promise.all([
     login('full_fin'),
     login('payroll_only'),
-    login('travel_only'),
+    login('cashier_only'),
     login('s2_fin'),
   ])
   const base = '/api/schools/s1/reimbursement'
@@ -199,9 +219,10 @@ test('subjects auto-seed 29 defaults, bank account import blocks scientific nota
   assert.equal((await request(app, 'GET', `${base}/subjects`, payrollOnly)).status, 403)
   // Cross-school account cannot access s1
   assert.equal((await request(app, 'GET', `${base}/subjects`, s2Fin)).status, 403)
-  // Travel-only account CAN access shared subjects & bank accounts, but CANNOT access pending invoices
-  assert.equal((await request(app, 'GET', `${base}/subjects`, travelOnly)).status, 200)
-  assert.equal((await request(app, 'GET', `${base}/invoices?status=pending`, travelOnly)).status, 403)
+  // Cashier-only account CAN read subjects & pending invoices, but CANNOT mutate subjects
+  assert.equal((await request(app, 'GET', `${base}/subjects`, cashierOnly)).status, 200)
+  assert.equal((await request(app, 'GET', `${base}/invoices?status=pending`, cashierOnly)).status, 200)
+  assert.equal((await request(app, 'POST', `${base}/subjects`, { ...cashierOnly, ...json }, body({ name: '虚构科目' }))).status, 403)
 
   const subjectsRes = await request(app, 'GET', `${base}/subjects`, fin)
   assert.equal(subjectsRes.status, 200)
@@ -605,4 +626,191 @@ test('WeChat mini-program captures sync into workbench while desktop invoice & t
   )
   assert.equal(savedSet.status, 200)
   assert.match(savedSet.body.settings.voucherPrintLayout, /plain-a4-continuous/)
+})
+
+test('migration 040 one-click finance separation splits cw (ledger) and xj (cashier), enforces 2A/3A workflow, and merges back cleanly', async t => {
+  const { db, app, login } = await setupReimburseEnv(t)
+  const base = '/api/schools/s2/reimbursement'
+  const admin = await login('100002gl')
+
+  // Initial state: combined single-person mode on 100002cw
+  const beforeAcc = await request(app, 'GET', '/api/schools/s2/accounts', admin)
+  assert.equal(beforeAcc.status, 200)
+  assert.equal(beforeAcc.body.financeSeparation.available, true)
+  assert.equal(beforeAcc.body.financeSeparation.separated, false)
+  assert.equal(beforeAcc.body.financeSeparation.ledgerLoginName, '100002cw')
+  assert.equal(beforeAcc.body.financeSeparation.suggestedCashierLoginName, '100002xj')
+
+  // 1. Admin flips switch ON -> auto-creates 100002xj (cashier) and strips school_cashier from 100002cw (pure ledger)
+  const turnOn = await request(
+    app,
+    'PUT',
+    '/api/schools/s2/accounts/finance-separation',
+    { ...admin, ...json },
+    body({ separated: true }),
+  )
+  assert.equal(turnOn.status, 200)
+  assert.equal(turnOn.body.financeSeparation.separated, true)
+  assert.equal(turnOn.body.financeSeparation.cashierLoginName, '100002xj')
+  assert.equal(turnOn.body.issued.loginName, '100002xj')
+  assert.ok(turnOn.body.issued.initialPassword)
+
+  // Clear must_change_password for test session login on 100002xj
+  db.prepare("UPDATE auth_accounts SET must_change_password = 0 WHERE login_name = '100002xj'").run()
+  const xj = await login('100002xj', turnOn.body.issued.initialPassword)
+  const cw = await login('100002cw')
+
+  // 2. Cashier (xj) registers an invoice & bank card, CANNOT execute reimbursement batch
+  const invCreated = await request(
+    app,
+    'POST',
+    `${base}/invoices`,
+    { ...xj, ...json },
+    body({
+      payee_type: 'vendor',
+      payee_name: '虚构印刷厂',
+      payee_bank: '工商银行虚构支行',
+      payee_account: '6222020012345678901',
+      invoice_date: '2026-11-18',
+      reimbursement_subject: '办公费',
+      pay_amount: 480,
+      invoice_no: '26320000999900001111',
+    }),
+  )
+  assert.equal(invCreated.status, 201)
+  const invUid = invCreated.body.uid as string
+
+  // Cashier cannot generate invoice reimbursement batch
+  const xjBatchAttempt = await request(
+    app,
+    'POST',
+    `${base}/batches/invoice/preview`,
+    { ...xj, ...json },
+    body({ invoiceUids: [invUid], date: '2026-11-20' }),
+  )
+  assert.equal(xjBatchAttempt.status, 403)
+
+  // 3. Pure Ledger (cw): CANNOT create or delete raw invoice, CAN edit subject/summary (2A), and CAN execute batch
+  assert.equal(
+    (await request(app, 'POST', `${base}/invoices`, { ...cw, ...json }, body({ payee_name: '甲', invoice_date: '2026-11-18', reimbursement_subject: '办公费', pay_amount: 10 }))).status,
+    403,
+  )
+  assert.equal((await request(app, 'DELETE', `${base}/invoices/${invUid}`, { ...cw, Origin: origin })).status, 403)
+
+  const cwEdit = await request(
+    app,
+    'PUT',
+    `${base}/invoices/${invUid}`,
+    { ...cw, ...json },
+    body({ reimbursement_subject: '印刷费', summary: '支付试卷印刷费' }),
+  )
+  assert.equal(cwEdit.status, 200)
+  assert.equal(cwEdit.body.reimbursement_subject, '印刷费')
+
+  const cwPreview = await request(
+    app,
+    'POST',
+    `${base}/batches/invoice/preview`,
+    { ...cw, ...json },
+    body({ invoiceUids: [invUid], date: '2026-11-20' }),
+  )
+  assert.equal(cwPreview.status, 200)
+  const cwConfirm = await request(
+    app,
+    'POST',
+    `${base}/batches/invoice/confirm`,
+    { ...cw, ...json },
+    body({
+      invoiceUids: [invUid],
+      date: '2026-11-20',
+      batchNo: cwPreview.body.batchNo,
+      expectedFingerprint: cwPreview.body.reportFingerprint,
+    }),
+  )
+  assert.equal(cwConfirm.status, 201)
+
+  // Cashier can view archived batches by year read-only, but cannot revert
+  const xjBatches = await request(app, 'GET', `${base}/batches?year=2026`, xj)
+  assert.equal(xjBatches.status, 200)
+  assert.equal(xjBatches.body.items.length, 1)
+  assert.equal((await request(app, 'POST', `${base}/batches/${cwPreview.body.batchNo}/revert`, { ...xj, ...json }, body({}))).status, 403)
+
+  // 4. Travel preliminary check (3A): pure ledger cw is blocked until cashier xj marks travel item checked
+  const travelSettings = await request(app, 'GET', '/api/schools/s2/travel/settings', xj)
+  const qrSlug = travelSettings.body.qrSlug as string
+  const pubTravel = await request(
+    app,
+    'POST',
+    '/api/public/travel/applications',
+    json,
+    body({
+      school_slug: qrSlug,
+      applicant_name: '王虚构',
+      department: '教导处',
+      transport: '汽车',
+      lines: [
+        {
+          travel_date: '2026-11-18',
+          start_place: '本校',
+          end_place: '市局',
+          purpose: '教研会议',
+          days: 1,
+          allowance_standard: 80,
+          transport_fee: 40,
+        },
+      ],
+    }),
+  )
+  assert.equal(pubTravel.status, 200)
+  const travelUid = pubTravel.body.uid as string
+  await request(
+    app,
+    'POST',
+    `${base}/bank-accounts`,
+    { ...xj, ...json },
+    body({ payee_name: '王虚构', payee_bank: '农业银行虚构支行', payee_account: '6228480098765432100' }),
+  )
+
+  // Pure ledger cw attempts travel batch BEFORE cashier preliminary check -> blocked with clear message
+  const beforeCheck = await request(
+    app,
+    'POST',
+    `${base}/batches/travel/preview`,
+    { ...cw, ...json },
+    body({ applicationUids: [travelUid], date: '2026-11-20' }),
+  )
+  assert.equal(beforeCheck.status, 400)
+  assert.match(beforeCheck.body.message, /初审通过/)
+
+  // Cashier xj marks preliminary check passed -> pure ledger cw succeeds!
+  const checkRes = await request(
+    app,
+    'POST',
+    '/api/schools/s2/travel/applications/preliminary-check',
+    { ...xj, ...json },
+    body({ uids: [travelUid], checked: true }),
+  )
+  assert.equal(checkRes.status, 200)
+  assert.equal(checkRes.body.updatedCount, 1)
+
+  const afterCheck = await request(
+    app,
+    'POST',
+    `${base}/batches/travel/preview`,
+    { ...cw, ...json },
+    body({ applicationUids: [travelUid], date: '2026-11-20' }),
+  )
+  assert.equal(afterCheck.status, 200)
+
+  // 5. Admin flips switch OFF -> merges school_cashier back to 100002cw and disables 100002xj
+  const turnOff = await request(
+    app,
+    'PUT',
+    '/api/schools/s2/accounts/finance-separation',
+    { ...admin, ...json },
+    body({ separated: false }),
+  )
+  assert.equal(turnOff.status, 200)
+  assert.equal(turnOff.body.financeSeparation.separated, false)
+  assert.equal(turnOff.body.financeSeparation.cashierDisabled, true)
 })

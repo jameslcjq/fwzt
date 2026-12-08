@@ -21,7 +21,8 @@ export type Authority = { kind: 'platform' } | { kind: 'bureau' } | { kind: 'reg
 
 export const editableSchemes = ['finance_code', 'school_id_code', 'bureau_code'] as const
 export type EditableScheme = typeof editableSchemes[number]
-const schoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
+const legacySchoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice'] as const
+const v40SchoolRoles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_cashier', 'school_ledger'] as const
 
 export const defaultInitialPassword = 'admin123'
 export const defaultResetPassword = defaultInitialPassword
@@ -393,6 +394,162 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
       .sort((a, b) => a.loginName.localeCompare(b.loginName))
   }
 
+  // ---- One-click school finance post separation (cw = 总账 vs xj = 现金, migration 040) ----
+  function isLocalSchoolOnly(grants: readonly AccountGrant[], schoolUid: string) {
+    return grants.length > 0 && grants.every(g => g.scope === 'school' && g.schoolUid === schoolUid)
+  }
+
+  function findSchoolLedgerAccount(schoolUid: string) {
+    const local = accountsOfSchool(schoolUid).filter(a => isLocalSchoolOnly(a.grants, schoolUid))
+    return (
+      local.find(a => /cw$/i.test(a.loginName)) ??
+      local.find(a => a.grants.some(g => g.role === 'school_ledger' || g.role === 'school_finance'))
+    )
+  }
+
+  function findSchoolCashierAccount(schoolUid: string, ledgerUid?: string) {
+    const local = accountsOfSchool(schoolUid).filter(a => a.accountUid !== ledgerUid && isLocalSchoolOnly(a.grants, schoolUid))
+    return (
+      local.find(a => /xj$/i.test(a.loginName)) ??
+      local.find(a => a.grants.some(g => g.role === 'school_cashier') && !a.grants.some(g => g.role === 'school_ledger' || g.role === 'school_finance'))
+    )
+  }
+
+  function deriveCashierLoginName(cwLoginName: string): string {
+    const base = /cw$/i.test(cwLoginName)
+      ? cwLoginName.slice(0, -2) + (cwLoginName.endsWith('CW') ? 'XJ' : 'xj')
+      : `${cwLoginName}_xj`
+    if (!db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ?').get(base)) return base
+    for (let i = 2; i <= 99; i += 1) {
+      const candidate = `${base}${i}`
+      if (!db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ?').get(candidate)) return candidate
+    }
+    throw new DirectoryError('conflict', '无法自动生成可用的现金岗登录名，请手工新增账号')
+  }
+
+  function financeSeparationStatus(schoolUid: string) {
+    if (!hasPlatformMigration(db, 40)) {
+      return {
+        available: false,
+        separated: false,
+        ledgerLoginName: null as string | null,
+        cashierLoginName: null as string | null,
+        cashierDisabled: null as boolean | null,
+        suggestedCashierLoginName: null as string | null,
+      }
+    }
+    const cw = findSchoolLedgerAccount(schoolUid)
+    const xj = findSchoolCashierAccount(schoolUid, cw?.accountUid)
+    const cwHasCashier = Boolean(cw?.grants.some(g => g.role === 'school_cashier'))
+    const xjActive = Boolean(xj && !xj.disabled && xj.grants.some(g => g.role === 'school_cashier'))
+    return {
+      available: true,
+      separated: Boolean(cw && !cwHasCashier && xjActive),
+      ledgerLoginName: cw?.loginName ?? null,
+      cashierLoginName: xj?.loginName ?? null,
+      cashierDisabled: xj ? xj.disabled : null,
+      suggestedCashierLoginName: xj?.loginName ?? (cw ? deriveCashierLoginName(cw.loginName) : null),
+    }
+  }
+
+  async function setFinanceSeparation(schoolUid: string, separated: boolean, actor: Actor) {
+    if (!hasPlatformMigration(db, 40)) throw new DirectoryError('invalid', '当前数据库尚未升级到迁移 040')
+    const password = initialPassword()
+    const hash = await hashNewPassword(password)
+    const schoolAuthority: Authority = { kind: 'school', schoolUid }
+
+    const issued = db.transaction(() => {
+      if (!db.prepare("SELECT 1 FROM org_schools WHERE school_uid = ? AND status <> 'inactive'").get(schoolUid)) {
+        throw new DirectoryError('not_found', '学校不存在或已停用')
+      }
+      const cw = findSchoolLedgerAccount(schoolUid)
+      if (!cw) {
+        throw new DirectoryError('invalid', '本校尚未建立财务总账账号（cw），请先新增一个勾选“总账”岗位的财务账号')
+      }
+      assertManageable(schoolAuthority, cw.grants)
+      const xj = findSchoolCashierAccount(schoolUid, cw.accountUid)
+      if (xj) assertManageable(schoolAuthority, xj.grants)
+
+      let createdCredentials: { loginName: string; initialPassword: string } | null = null
+
+      if (separated) {
+        // 1. Strip school_cashier from cw, ensure school_ledger stays enabled
+        const nextCwRoles = new Set(
+          cw.grants
+            .map(g => g.role)
+            .filter(r => r !== 'school_cashier' && r !== 'school_invoice' && r !== 'school_travel'),
+        )
+        nextCwRoles.add('school_ledger')
+        const nextCwGrants = normalizeGrants([...nextCwRoles].map(role => ({ scope: 'school', schoolUid, role })))
+        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(cw.accountUid)
+        insertGrants(db, cw.accountUid, nextCwGrants)
+        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(cw.accountUid)
+        record('account', cw.accountUid, 'finance_separation_on', { roles: [...nextCwRoles] }, actor)
+
+        // 2. Enable existing xj or create new xj with school_cashier
+        if (xj) {
+          const nextXjRoles = new Set(
+            xj.grants
+              .map(g => g.role)
+              .filter(r => r !== 'school_ledger' && r !== 'school_invoice' && r !== 'school_travel'),
+          )
+          nextXjRoles.add('school_cashier')
+          const nextXjGrants = normalizeGrants([...nextXjRoles].map(role => ({ scope: 'school', schoolUid, role })))
+          db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(xj.accountUid)
+          insertGrants(db, xj.accountUid, nextXjGrants)
+          db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
+          record('account', xj.accountUid, 'finance_separation_enable_cashier', { roles: [...nextXjRoles] }, actor)
+        } else {
+          const loginName = deriveCashierLoginName(cw.loginName)
+          const accountUid = randomUUID()
+          const grants = normalizeGrants([{ scope: 'school', schoolUid, role: 'school_cashier' }])
+          db.prepare(`INSERT INTO auth_accounts (account_uid, login_name, display_name, password_algorithm, password_hash, disabled, must_change_password)
+            VALUES (?, ?, '现金会计', 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, hash)
+          db.prepare('INSERT INTO migration_account_id_map (source_system, source_table, source_id, target_uid) VALUES (?, ?, ?, ?)')
+            .run('platform', 'auth_accounts', loginName, accountUid)
+          insertGrants(db, accountUid, grants)
+          record('account', accountUid, 'create', { loginName, displayName: '现金会计', grants: [{ scope: 'school', role: 'school_cashier', schoolUid }] }, actor)
+          createdCredentials = { loginName, initialPassword: password }
+        }
+      } else {
+        // Merge back to single-person combined mode on cw
+        const nextCwRoles = new Set(
+          cw.grants
+            .map(g => g.role)
+            .filter(r => r !== 'school_invoice' && r !== 'school_travel'),
+        )
+        nextCwRoles.add('school_ledger')
+        nextCwRoles.add('school_cashier')
+        const nextCwGrants = normalizeGrants([...nextCwRoles].map(role => ({ scope: 'school', schoolUid, role })))
+        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(cw.accountUid)
+        insertGrants(db, cw.accountUid, nextCwGrants)
+        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(cw.accountUid)
+        record('account', cw.accountUid, 'finance_separation_off', { roles: [...nextCwRoles] }, actor)
+
+        if (xj) {
+          const remainingRoles = xj.grants.map(g => g.role).filter(r => r !== 'school_cashier' && r !== 'school_invoice' && r !== 'school_travel')
+          if (remainingRoles.length === 0) {
+            if (!xj.disabled && xj.accountUid !== actor.accountUid) {
+              db.prepare('UPDATE auth_accounts SET disabled = 1, credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
+              record('account', xj.accountUid, 'disable', { reason: 'finance_separation_off' }, actor)
+            }
+          } else {
+            const nextXjGrants = normalizeGrants(remainingRoles.map(role => ({ scope: 'school', schoolUid, role })))
+            db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(xj.accountUid)
+            insertGrants(db, xj.accountUid, nextXjGrants)
+            db.prepare('UPDATE auth_accounts SET credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
+            record('account', xj.accountUid, 'update', { roles: remainingRoles }, actor)
+          }
+        }
+      }
+      return createdCredentials
+    }).immediate()
+
+    return { financeSeparation: financeSeparationStatus(schoolUid), issued }
+  }
+
+  const schoolRoles = hasPlatformMigration(db, 40) ? v40SchoolRoles : legacySchoolRoles
   return { createSchool, updateSchool, listDistricts, createDistrict, renameDistrict, deleteDistrict, schoolsOfDistrict,
-    account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, accountsOfBureau, schoolRoles }
+    account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, accountsOfBureau,
+    financeSeparationStatus, setFinanceSeparation, schoolRoles }
 }

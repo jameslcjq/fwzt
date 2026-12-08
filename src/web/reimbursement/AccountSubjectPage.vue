@@ -16,12 +16,20 @@ import {
 
 const props = defineProps<{
   schoolUid: string
+  roles?: string[]
   readOnly?: boolean
 }>()
 
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => !props.readOnly)
+const canWrite = computed(
+  () =>
+    !props.readOnly &&
+    (!props.roles ||
+      props.roles.includes('school_ledger') ||
+      props.roles.includes('school_invoice') ||
+      props.roles.includes('school_travel')),
+)
 const items = ref<SubjectItem[]>([])
 const busy = ref(false)
 const error = ref('')

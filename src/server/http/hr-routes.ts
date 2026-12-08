@@ -136,7 +136,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
         throw error
       }
     })
-    router.get('/my/payroll', gate.requireSchool(['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'approver'], 'hr'), (_request, response) => {
+    router.get('/my/payroll', gate.requireSchool(['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'school_cashier', 'school_ledger', 'approver'], 'hr'), (_request, response) => {
       if (!options.identityKeys) { response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥' }); return }
       const { school, accountUid } = access(response)
       const own = bindings.ownPayroll(school, accountUid, options.identityKeys, publications)

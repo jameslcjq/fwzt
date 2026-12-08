@@ -26,7 +26,11 @@ const props = defineProps<{
 
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => !props.readOnly && props.roles.includes('school_invoice'))
+const isCashier = computed(() => props.roles.includes('school_cashier') || props.roles.includes('school_invoice'))
+const isLedger = computed(() => props.roles.includes('school_ledger') || props.roles.includes('school_invoice'))
+const canCreateOrDelete = computed(() => !props.readOnly && isCashier.value)
+const canWrite = computed(() => !props.readOnly && (isCashier.value || isLedger.value))
+const canExecuteReimburse = computed(() => !props.readOnly && isLedger.value)
 const items = ref<ReimburseInvoiceItem[]>([])
 const subjects = ref<SubjectItem[]>([])
 const bankAccounts = ref<BankAccountItem[]>([])
@@ -230,7 +234,7 @@ function onUploadInputChange(event: Event) {
 
 function onDropFiles(event: DragEvent) {
   dragActive.value = false
-  if (!canWrite.value) return
+  if (!canCreateOrDelete.value) return
   if (event.dataTransfer?.files?.length) {
     void processUploadedFiles(event.dataTransfer.files)
   }
@@ -600,7 +604,7 @@ onMounted(() => {
   <section
     class="rb-invoice-page"
     aria-label="发票登记"
-    @dragover.prevent="dragActive = canWrite"
+    @dragover.prevent="dragActive = canCreateOrDelete"
     @dragleave.self="dragActive = false"
     @drop.prevent="onDropFiles"
   >
@@ -622,7 +626,7 @@ onMounted(() => {
     </div>
 
     <!-- Top Action Bar & Right-Side Electronic Invoice Upload Zone -->
-    <div v-if="canWrite" class="rb-top-bar">
+    <div v-if="canCreateOrDelete" class="rb-top-bar">
       <div class="rb-action-left">
         <ElButton type="primary" :disabled="busy" @click="openNewModal">新增发票</ElButton>
         <ElButton :disabled="busy" @click="openBatchEntryModal">批量录入</ElButton>
@@ -659,11 +663,11 @@ onMounted(() => {
       </div>
 
       <div class="rb-batch-bar">
-        <span v-if="selectedUids.length" class="rb-sel-stat">
+        <span v-if="canExecuteReimburse && selectedUids.length" class="rb-sel-stat">
           已勾选 <b>{{ selectedUids.length }}</b> 张，待报合计 <b>{{ formatCurrency(selectedTotal) }}</b>
         </span>
         <ElButton
-          v-if="canWrite"
+          v-if="canExecuteReimburse"
           type="primary"
           :disabled="!selectedUids.length || busy"
           @click="openReimburseDraft"
@@ -679,7 +683,7 @@ onMounted(() => {
       <table class="rb-table">
         <thead>
           <tr>
-            <th v-if="canWrite" style="width: 38px">
+            <th v-if="canExecuteReimburse" style="width: 38px">
               <input
                 type="checkbox"
                 :checked="allSelected"
@@ -707,7 +711,7 @@ onMounted(() => {
               'has-warn': Boolean(row.dup_warning_uid) || row.payee_match_status === 'bank_conflict' || !row.payee_account || !row.invoice_date,
             }"
           >
-            <td v-if="canWrite">
+            <td v-if="canExecuteReimburse">
               <input
                 type="checkbox"
                 :checked="selectedUids.includes(row.uid)"
@@ -751,7 +755,7 @@ onMounted(() => {
               <ElButton size="small" link type="primary" @click="openEditModal(row)">
                 {{ canWrite ? (row.has_attachment ? '预览/编辑' : '编辑') : '查看' }}
               </ElButton>
-              <ElButton v-if="canWrite && row.reimbursed_amount === 0" size="small" link type="danger" @click="removeInvoice(row)">
+              <ElButton v-if="canCreateOrDelete && row.reimbursed_amount === 0" size="small" link type="danger" @click="removeInvoice(row)">
                 删除
               </ElButton>
             </td>
@@ -890,7 +894,7 @@ onMounted(() => {
 
             <div class="rb-dialog-foot">
               <div>
-                <template v-if="canWrite && formModal.uid">
+                <template v-if="canCreateOrDelete && formModal.uid">
                   <input
                     ref="singleAttachInput"
                     type="file"
@@ -1135,7 +1139,7 @@ onMounted(() => {
       :pkg="activePackage"
       :confirmable="true"
       :confirm-busy="busy"
-      :can-write-settings="canWrite"
+      :can-write-settings="canExecuteReimburse"
       @confirm="confirmBatchInDb"
       @expired="emit('expired')"
     />

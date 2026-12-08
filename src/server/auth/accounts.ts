@@ -7,7 +7,7 @@ export type LegacySource = SchoolSource
 export type GrantScope = 'school' | 'region' | 'district' | 'platform'
 
 const rolesByScope: Record<GrantScope, readonly string[]> = {
-  school: ['school_admin', 'approver', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'teacher'],
+  school: ['school_admin', 'approver', 'school_hr', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'school_cashier', 'school_ledger', 'teacher'],
   // bureau_viewer (migration 027): reads and exports every school's information and statistics, changes nothing.
   region: ['bureau_admin', 'bureau_operator', 'fund_admin', 'fund_operator', 'bureau_viewer'],
   // district_viewer (migration 027): the same, limited to the schools of one 片区.

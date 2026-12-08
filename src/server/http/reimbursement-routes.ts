@@ -1,6 +1,6 @@
 import { createReadStream } from 'node:fs'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createReimbursementService } from '../reimbursement/service.js'
 import {
   buildFiscalImportXlsx,
@@ -114,9 +114,14 @@ export function createReimbursementRouter(
     legacyInvoiceAttachmentDir: options.legacyInvoiceAttachmentDir,
   })
 
-  const invoiceRoles = ['school_invoice'] as const
-  const travelRoles = ['school_travel'] as const
-  const sharedRoles = ['school_invoice', 'school_travel'] as const
+  const hasV40 = hasPlatformMigration(db, 40)
+  const cashierCreateRoles = hasV40 ? (['school_cashier'] as const) : (['school_invoice'] as const)
+  const invoiceEditRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice'] as const)
+  const invoiceBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice'] as const)
+  const travelBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_travel'] as const)
+  const subjectWriteRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
+  const batchManageRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
+  const sharedRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const sharedModules = ['invoice', 'travel'] as const
 
   const json = [
@@ -218,13 +223,13 @@ export function createReimbursementRouter(
     }
   })
 
-  router.post('/subjects', gate.requireSchool(sharedRoles, sharedModules, true), ...json, (request, response) => {
+  router.post('/subjects', gate.requireSchool(subjectWriteRoles, sharedModules, true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.status(201).json(service.createSubject(access(response).school.schoolUid, body))
   })
 
-  router.post('/subjects/import', gate.requireSchool(sharedRoles, sharedModules, true), async (request, response, next) => {
+  router.post('/subjects/import', gate.requireSchool(subjectWriteRoles, sharedModules, true), async (request, response, next) => {
     try {
       const [file] = await readMultipartFiles(request, 5 * 1024 * 1024, 6 * 1024 * 1024)
       const parsed = await parseSubjectSpreadsheet(file.data, file.name)
@@ -243,7 +248,7 @@ export function createReimbursementRouter(
     }
   })
 
-  router.put('/subjects/:uid', gate.requireSchool(sharedRoles, sharedModules, true), ...json, (request, response) => {
+  router.put('/subjects/:uid', gate.requireSchool(subjectWriteRoles, sharedModules, true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     const updated = service.updateSubject(access(response).school.schoolUid, String(request.params.uid), body)
@@ -251,7 +256,7 @@ export function createReimbursementRouter(
     response.json(updated)
   })
 
-  router.delete('/subjects/:uid', gate.requireSchool(sharedRoles, sharedModules, true), (request, response) => {
+  router.delete('/subjects/:uid', gate.requireSchool(subjectWriteRoles, sharedModules, true), (request, response) => {
     if (!service.deleteSubject(access(response).school.schoolUid, String(request.params.uid))) {
       response.status(404).json({ error: 'not_found', message: '该记账科目不存在' })
       return
@@ -259,13 +264,13 @@ export function createReimbursementRouter(
     response.json({ ok: true })
   })
 
-  // ---- Invoices (invoice role; archived view also accessible via sharedRoles when status=archived) ----
+  // ---- Invoices (cashier registers/uploads/deletes; ledger & cashier both view/edit; ledger executes reimbursement) ----
   router.get('/invoices', gate.requireSchool(sharedRoles, sharedModules), (request, response) => {
     const { school, roles, readOnly } = access(response)
     const rawStatus = queryStr(request, 'status')
     const status: 'pending' | 'archived' | 'all' =
       rawStatus === 'archived' || rawStatus === 'all' ? rawStatus : 'pending'
-    if (status !== 'archived' && !roles.includes('school_invoice')) {
+    if (!hasV40 && status !== 'archived' && !roles.includes('school_invoice')) {
       response.status(403).json({ error: 'role_not_allowed', message: '当前账号无「发票」岗位权限' })
       return
     }
@@ -273,25 +278,26 @@ export function createReimbursementRouter(
       status,
       keyword: queryStr(request, 'q'),
       batchNo: queryStr(request, 'batchNo'),
+      year: queryStr(request, 'year'),
       month: queryStr(request, 'month'),
       readOnly,
     })
     response.json({ items, total: items.length })
   })
 
-  router.post('/invoices/sync-mobile', gate.requireSchool(invoiceRoles, 'invoice', true), (_request, response) => {
+  router.post('/invoices/sync-mobile', gate.requireSchool(cashierCreateRoles, 'invoice', true), (_request, response) => {
     const result = service.syncFromLegacyInvoiceDb(access(response).school.schoolUid)
     response.json(result)
   })
 
-  router.post('/invoices', gate.requireSchool(invoiceRoles, 'invoice', true), ...json, (request, response) => {
+  router.post('/invoices', gate.requireSchool(cashierCreateRoles, 'invoice', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     const { school, accountUid } = access(response)
     response.status(201).json(service.createInvoice(school.schoolUid, accountUid, body))
   })
 
-  router.post('/invoices/batch-entry', gate.requireSchool(invoiceRoles, 'invoice', true), ...json, (request, response) => {
+  router.post('/invoices/batch-entry', gate.requireSchool(cashierCreateRoles, 'invoice', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body || !Array.isArray(body.items)) { response.status(400).json({ error: 'invalid_body' }); return }
     const { school, accountUid } = access(response)
@@ -299,7 +305,7 @@ export function createReimbursementRouter(
     response.status(201).json({ items: created, count: created.length })
   })
 
-  router.post('/invoices/upload', gate.requireSchool(invoiceRoles, 'invoice', true), async (request, response, next) => {
+  router.post('/invoices/upload', gate.requireSchool(cashierCreateRoles, 'invoice', true), async (request, response, next) => {
     try {
       const { school, accountUid } = access(response)
       const files = await readMultipartFiles(request, 12 * 1024 * 1024, 48 * 1024 * 1024)
@@ -337,7 +343,7 @@ export function createReimbursementRouter(
     createReadStream(found.filePath).pipe(response)
   })
 
-  router.post('/invoices/:uid/file', gate.requireSchool(invoiceRoles, 'invoice', true), async (request, response, next) => {
+  router.post('/invoices/:uid/file', gate.requireSchool(cashierCreateRoles, 'invoice', true), async (request, response, next) => {
     try {
       const [file] = await readMultipartFiles(request, 12 * 1024 * 1024, 15 * 1024 * 1024)
       const updated = service.attachInvoiceFile(access(response).school.schoolUid, String(request.params.uid), file.name, file.data)
@@ -348,7 +354,7 @@ export function createReimbursementRouter(
     }
   })
 
-  router.put('/invoices/:uid', gate.requireSchool(invoiceRoles, 'invoice', true), ...json, (request, response) => {
+  router.put('/invoices/:uid', gate.requireSchool(invoiceEditRoles, 'invoice', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     const updated = service.updateInvoice(access(response).school.schoolUid, String(request.params.uid), body)
@@ -356,7 +362,7 @@ export function createReimbursementRouter(
     response.json(updated)
   })
 
-  router.delete('/invoices/:uid', gate.requireSchool(invoiceRoles, 'invoice', true), (request, response) => {
+  router.delete('/invoices/:uid', gate.requireSchool(cashierCreateRoles, 'invoice', true), (request, response) => {
     if (!service.deleteInvoice(access(response).school.schoolUid, String(request.params.uid))) {
       response.status(404).json({ error: 'not_found', message: '发票记录不存在' })
       return
@@ -364,8 +370,8 @@ export function createReimbursementRouter(
     response.json({ ok: true })
   })
 
-  // ---- Batch Reimbursement Generation (Invoice & Travel) ----
-  router.post('/batches/invoice/preview', gate.requireSchool(invoiceRoles, 'invoice', true), ...json, (request, response) => {
+  // ---- Batch Reimbursement Generation (Ledger role executes reimbursement) ----
+  router.post('/batches/invoice/preview', gate.requireSchool(invoiceBatchRoles, 'invoice', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body || !Array.isArray(body.invoiceUids) || typeof body.date !== 'string') {
       response.status(400).json({ error: 'invalid_body', message: '请选择报账发票并填写报账日期' })
@@ -379,7 +385,7 @@ export function createReimbursementRouter(
     response.json(pkg)
   })
 
-  router.post('/batches/invoice/confirm', gate.requireSchool(invoiceRoles, 'invoice', true), ...json, (request, response) => {
+  router.post('/batches/invoice/confirm', gate.requireSchool(invoiceBatchRoles, 'invoice', true), ...json, (request, response) => {
     const body = object(request.body)
     if (
       !body ||
@@ -402,21 +408,23 @@ export function createReimbursementRouter(
     response.status(201).json(pkg)
   })
 
-  router.post('/batches/travel/preview', gate.requireSchool(travelRoles, 'travel', true), ...json, (request, response) => {
+  router.post('/batches/travel/preview', gate.requireSchool(travelBatchRoles, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body || !Array.isArray(body.applicationUids) || typeof body.date !== 'string') {
       response.status(400).json({ error: 'invalid_body', message: '请选择差旅登记并填写报账日期' })
       return
     }
-    const pkg = service.previewTravelPackage(access(response).school.schoolUid, {
+    const { school, roles } = access(response)
+    const pkg = service.previewTravelPackage(school.schoolUid, {
       applicationUids: body.applicationUids.map(String),
       date: body.date,
       subjectSelections: (object(body.subjectSelections) as Record<string, string> | null) ?? undefined,
+      requirePreliminaryCheck: hasV40 && !roles.includes('school_cashier'),
     })
     response.json(pkg)
   })
 
-  router.post('/batches/travel/confirm', gate.requireSchool(travelRoles, 'travel', true), ...json, (request, response) => {
+  router.post('/batches/travel/confirm', gate.requireSchool(travelBatchRoles, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (
       !body ||
@@ -428,13 +436,14 @@ export function createReimbursementRouter(
       response.status(400).json({ error: 'invalid_body', message: '差旅报账批次确认参数不完整' })
       return
     }
-    const { school, accountUid, accountName } = access(response)
+    const { school, accountUid, accountName, roles } = access(response)
     const pkg = service.confirmTravelBatch(school.schoolUid, accountUid, accountName, {
       applicationUids: body.applicationUids.map(String),
       date: body.date,
       batchNo: body.batchNo,
       expectedFingerprint: body.expectedFingerprint,
       subjectSelections: (object(body.subjectSelections) as Record<string, string> | null) ?? undefined,
+      requirePreliminaryCheck: hasV40 && !roles.includes('school_cashier'),
     })
     response.status(201).json(pkg)
   })
@@ -443,6 +452,7 @@ export function createReimbursementRouter(
   router.get('/batches', gate.requireSchool(sharedRoles, sharedModules), (request, response) => {
     const { school, readOnly } = access(response)
     const items = service.listBatches(school.schoolUid, {
+      year: queryStr(request, 'year'),
       month: queryStr(request, 'month'),
       keyword: queryStr(request, 'q'),
       readOnly,
@@ -456,7 +466,7 @@ export function createReimbursementRouter(
     response.json(report)
   })
 
-  router.get('/batches/:batchNo/import-xlsx', gate.requireSchool(sharedRoles, sharedModules), async (request, response, next) => {
+  router.get('/batches/:batchNo/import-xlsx', gate.requireSchool(batchManageRoles, sharedModules), async (request, response, next) => {
     try {
       const batchNo = String(request.params.batchNo)
       const report = service.getBatchReport(access(response).school.schoolUid, batchNo)
@@ -472,7 +482,7 @@ export function createReimbursementRouter(
     }
   })
 
-  router.post('/batches/preview-import-xlsx', gate.requireSchool(sharedRoles, sharedModules, false, true), ...json, async (request, response, next) => {
+  router.post('/batches/preview-import-xlsx', gate.requireSchool(batchManageRoles, sharedModules, false, true), ...json, async (request, response, next) => {
     try {
       const body = object(request.body)
       if (!body || !Array.isArray(body.importRows)) { response.status(400).json({ error: 'invalid_body' }); return }
@@ -488,18 +498,20 @@ export function createReimbursementRouter(
     }
   })
 
-  router.post('/batches/:batchNo/revert', gate.requireSchool(sharedRoles, sharedModules, true), (request, response) => {
+  router.post('/batches/:batchNo/revert', gate.requireSchool(batchManageRoles, sharedModules, true), (request, response) => {
     const { school, accountName, roles } = access(response)
     const batchNo = String(request.params.batchNo)
     const report = service.getBatchReport(school.schoolUid, batchNo)
     if (!report) { response.status(404).json({ error: 'not_found', message: '未找到该报账批次' }); return }
-    if (report.sourceKind === 'invoice' && !roles.includes('school_invoice')) {
-      response.status(403).json({ error: 'role_not_allowed', message: '撤销发票报账批次需要「发票」岗位权限' })
-      return
-    }
-    if (report.sourceKind === 'travel' && !roles.includes('school_travel')) {
-      response.status(403).json({ error: 'role_not_allowed', message: '撤销差旅报账批次需要「差旅」岗位权限' })
-      return
+    if (!hasV40) {
+      if (report.sourceKind === 'invoice' && !roles.includes('school_invoice')) {
+        response.status(403).json({ error: 'role_not_allowed', message: '撤销发票报账批次需要「发票」岗位权限' })
+        return
+      }
+      if (report.sourceKind === 'travel' && !roles.includes('school_travel')) {
+        response.status(403).json({ error: 'role_not_allowed', message: '撤销差旅报账批次需要「差旅」岗位权限' })
+        return
+      }
     }
     const result = service.revertBatch(school.schoolUid, batchNo, accountName)
     response.json({ ok: true, ...result })
@@ -510,7 +522,7 @@ export function createReimbursementRouter(
     response.json({ settings: service.getSettings(access(response).school.schoolUid) })
   })
 
-  router.put('/settings', gate.requireSchool(sharedRoles, sharedModules, true), ...json, (request, response) => {
+  router.put('/settings', gate.requireSchool(batchManageRoles, sharedModules, true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
     response.json({ settings: service.saveSettings(access(response).school.schoolUid, body) })

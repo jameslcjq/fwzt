@@ -23,13 +23,22 @@ import { describeSchoolError, schoolRequest } from './school-api'
 const props = defineProps<{ schoolUid: string; roles: string[]; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => !props.readOnly && props.roles.includes('school_travel'))
-const canManageSettings = computed(() => canWrite.value)
+const isCashier = computed(() => props.roles.includes('school_cashier') || props.roles.includes('school_travel'))
+const isLedger = computed(() => props.roles.includes('school_ledger') || props.roles.includes('school_travel'))
+const isPureLedger = computed(() => isLedger.value && !isCashier.value)
+const canWrite = computed(() => !props.readOnly && (isCashier.value || isLedger.value))
+const canCashierManage = computed(() => !props.readOnly && isCashier.value)
+const canExecuteReimburse = computed(() => !props.readOnly && isLedger.value)
+const canManageSettings = computed(() => canCashierManage.value)
 const attachmentsOf = ref<Record<string, unknown> | null>(null)
 const applications = ref<Record<string, unknown>[]>([])
 const selectedUids = ref<string[]>([])
 const printToolbarRef = ref<InstanceType<typeof TravelPrintToolbar> | null>(null)
-const filter = reactive({ status: 'unreimbursed' as 'unreimbursed' | 'reimbursed' | 'all', month: '', keyword: '' })
+const filter = reactive({
+  status: (isPureLedger.value ? 'checked' : 'unreimbursed') as 'unreimbursed' | 'registered' | 'checked' | 'reimbursed' | 'all',
+  month: '',
+  keyword: '',
+})
 const editing = ref<{ uid?: string; initial?: Partial<TravelPayload> } | null>(null)
 const settings = ref<Record<string, string>>({})
 const qrSlug = ref('')
@@ -55,9 +64,14 @@ const activeTravelPackage = ref<ReimbursePackage | null>(null)
 function isRowReimbursed(item: Record<string, unknown>): boolean {
   return item.status === 'reimbursed' || Boolean(item.batchNo && String(item.batchNo).trim())
 }
+function isRowChecked(item: Record<string, unknown>): boolean {
+  return !isRowReimbursed(item) && (item.status === 'checked' || item.status === 'approved')
+}
 
 const filteredApplications = computed(() => {
   if (filter.status === 'unreimbursed') return applications.value.filter(a => !isRowReimbursed(a))
+  if (filter.status === 'registered') return applications.value.filter(a => !isRowReimbursed(a) && !isRowChecked(a))
+  if (filter.status === 'checked') return applications.value.filter(a => isRowChecked(a))
   if (filter.status === 'reimbursed') return applications.value.filter(a => isRowReimbursed(a))
   return applications.value
 })
@@ -73,6 +87,9 @@ const allSelected = computed(
 )
 const unreimbursedSelectedRows = computed(() =>
   filteredApplications.value.filter(item => selectedUids.value.includes(String(item.uid)) && !isRowReimbursed(item)),
+)
+const uncheckedSelectedRows = computed(() =>
+  unreimbursedSelectedRows.value.filter(item => !isRowChecked(item)),
 )
 const registerLink = computed(() => qrSlug.value ? window.location.origin + '/travel/register?s=' + qrSlug.value : '')
 
@@ -229,9 +246,26 @@ async function resetQr() {
   })
 }
 
+function setTravelPreliminaryCheck(uids: string[], checked: boolean) {
+  if (!uids.length) return
+  void run(async () => {
+    const res = await schoolRequest(props.schoolUid, 'travel/applications/preliminary-check', {
+      method: 'POST',
+      body: { uids, checked },
+    })
+    const count = isRecord(res) && typeof res.updatedCount === 'number' ? res.updatedCount : uids.length
+    notice.value = checked ? `已完成 ${count} 条差旅登记的现金初审。` : `已撤回 ${count} 条差旅登记的初审状态。`
+    await load()
+  })
+}
+
 function openTravelReimbursePrep() {
   if (!unreimbursedSelectedRows.value.length) {
     error.value = '请先勾选至少一条未报账的差旅登记。'
+    return
+  }
+  if (isPureLedger.value && unreimbursedSelectedRows.value.some(r => !isRowChecked(r))) {
+    error.value = '所选差旅登记中包含尚未经现金岗「初审通过」的记录，请先由现金岗完成初审后再执行报账。'
     return
   }
   const defaultSubj = (settings.value.reimbursementSubject || '').trim() === '培训费' ? '培训费' : '差旅费'
@@ -340,7 +374,9 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <div class="ui-field">
           <label for="travel-status">报账状态</label>
           <select id="travel-status" v-model="filter.status" class="status-select">
-            <option value="unreimbursed">未报账</option>
+            <option value="unreimbursed">未报账（全部）</option>
+            <option value="registered">待初审</option>
+            <option value="checked">已初审（待报账）</option>
             <option value="reimbursed">已报账</option>
             <option value="all">全部</option>
           </select>
@@ -349,7 +385,14 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
         <div class="ui-field"><label for="travel-keyword">关键字</label><ElInput id="travel-keyword" v-model="filter.keyword" clearable :disabled="busy" placeholder="编号、姓名、地点、事由" /></div>
         <ElButton native-type="submit" :disabled="busy">查询</ElButton>
         <ElButton
-          v-if="canWrite"
+          v-if="canCashierManage && uncheckedSelectedRows.length > 0"
+          type="success"
+          plain
+          :disabled="busy"
+          @click="setTravelPreliminaryCheck(uncheckedSelectedRows.map(r => String(r.uid)), true)"
+        >初审通过（{{ uncheckedSelectedRows.length }}）</ElButton>
+        <ElButton
+          v-if="canExecuteReimburse"
           type="primary"
           :disabled="!unreimbursedSelectedRows.length || busy"
           @click="openTravelReimbursePrep"
@@ -411,13 +454,28 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
               <td>{{ row.totalAmount ?? '—' }}</td>
               <td>
                 <span v-if="isRowReimbursed(row)" class="status-pill done">已报账 {{ row.batchNo ? `(${row.batchNo})` : '' }}</span>
-                <span v-else class="status-pill pending">未报账</span>
+                <span v-else-if="isRowChecked(row)" class="status-pill checked">已初审</span>
+                <span v-else class="status-pill pending">待初审</span>
               </td>
               <td class="row-actions">
                 <ElButton size="small" :disabled="busy" :aria-label="'打印 ' + filteredApplications[index].applicationNo" @click="printOneRow(filteredApplications[index])">打印</ElButton>
-                <template v-if="canWrite && !isRowReimbursed(row)">
-                  <ElButton size="small" :disabled="busy" :aria-label="'编辑 ' + filteredApplications[index].applicationNo" @click="edit(filteredApplications[index])">编辑</ElButton>
-                  <ElButton size="small" :disabled="busy" :aria-label="'删除 ' + filteredApplications[index].applicationNo" @click="remove(filteredApplications[index])">删除</ElButton>
+                <template v-if="!isRowReimbursed(row)">
+                  <ElButton
+                    v-if="canCashierManage && !isRowChecked(row)"
+                    size="small"
+                    type="success"
+                    plain
+                    :disabled="busy"
+                    @click="setTravelPreliminaryCheck([String(filteredApplications[index].uid)], true)"
+                  >初审通过</ElButton>
+                  <ElButton
+                    v-else-if="canCashierManage && isRowChecked(row)"
+                    size="small"
+                    :disabled="busy"
+                    @click="setTravelPreliminaryCheck([String(filteredApplications[index].uid)], false)"
+                  >撤回初审</ElButton>
+                  <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'编辑 ' + filteredApplications[index].applicationNo" @click="edit(filteredApplications[index])">编辑</ElButton>
+                  <ElButton v-if="canCashierManage" size="small" :disabled="busy" :aria-label="'删除 ' + filteredApplications[index].applicationNo" @click="remove(filteredApplications[index])">删除</ElButton>
                 </template>
                 <ElButton size="small" :disabled="busy" :aria-label="'附件 ' + filteredApplications[index].applicationNo" @click="attachmentsOf = filteredApplications[index]">附件</ElButton>
               </td>
@@ -553,7 +611,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
       :pkg="activeTravelPackage"
       :confirmable="true"
       :confirm-busy="busy"
-      :can-write-settings="canWrite"
+      :can-write-settings="canExecuteReimburse"
       @confirm="confirmTravelBatchInDb"
       @expired="emit('expired')"
     />
@@ -569,6 +627,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
 .filter-bar input[type='month'], .status-select { height: 36px; min-height: 36px; padding: 0.3rem 0.6rem; font: inherit; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); background: #fff; }
 .status-pill { display: inline-block; font-size: 0.8rem; padding: 2px 8px; border-radius: 999px; white-space: nowrap; }
 .status-pill.pending { background: #f1f5f9; color: #475569; }
+.status-pill.checked { background: #e0f2fe; color: #0369a1; font-weight: 500; }
 .status-pill.done { background: #dcfce7; color: #166534; font-weight: 500; }
 .tv-modal-backdrop { position: fixed; inset: 0; z-index: 75; background: rgba(15, 23, 42, 0.45); display: flex; align-items: center; justify-content: center; padding: 1rem; }
 .tv-modal { width: min(94vw, 860px); max-height: 88vh; background: #fff; border-radius: 12px; box-shadow: 0 20px 50px rgba(15, 23, 42, 0.25); display: grid; grid-template-rows: auto 1fr auto; overflow: hidden; }

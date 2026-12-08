@@ -23,14 +23,30 @@ const props = defineProps<{
 
 const emit = defineEmits<{ expired: [] }>()
 
-const canWrite = computed(() => !props.readOnly)
+const isLedger = computed(
+  () =>
+    props.roles.includes('school_ledger') ||
+    props.roles.includes('school_invoice') ||
+    props.roles.includes('school_travel'),
+)
+const canWrite = computed(() => !props.readOnly && isLedger.value)
 const batches = ref<BatchSummaryItem[]>([])
 const selectedBatchNo = ref('')
 const checkedBatchNos = ref<string[]>([])
 const activeReport = ref<ReimbursePackage | null>(null)
 const archivedInvoices = ref<ReimburseInvoiceItem[]>([])
 
-const filter = reactive({ month: '', keyword: '' })
+const currentYear = String(new Date().getFullYear())
+const yearOptions = computed(() => {
+  const base = Number(currentYear)
+  const list: string[] = []
+  for (let y = base + 1; y >= base - 5; y -= 1) list.push(String(y))
+  return list
+})
+const monthOptions = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10', '11', '12']
+
+const filter = reactive({ year: currentYear, monthOnly: '', keyword: '' })
+const overviewSubTab = ref<'batches' | 'invoices'>('batches')
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -50,9 +66,16 @@ const attachmentPreview = reactive({
 
 const selectedBatchMeta = computed(() => batches.value.find(b => b.batchNo === selectedBatchNo.value) ?? null)
 const allBatchTotal = computed(() => batches.value.reduce((sum, b) => sum + Number(b.totalAmount || 0), 0))
+const allChecked = computed(() => batches.value.length > 0 && batches.value.every(b => checkedBatchNos.value.includes(b.batchNo)))
+const scopeLabel = computed(() => {
+  if (!filter.year) return '全部年度'
+  if (!filter.monthOnly) return `${filter.year}年全年`
+  return `${filter.year}年${Number(filter.monthOnly)}月`
+})
 
 function canRevertBatch(batch: BatchSummaryItem | null): boolean {
   if (!batch || !canWrite.value) return false
+  if (props.roles.includes('school_ledger')) return true
   if (batch.sourceKind === 'invoice') return props.roles.includes('school_invoice')
   return props.roles.includes('school_travel')
 }
@@ -76,7 +99,11 @@ async function run(action: () => Promise<void>) {
 
 async function loadBatchesAndDetail() {
   const qs = new URLSearchParams()
-  if (filter.month) qs.set('month', filter.month)
+  if (filter.year && filter.monthOnly) {
+    qs.set('month', `${filter.year}-${filter.monthOnly}`)
+  } else if (filter.year) {
+    qs.set('year', filter.year)
+  }
   if (filter.keyword.trim()) qs.set('q', filter.keyword.trim())
   const suffix = qs.toString() ? `?${qs.toString()}` : ''
 
@@ -91,9 +118,6 @@ async function loadBatchesAndDetail() {
     checkedBatchNos.value = checkedBatchNos.value.filter(no => validNos.has(no))
     if (selectedBatchNo.value && !validNos.has(selectedBatchNo.value)) {
       selectedBatchNo.value = ''
-    }
-    if (!selectedBatchNo.value && batches.value.length > 0) {
-      selectedBatchNo.value = batches.value[0].batchNo
     }
   }
   if (isRecord(invRes) && Array.isArray(invRes.items)) {
@@ -132,12 +156,29 @@ function toggleCheckBatch(batchNo: string, checked: boolean) {
   }
 }
 
+function toggleAllBatches(checked: boolean) {
+  checkedBatchNos.value = checked ? batches.value.map(b => b.batchNo) : []
+}
+
 function openBatchReportModal(tab: 'detail' | 'voucher' | 'import' = 'detail') {
   if (!activeReport.value) return
   multiVoucherPackages.value = []
   modalPackage.value = activeReport.value
   reportInitialTab.value = tab
   reportModalOpen.value = true
+}
+
+function openAnyBatchReportModal(batchNo: string, tab: 'detail' | 'voucher' | 'import' = 'detail') {
+  void run(async () => {
+    const pkg = (await reimburseRequest(
+      props.schoolUid,
+      `batches/${encodeURIComponent(batchNo)}`,
+    )) as ReimbursePackage
+    multiVoucherPackages.value = []
+    modalPackage.value = pkg
+    reportInitialTab.value = tab
+    reportModalOpen.value = true
+  })
 }
 
 function openContinuousVoucherPrint() {
@@ -167,8 +208,7 @@ function downloadBatchXlsx(batchNo: string) {
   })
 }
 
-async function revertCurrentBatch() {
-  const batch = selectedBatchMeta.value
+async function revertBatchItem(batch: BatchSummaryItem | null) {
   if (!batch) return
   const kindLabel = batch.sourceKind === 'travel' ? '差旅登记' : '发票'
   const ok = await confirmAction({
@@ -185,9 +225,13 @@ async function revertCurrentBatch() {
       { method: 'POST', body: {} },
     )) as { revertedCount: number }
     notice.value = `已撤销批次 ${batch.batchNo}（共恢复 ${res.revertedCount} 笔单据至待报状态）。`
-    selectedBatchNo.value = ''
+    if (selectedBatchNo.value === batch.batchNo) selectedBatchNo.value = ''
     await loadBatchesAndDetail()
   })
+}
+
+async function revertCurrentBatch() {
+  await revertBatchItem(selectedBatchMeta.value)
 }
 
 function previewArchivedInvoiceAttachment(uid: string) {
@@ -200,9 +244,17 @@ function previewArchivedInvoiceAttachment(uid: string) {
   attachmentPreview.open = true
 }
 
+function onYearChange() {
+  if (!filter.year) filter.monthOnly = ''
+  selectedBatchNo.value = ''
+  void run(loadBatchesAndDetail)
+}
+
 function resetFilters() {
-  filter.month = ''
+  filter.year = currentYear
+  filter.monthOnly = ''
   filter.keyword = ''
+  selectedBatchNo.value = ''
   void run(loadBatchesAndDetail)
 }
 
@@ -219,18 +271,34 @@ onMounted(() => {
     <div class="rb-filter-bar">
       <div class="rb-filter-inputs">
         <div class="ui-field">
-          <label for="rb-arch-month">报账月份</label>
-          <input id="rb-arch-month" v-model="filter.month" type="month" class="rb-month-input" @change="run(loadBatchesAndDetail)">
+          <label for="rb-arch-year">报账年度</label>
+          <select id="rb-arch-year" v-model="filter.year" class="rb-month-input" @change="onYearChange">
+            <option value="">全部年度</option>
+            <option v-for="y in yearOptions" :key="y" :value="y">{{ y }} 年</option>
+          </select>
+        </div>
+        <div class="ui-field">
+          <label for="rb-arch-month">月份范围</label>
+          <select
+            id="rb-arch-month"
+            v-model="filter.monthOnly"
+            class="rb-month-input"
+            :disabled="!filter.year"
+            @change="() => { selectedBatchNo = ''; run(loadBatchesAndDetail) }"
+          >
+            <option value="">全年（全部月份）</option>
+            <option v-for="m in monthOptions" :key="m" :value="m">{{ Number(m) }} 月</option>
+          </select>
         </div>
         <div class="ui-field">
           <label for="rb-arch-kw">批次号 / 收款人 / 发票号</label>
           <ElInput id="rb-arch-kw" v-model="filter.keyword" clearable placeholder="输入关键字" style="width: 240px" @keyup.enter="run(loadBatchesAndDetail)" />
         </div>
         <ElButton type="primary" :disabled="busy" @click="run(loadBatchesAndDetail)">查询</ElButton>
-        <ElButton :disabled="busy" @click="resetFilters">重置</ElButton>
+        <ElButton :disabled="busy" @click="resetFilters">重置为今年全年</ElButton>
       </div>
 
-      <div v-if="checkedBatchNos.length > 0" class="rb-multi-print">
+      <div v-if="canWrite && checkedBatchNos.length > 0" class="rb-multi-print">
         <span>已勾选 <b>{{ checkedBatchNos.length }}</b> 个批次</span>
         <ElButton type="primary" plain :disabled="busy" @click="openContinuousVoucherPrint">
           连打报销凭证（A4白纸一页双联 / 套打连打）
@@ -242,9 +310,19 @@ onMounted(() => {
       <!-- Left Batch List -->
       <aside class="rb-batch-sidebar">
         <div class="rb-sidebar-head">
-          <span>报账批次（含发票与差旅）</span>
+          <span>{{ scopeLabel }}批次</span>
           <span class="rb-badge">{{ batches.length }} 批</span>
         </div>
+
+        <button
+          type="button"
+          class="rb-all-summary-btn rb-all-top"
+          :class="{ active: !selectedBatchNo }"
+          @click="selectBatch('')"
+        >
+          <span><b>{{ scopeLabel }}所有批次</b><small>汇总总览（共 {{ batches.length }} 批）</small></span>
+          <span class="rb-card-amt">{{ formatCurrency(allBatchTotal) }}</span>
+        </button>
 
         <div class="rb-batch-cards">
           <div
@@ -254,6 +332,7 @@ onMounted(() => {
             :class="{ active: selectedBatchNo === b.batchNo }"
           >
             <input
+              v-if="canWrite"
               type="checkbox"
               class="rb-card-check"
               :checked="checkedBatchNos.includes(b.batchNo)"
@@ -268,19 +347,8 @@ onMounted(() => {
               <span class="rb-card-amt">{{ formatCurrency(b.totalAmount) }}</span>
             </button>
           </div>
-          <p v-if="!batches.length && !busy" class="rb-empty-side">暂无已确认的报账批次</p>
+          <p v-if="!batches.length && !busy" class="rb-empty-side">{{ scopeLabel }}暂无已确认的报账批次</p>
         </div>
-
-        <button
-          v-if="batches.length"
-          type="button"
-          class="rb-all-summary-btn"
-          :class="{ active: !selectedBatchNo }"
-          @click="selectBatch('')"
-        >
-          <span><b>全部已报完发票</b><small>跨批次汇总查看</small></span>
-          <span class="rb-card-amt">{{ formatCurrency(allBatchTotal) }}</span>
-        </button>
       </aside>
 
       <!-- Right Detail Area -->
@@ -289,7 +357,8 @@ onMounted(() => {
           <div class="rb-batch-header">
             <div>
               <h3>
-                批次 {{ selectedBatchMeta.batchNo }}
+                <button type="button" class="rb-back-link" @click="selectBatch('')">← 返回{{ scopeLabel }}所有批次</button>
+                <span>批次 {{ selectedBatchMeta.batchNo }}</span>
                 <span class="rb-kind-tag" :class="selectedBatchMeta.sourceKind">
                   {{ selectedBatchMeta.sourceKind === 'travel' ? '差旅批次' : '发票批次' }}
                 </span>
@@ -298,7 +367,7 @@ onMounted(() => {
                 报账日期：{{ activeReport.date }} · 共 {{ activeReport.count }} 笔 · 合计 <b>{{ formatCurrency(activeReport.totalAmount) }}</b>
               </p>
             </div>
-            <div class="rb-batch-actions">
+            <div v-if="canWrite" class="rb-batch-actions">
               <ElButton size="small" type="primary" @click="openBatchReportModal('detail')">查看 / 打印明细表</ElButton>
               <ElButton size="small" type="primary" plain @click="openBatchReportModal('voucher')">打印报销凭证</ElButton>
               <ElButton size="small" type="success" @click="downloadBatchXlsx(selectedBatchMeta.batchNo)">下载导入用表 (.xlsx)</ElButton>
@@ -356,47 +425,126 @@ onMounted(() => {
         <template v-else>
           <div class="rb-batch-header">
             <div>
-              <h3>全部已报完归档发票（{{ archivedInvoices.length }} 张）</h3>
-              <p class="rb-sub">未报完的分批发票仍保留在「发票登记」待报列表中；点击左侧任意批次可重打报表、下载导入表或撤销批次。</p>
+              <h3>{{ scopeLabel }}所有报账批次（共 {{ batches.length }} 批，合计 {{ formatCurrency(allBatchTotal) }}）</h3>
+              <p class="rb-sub">勾选多个批次可一键连打《报销凭证》；点击任意批次号或「查看明细」可进入单批次详情。</p>
+            </div>
+            <div class="rb-overview-tabs" role="tablist">
+              <button
+                type="button"
+                role="tab"
+                class="rb-subtab-btn"
+                :class="{ active: overviewSubTab === 'batches' }"
+                @click="overviewSubTab = 'batches'"
+              >按批次总览（{{ batches.length }} 批）</button>
+              <button
+                type="button"
+                role="tab"
+                class="rb-subtab-btn"
+                :class="{ active: overviewSubTab === 'invoices' }"
+                @click="overviewSubTab = 'invoices'"
+              >已报完发票明细（{{ archivedInvoices.length }} 张）</button>
             </div>
           </div>
-          <p v-if="!archivedInvoices.length && !busy" class="ui-empty">暂无已报完归档的发票记录。</p>
-          <div v-else class="ui-table-wrap">
-            <table class="rb-table">
-              <thead>
-                <tr>
-                  <th>归档批次</th>
-                  <th>实际收款人</th>
-                  <th>记账科目</th>
-                  <th style="text-align: right">支付总额</th>
-                  <th>摘要</th>
-                  <th>发票号码</th>
-                  <th>附件</th>
-                </tr>
-              </thead>
-              <tbody>
-                <tr v-for="inv in archivedInvoices" :key="inv.uid">
-                  <td>
-                    <button v-if="inv.batch_no" type="button" class="rb-link-btn" @click="selectBatch(inv.batch_no)">
-                      {{ inv.batch_no }}
-                    </button>
-                    <span v-else>—</span>
-                  </td>
-                  <td class="strong">{{ inv.actual_payee }}</td>
-                  <td>{{ inv.reimbursement_subject || '—' }}</td>
-                  <td class="money">{{ formatCurrency(inv.pay_amount) }}</td>
-                  <td>{{ inv.summary || '—' }}</td>
-                  <td class="mono">{{ inv.invoice_no || '—' }}</td>
-                  <td>
-                    <ElButton v-if="inv.has_attachment" size="small" link type="primary" @click="previewArchivedInvoiceAttachment(inv.uid)">
-                      查看
-                    </ElButton>
-                    <span v-else class="muted">—</span>
-                  </td>
-                </tr>
-              </tbody>
-            </table>
-          </div>
+
+          <template v-if="overviewSubTab === 'batches'">
+            <p v-if="!batches.length && !busy" class="ui-empty">{{ scopeLabel }}暂无已生成的报账批次。</p>
+            <div v-else class="ui-table-wrap">
+              <table class="rb-table">
+                <thead>
+                  <tr>
+                    <th v-if="canWrite" style="width: 38px">
+                      <input
+                        type="checkbox"
+                        :checked="allChecked"
+                        aria-label="全选列表中的报账批次"
+                        @change="toggleAllBatches(($event.target as HTMLInputElement).checked)"
+                      >
+                    </th>
+                    <th>批次号</th>
+                    <th>报账日期</th>
+                    <th>批次类型</th>
+                    <th style="width: 84px">笔数</th>
+                    <th style="width: 130px; text-align: right">批次金额</th>
+                    <th>快捷操作</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="b in batches" :key="b.batchNo">
+                    <td v-if="canWrite">
+                      <input
+                        type="checkbox"
+                        :checked="checkedBatchNos.includes(b.batchNo)"
+                        :aria-label="`勾选批次 ${b.batchNo}`"
+                        @change="toggleCheckBatch(b.batchNo, ($event.target as HTMLInputElement).checked)"
+                      >
+                    </td>
+                    <td>
+                      <button type="button" class="rb-link-btn mono strong" @click="selectBatch(b.batchNo)">
+                        {{ b.batchNo }}
+                      </button>
+                    </td>
+                    <td class="mono">{{ b.date }}</td>
+                    <td>
+                      <span class="rb-kind-tag" :class="b.sourceKind">
+                        {{ b.sourceKind === 'travel' ? '差旅报账' : '发票报账' }}
+                      </span>
+                    </td>
+                    <td>{{ b.count }} 笔</td>
+                    <td class="money strong">{{ formatCurrency(b.totalAmount) }}</td>
+                    <td class="rb-row-btns">
+                      <ElButton size="small" link type="primary" @click="selectBatch(b.batchNo)">查看明细</ElButton>
+                      <template v-if="canWrite">
+                        <ElButton size="small" link type="primary" @click="openAnyBatchReportModal(b.batchNo, 'detail')">打印明细表</ElButton>
+                        <ElButton size="small" link type="primary" @click="openAnyBatchReportModal(b.batchNo, 'voucher')">报销凭证</ElButton>
+                        <ElButton size="small" link type="success" @click="downloadBatchXlsx(b.batchNo)">下载导入表</ElButton>
+                        <ElButton v-if="canRevertBatch(b)" size="small" link type="danger" :disabled="busy" @click="revertBatchItem(b)">撤销</ElButton>
+                      </template>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
+
+          <template v-else>
+            <p v-if="!archivedInvoices.length && !busy" class="ui-empty">{{ scopeLabel }}暂无已报完归档的发票记录（未报完的分批发票保留在「发票登记」待报列表中）。</p>
+            <div v-else class="ui-table-wrap">
+              <table class="rb-table">
+                <thead>
+                  <tr>
+                    <th>归档批次</th>
+                    <th>实际收款人</th>
+                    <th>记账科目</th>
+                    <th style="text-align: right">支付总额</th>
+                    <th>摘要</th>
+                    <th>发票号码</th>
+                    <th>附件</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  <tr v-for="inv in archivedInvoices" :key="inv.uid">
+                    <td>
+                      <button v-if="inv.batch_no" type="button" class="rb-link-btn mono" @click="selectBatch(inv.batch_no)">
+                        {{ inv.batch_no }}
+                      </button>
+                      <span v-else>—</span>
+                    </td>
+                    <td class="strong">{{ inv.actual_payee }}</td>
+                    <td>{{ inv.reimbursement_subject || '—' }}</td>
+                    <td class="money">{{ formatCurrency(inv.pay_amount) }}</td>
+                    <td>{{ inv.summary || '—' }}</td>
+                    <td class="mono">{{ inv.invoice_no || '—' }}</td>
+                    <td>
+                      <ElButton v-if="inv.has_attachment" size="small" link type="primary" @click="previewArchivedInvoiceAttachment(inv.uid)">
+                        查看
+                      </ElButton>
+                      <span v-else class="muted">—</span>
+                    </td>
+                  </tr>
+                </tbody>
+              </table>
+            </div>
+          </template>
         </template>
       </section>
     </div>
@@ -569,6 +717,43 @@ onMounted(() => {
 .rb-table td.mono { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 0.84rem; }
 .rb-table td.money { text-align: right; font-variant-numeric: tabular-nums; }
 .muted { color: #64748b; font-size: 0.8rem; }
+.rb-all-top {
+  border-top: 0;
+  border-bottom: 1px solid #e2e8f0;
+}
+.rb-back-link {
+  border: 0;
+  background: #f1f5f9;
+  color: #334155;
+  border-radius: 6px;
+  padding: 3px 8px;
+  font-size: 0.82rem;
+  font-weight: 500;
+  cursor: pointer;
+}
+.rb-back-link:hover { background: #e2e8f0; }
+.rb-overview-tabs {
+  display: inline-flex;
+  border: 1px solid #cbd5e1;
+  border-radius: 8px;
+  overflow: hidden;
+  background: #f8fafc;
+}
+.rb-subtab-btn {
+  border: 0;
+  background: transparent;
+  padding: 5px 12px;
+  font-size: 0.84rem;
+  cursor: pointer;
+  color: #475569;
+}
+.rb-subtab-btn.active {
+  background: #0f766e;
+  color: #fff;
+  font-weight: 600;
+}
+.rb-row-btns { display: flex; flex-wrap: wrap; gap: 6px; }
+.rb-row-btns :deep(.el-button) { margin-left: 0; }
 .rb-link-btn { border: 0; background: none; color: #0f766e; text-decoration: underline; cursor: pointer; font: inherit; padding: 0; }
 
 .rb-att-backdrop {

@@ -15,6 +15,7 @@ import {
 
 const props = defineProps<{
   schoolUid: string
+  roles?: string[]
   readOnly?: boolean
 }>()
 
