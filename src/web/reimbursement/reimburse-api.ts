@@ -210,6 +210,9 @@ export function handleReimburseError(failure: unknown, onExpired: () => void): s
     onExpired()
     return ''
   }
+  if (failure instanceof Error && !(failure instanceof SchoolApiError) && failure.message) {
+    return failure.message
+  }
   return describeSchoolError(failure)
 }
 

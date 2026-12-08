@@ -204,7 +204,7 @@ onMounted(() => {
     </div>
 
     <SidePanel
-      :open="editing.open"
+      v-if="editing.open"
       :title="editing.uid ? '编辑银行账号' : '新增银行账号'"
       @close="editing.open = false"
     >
@@ -215,7 +215,7 @@ onMounted(() => {
           <ElInput id="rb-payee-name" v-model="editing.payee_name" placeholder="如：某某文具店 或 张三" />
         </div>
         <div class="ui-field">
-          <label for="rb-payee-bank">开户行 *</label>
+          <label for="rb-payee-bank">开户行（生成报账表时必填）</label>
           <ElInput id="rb-payee-bank" v-model="editing.payee_bank" placeholder="如：中国农业银行股份有限公司某某支行" />
         </div>
         <div class="ui-field">

@@ -225,7 +225,7 @@ onMounted(() => {
     </div>
 
     <SidePanel
-      :open="editing.open"
+      v-if="editing.open"
       :title="editing.uid ? '编辑记账科目' : '新增记账科目'"
       @close="editing.open = false"
     >
