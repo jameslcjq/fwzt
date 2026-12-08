@@ -47,8 +47,14 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
     const schoolUid = access(response).school.schoolUid
     return {
       accounts: directory.accountsOfSchool(schoolUid).map(item => visible(response, item)),
+      roleSplits: directory.roleSplitsStatus(schoolUid),
       financeSeparation: directory.financeSeparationStatus(schoolUid),
     }
+  }))
+  router.put('/role-splits/:key', adminWrite, json, handle((request, response) => {
+    const separated = body(request).separated
+    if (typeof separated !== 'boolean') throw new DirectoryError('invalid', '请求内容不正确')
+    return directory.setRoleSplit(access(response).school.schoolUid, String(request.params.key), separated, actor(response))
   }))
   router.put('/finance-separation', adminWrite, json, handle((request, response) => {
     const separated = body(request).separated

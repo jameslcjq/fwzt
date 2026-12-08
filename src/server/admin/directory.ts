@@ -394,66 +394,162 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
       .sort((a, b) => a.loginName.localeCompare(b.loginName))
   }
 
-  // ---- One-click school finance post separation (cw = 总账 vs xj = 现金, migration 040) ----
+  // ---- One-click school post split/merge registry (migrations 040 & 041) ----
   function isLocalSchoolOnly(grants: readonly AccountGrant[], schoolUid: string) {
     return grants.length > 0 && grants.every(g => g.scope === 'school' && g.schoolUid === schoolUid)
   }
 
-  function findSchoolLedgerAccount(schoolUid: string) {
+  type RoleSplitKey = 'cashier' | 'payroll' | 'academic'
+  interface RoleSplitRule {
+    key: RoleSplitKey
+    title: string
+    primaryRole: string
+    primaryFallbackRoles?: readonly string[]
+    primarySuffix: string
+    primaryLabel: string
+    splitRole: string
+    legacyRolesToStrip?: readonly string[]
+    splitSuffix: string
+    splitDisplaySuffix: string
+    combinedSummary: string
+    splitPrimarySummary: string
+    splitSecondarySummary: string
+    minMigration: 40 | 41
+  }
+
+  const ROLE_SPLIT_RULES: readonly RoleSplitRule[] = [
+    {
+      key: 'cashier',
+      title: '现金与总账',
+      primaryRole: 'school_ledger',
+      primaryFallbackRoles: ['school_finance'],
+      primarySuffix: 'cw',
+      primaryLabel: '总账',
+      splitRole: 'school_cashier',
+      legacyRolesToStrip: ['school_invoice', 'school_travel'],
+      splitSuffix: 'xj',
+      splitDisplaySuffix: '现金',
+      combinedSummary: '由总账账号兼办发票登记、差旅初审及执行报账',
+      splitPrimarySummary: '负责复核与执行报账',
+      splitSecondarySummary: '负责登记发票、初审差旅与四联单打印',
+      minMigration: 40,
+    },
+    {
+      key: 'payroll',
+      title: '工资管理',
+      primaryRole: 'school_ledger',
+      primaryFallbackRoles: ['school_finance'],
+      primarySuffix: 'cw',
+      primaryLabel: '总账',
+      splitRole: 'school_finance',
+      splitSuffix: 'gz',
+      splitDisplaySuffix: '工资',
+      combinedSummary: '由总账账号兼办月度工资台账、工资年报与人薪核对',
+      splitPrimarySummary: '专注日常报账业务',
+      splitSecondarySummary: '专管月度工资台账、工资年报与人薪核对',
+      minMigration: 40,
+    },
+    {
+      key: 'academic',
+      title: '教务与排课',
+      primaryRole: 'school_hr',
+      primarySuffix: 'rs',
+      primaryLabel: '人事',
+      splitRole: 'school_academic',
+      splitSuffix: 'jw',
+      splitDisplaySuffix: '教务',
+      combinedSummary: '由人事账号兼办任课情况、专职教师与智能排课',
+      splitPrimarySummary: '专注人事档案、登记表、年度考核与统计',
+      splitSecondarySummary: '专管任课情况、专职教师与智能排课',
+      minMigration: 41,
+    },
+  ]
+
+  function findPrimaryAccount(schoolUid: string, rule: RoleSplitRule) {
     const local = accountsOfSchool(schoolUid).filter(a => isLocalSchoolOnly(a.grants, schoolUid))
+    const suffixRe = new RegExp(`${rule.primarySuffix}$`, 'i')
+    const matchRoles = [rule.primaryRole, ...(rule.primaryFallbackRoles ?? [])]
     return (
-      local.find(a => /cw$/i.test(a.loginName)) ??
-      local.find(a => a.grants.some(g => g.role === 'school_ledger' || g.role === 'school_finance'))
+      local.find(a => !a.disabled && suffixRe.test(a.loginName)) ??
+      local.find(a => !a.disabled && a.grants.some(g => g.role === rule.primaryRole)) ??
+      local.find(a => suffixRe.test(a.loginName)) ??
+      local.find(a => a.grants.some(g => matchRoles.includes(g.role)))
     )
   }
 
-  function findSchoolCashierAccount(schoolUid: string, ledgerUid?: string) {
-    const local = accountsOfSchool(schoolUid).filter(a => a.accountUid !== ledgerUid && isLocalSchoolOnly(a.grants, schoolUid))
+  function findSplitAccount(schoolUid: string, rule: RoleSplitRule, primaryUid?: string) {
+    const local = accountsOfSchool(schoolUid).filter(a => a.accountUid !== primaryUid && isLocalSchoolOnly(a.grants, schoolUid))
+    const suffixRe = new RegExp(`${rule.splitSuffix}$`, 'i')
     return (
-      local.find(a => /xj$/i.test(a.loginName)) ??
-      local.find(a => a.grants.some(g => g.role === 'school_cashier') && !a.grants.some(g => g.role === 'school_ledger' || g.role === 'school_finance'))
+      local.find(a => suffixRe.test(a.loginName)) ??
+      local.find(a => a.grants.some(g => g.role === rule.splitRole) && !a.grants.some(g => g.role === rule.primaryRole))
     )
   }
 
-  function deriveCashierLoginName(cwLoginName: string): string {
-    const base = /cw$/i.test(cwLoginName)
-      ? cwLoginName.slice(0, -2) + (cwLoginName.endsWith('CW') ? 'XJ' : 'xj')
-      : `${cwLoginName}_xj`
+  function deriveSplitLoginName(primaryLoginName: string, rule: RoleSplitRule): string {
+    const suffixRe = new RegExp(`${rule.primarySuffix}$`, 'i')
+    const isUpper = primaryLoginName.endsWith(rule.primarySuffix.toUpperCase())
+    const suffix = isUpper ? rule.splitSuffix.toUpperCase() : rule.splitSuffix
+    const base = suffixRe.test(primaryLoginName)
+      ? primaryLoginName.slice(0, -rule.primarySuffix.length) + suffix
+      : `${primaryLoginName}_${rule.splitSuffix}`
     if (!db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ?').get(base)) return base
     for (let i = 2; i <= 99; i += 1) {
       const candidate = `${base}${i}`
       if (!db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ?').get(candidate)) return candidate
     }
-    throw new DirectoryError('conflict', '无法自动生成可用的现金岗登录名，请手工新增账号')
+    throw new DirectoryError('conflict', `无法自动生成可用的${rule.splitDisplaySuffix}岗登录名，请手工新增账号`)
   }
 
-  function financeSeparationStatus(schoolUid: string) {
-    if (!hasPlatformMigration(db, 40)) {
+  function roleSplitStatus(schoolUid: string, rule: RoleSplitRule) {
+    if (!hasPlatformMigration(db, rule.minMigration)) {
       return {
+        key: rule.key,
+        title: rule.title,
+        primaryLabel: rule.primaryLabel,
+        splitDisplaySuffix: rule.splitDisplaySuffix,
+        combinedSummary: rule.combinedSummary,
+        splitPrimarySummary: rule.splitPrimarySummary,
+        splitSecondarySummary: rule.splitSecondarySummary,
         available: false,
         separated: false,
-        ledgerLoginName: null as string | null,
-        cashierLoginName: null as string | null,
-        cashierDisabled: null as boolean | null,
-        suggestedCashierLoginName: null as string | null,
+        primaryLoginName: null as string | null,
+        splitLoginName: null as string | null,
+        splitDisabled: null as boolean | null,
+        suggestedSplitLoginName: null as string | null,
       }
     }
-    const cw = findSchoolLedgerAccount(schoolUid)
-    const xj = findSchoolCashierAccount(schoolUid, cw?.accountUid)
-    const cwHasCashier = Boolean(cw?.grants.some(g => g.role === 'school_cashier'))
-    const xjActive = Boolean(xj && !xj.disabled && xj.grants.some(g => g.role === 'school_cashier'))
+    const primary = findPrimaryAccount(schoolUid, rule)
+    const secondary = findSplitAccount(schoolUid, rule, primary?.accountUid)
+    const primaryHasSplit = Boolean(primary?.grants.some(g => g.role === rule.splitRole))
+    const secondaryActive = Boolean(secondary && !secondary.disabled && secondary.grants.some(g => g.role === rule.splitRole))
     return {
-      available: true,
-      separated: Boolean(cw && !cwHasCashier && xjActive),
-      ledgerLoginName: cw?.loginName ?? null,
-      cashierLoginName: xj?.loginName ?? null,
-      cashierDisabled: xj ? xj.disabled : null,
-      suggestedCashierLoginName: xj?.loginName ?? (cw ? deriveCashierLoginName(cw.loginName) : null),
+      key: rule.key,
+      title: rule.title,
+      primaryLabel: rule.primaryLabel,
+      splitDisplaySuffix: rule.splitDisplaySuffix,
+      combinedSummary: rule.combinedSummary,
+      splitPrimarySummary: rule.splitPrimarySummary,
+      splitSecondarySummary: rule.splitSecondarySummary,
+      available: Boolean(primary),
+      separated: Boolean(primary && !primaryHasSplit && secondaryActive),
+      primaryLoginName: primary?.loginName ?? null,
+      splitLoginName: secondary?.loginName ?? null,
+      splitDisabled: secondary ? secondary.disabled : null,
+      suggestedSplitLoginName: secondary?.loginName ?? (primary ? deriveSplitLoginName(primary.loginName, rule) : null),
     }
   }
 
-  async function setFinanceSeparation(schoolUid: string, separated: boolean, actor: Actor) {
-    if (!hasPlatformMigration(db, 40)) throw new DirectoryError('invalid', '当前数据库尚未升级到迁移 040')
+  function roleSplitsStatus(schoolUid: string) {
+    return ROLE_SPLIT_RULES.map(rule => roleSplitStatus(schoolUid, rule))
+  }
+
+  async function setRoleSplit(schoolUid: string, key: string, separated: boolean, actor: Actor) {
+    const rule = ROLE_SPLIT_RULES.find(item => item.key === key)
+    if (!rule) throw new DirectoryError('invalid', '不支持的岗位分工类型')
+    if (!hasPlatformMigration(db, rule.minMigration)) {
+      throw new DirectoryError('invalid', `当前数据库尚未升级到迁移 0${rule.minMigration}`)
+    }
     const password = initialPassword()
     const hash = await hashNewPassword(password)
     const schoolAuthority: Authority = { kind: 'school', schoolUid }
@@ -465,95 +561,102 @@ export function createDirectory(db: PlatformDatabase, now: () => number, invoice
       if (!schoolRow) {
         throw new DirectoryError('not_found', '学校不存在或已停用')
       }
-      const cashierDisplayName = `${schoolRow.name}现金`
-      const cw = findSchoolLedgerAccount(schoolUid)
-      if (!cw) {
-        throw new DirectoryError('invalid', '本校尚未建立财务总账账号（cw），请先新增一个勾选“总账”岗位的财务账号')
+      const primary = findPrimaryAccount(schoolUid, rule)
+      if (!primary) {
+        throw new DirectoryError('invalid', `本校尚未建立${rule.primaryLabel}主账号（${rule.primarySuffix}），请先新增一个勾选“${rule.primaryLabel}”岗位的账号`)
       }
-      assertManageable(schoolAuthority, cw.grants)
-      const xj = findSchoolCashierAccount(schoolUid, cw.accountUid)
-      if (xj) assertManageable(schoolAuthority, xj.grants)
+      assertManageable(schoolAuthority, primary.grants)
+      const secondary = findSplitAccount(schoolUid, rule, primary.accountUid)
+      if (secondary) assertManageable(schoolAuthority, secondary.grants)
 
+      const stripSet = new Set([rule.splitRole, ...(rule.legacyRolesToStrip ?? [])])
+      const splitDisplayName = `${schoolRow.name}${rule.splitDisplaySuffix}`
       let createdCredentials: { loginName: string; initialPassword: string } | null = null
 
       if (separated) {
-        // 1. Strip school_cashier from cw, ensure school_ledger stays enabled
-        const nextCwRoles = new Set(
-          cw.grants
-            .map(g => g.role)
-            .filter(r => r !== 'school_cashier' && r !== 'school_invoice' && r !== 'school_travel'),
-        )
-        nextCwRoles.add('school_ledger')
-        const nextCwGrants = normalizeGrants([...nextCwRoles].map(role => ({ scope: 'school', schoolUid, role })))
-        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(cw.accountUid)
-        insertGrants(db, cw.accountUid, nextCwGrants)
-        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(cw.accountUid)
-        record('account', cw.accountUid, 'finance_separation_on', { roles: [...nextCwRoles] }, actor)
+        // 1. Strip splitRole from primary account while keeping primaryRole and all other roles intact
+        const nextPrimaryRoles = new Set(primary.grants.map(g => g.role).filter(r => !stripSet.has(r)))
+        nextPrimaryRoles.add(rule.primaryRole)
+        const nextPrimaryGrants = normalizeGrants([...nextPrimaryRoles].map(role => ({ scope: 'school', schoolUid, role })))
+        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(primary.accountUid)
+        insertGrants(db, primary.accountUid, nextPrimaryGrants)
+        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(primary.accountUid)
+        record('account', primary.accountUid, `role_split_${rule.key}_on`, { roles: [...nextPrimaryRoles] }, actor)
 
-        // 2. Enable existing xj or create new xj with school_cashier
-        if (xj) {
-          const nextXjRoles = new Set(
-            xj.grants
-              .map(g => g.role)
-              .filter(r => r !== 'school_ledger' && r !== 'school_invoice' && r !== 'school_travel'),
-          )
-          nextXjRoles.add('school_cashier')
-          const nextXjGrants = normalizeGrants([...nextXjRoles].map(role => ({ scope: 'school', schoolUid, role })))
-          db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(xj.accountUid)
-          insertGrants(db, xj.accountUid, nextXjGrants)
-          db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
-          record('account', xj.accountUid, 'finance_separation_enable_cashier', { roles: [...nextXjRoles] }, actor)
+        // 2. Enable existing secondary account or create a new one with <schoolName><splitDisplaySuffix>
+        if (secondary) {
+          const secondaryStrip = new Set([rule.primaryRole, ...(rule.legacyRolesToStrip ?? [])])
+          const nextSecRoles = new Set(secondary.grants.map(g => g.role).filter(r => !secondaryStrip.has(r)))
+          nextSecRoles.add(rule.splitRole)
+          const nextSecGrants = normalizeGrants([...nextSecRoles].map(role => ({ scope: 'school', schoolUid, role })))
+          db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(secondary.accountUid)
+          insertGrants(db, secondary.accountUid, nextSecGrants)
+          db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(secondary.accountUid)
+          record('account', secondary.accountUid, `role_split_${rule.key}_enable`, { roles: [...nextSecRoles] }, actor)
         } else {
-          const loginName = deriveCashierLoginName(cw.loginName)
+          const loginName = deriveSplitLoginName(primary.loginName, rule)
           const accountUid = randomUUID()
-          const grants = normalizeGrants([{ scope: 'school', schoolUid, role: 'school_cashier' }])
+          const grants = normalizeGrants([{ scope: 'school', schoolUid, role: rule.splitRole }])
           db.prepare(`INSERT INTO auth_accounts (account_uid, login_name, display_name, password_algorithm, password_hash, disabled, must_change_password)
-            VALUES (?, ?, ?, 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, cashierDisplayName, hash)
+            VALUES (?, ?, ?, 'bcrypt', ?, 0, 1)`).run(accountUid, loginName, splitDisplayName, hash)
           db.prepare('INSERT INTO migration_account_id_map (source_system, source_table, source_id, target_uid) VALUES (?, ?, ?, ?)')
             .run('platform', 'auth_accounts', loginName, accountUid)
           insertGrants(db, accountUid, grants)
-          record('account', accountUid, 'create', { loginName, displayName: cashierDisplayName, grants: [{ scope: 'school', role: 'school_cashier', schoolUid }] }, actor)
+          record('account', accountUid, 'create', { loginName, displayName: splitDisplayName, grants: [{ scope: 'school', role: rule.splitRole, schoolUid }] }, actor)
           createdCredentials = { loginName, initialPassword: password }
         }
       } else {
-        // Merge back to single-person combined mode on cw
-        const nextCwRoles = new Set(
-          cw.grants
-            .map(g => g.role)
-            .filter(r => r !== 'school_invoice' && r !== 'school_travel'),
-        )
-        nextCwRoles.add('school_ledger')
-        nextCwRoles.add('school_cashier')
-        const nextCwGrants = normalizeGrants([...nextCwRoles].map(role => ({ scope: 'school', schoolUid, role })))
-        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(cw.accountUid)
-        insertGrants(db, cw.accountUid, nextCwGrants)
-        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(cw.accountUid)
-        record('account', cw.accountUid, 'finance_separation_off', { roles: [...nextCwRoles] }, actor)
+        // Merge splitRole back onto primary account
+        const legacyStrip = new Set(rule.legacyRolesToStrip ?? [])
+        const nextPrimaryRoles = new Set(primary.grants.map(g => g.role).filter(r => !legacyStrip.has(r)))
+        nextPrimaryRoles.add(rule.primaryRole)
+        nextPrimaryRoles.add(rule.splitRole)
+        const nextPrimaryGrants = normalizeGrants([...nextPrimaryRoles].map(role => ({ scope: 'school', schoolUid, role })))
+        db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(primary.accountUid)
+        insertGrants(db, primary.accountUid, nextPrimaryGrants)
+        db.prepare('UPDATE auth_accounts SET disabled = 0, credential_version = credential_version + 1 WHERE account_uid = ?').run(primary.accountUid)
+        record('account', primary.accountUid, `role_split_${rule.key}_off`, { roles: [...nextPrimaryRoles] }, actor)
 
-        if (xj) {
-          const remainingRoles = xj.grants.map(g => g.role).filter(r => r !== 'school_cashier' && r !== 'school_invoice' && r !== 'school_travel')
+        if (secondary) {
+          const remainingRoles = secondary.grants.map(g => g.role).filter(r => !stripSet.has(r))
           if (remainingRoles.length === 0) {
-            if (!xj.disabled && xj.accountUid !== actor.accountUid) {
-              db.prepare('UPDATE auth_accounts SET disabled = 1, credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
-              record('account', xj.accountUid, 'disable', { reason: 'finance_separation_off' }, actor)
+            if (!secondary.disabled && secondary.accountUid !== actor.accountUid) {
+              db.prepare('UPDATE auth_accounts SET disabled = 1, credential_version = credential_version + 1 WHERE account_uid = ?').run(secondary.accountUid)
+              record('account', secondary.accountUid, 'disable', { reason: `role_split_${rule.key}_off` }, actor)
             }
           } else {
-            const nextXjGrants = normalizeGrants(remainingRoles.map(role => ({ scope: 'school', schoolUid, role })))
-            db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(xj.accountUid)
-            insertGrants(db, xj.accountUid, nextXjGrants)
-            db.prepare('UPDATE auth_accounts SET credential_version = credential_version + 1 WHERE account_uid = ?').run(xj.accountUid)
-            record('account', xj.accountUid, 'update', { roles: remainingRoles }, actor)
+            const nextSecGrants = normalizeGrants(remainingRoles.map(role => ({ scope: 'school', schoolUid, role })))
+            db.prepare('DELETE FROM auth_memberships WHERE account_uid = ?').run(secondary.accountUid)
+            insertGrants(db, secondary.accountUid, nextSecGrants)
+            db.prepare('UPDATE auth_accounts SET credential_version = credential_version + 1 WHERE account_uid = ?').run(secondary.accountUid)
+            record('account', secondary.accountUid, 'update', { roles: remainingRoles }, actor)
           }
         }
       }
       return createdCredentials
     }).immediate()
 
-    return { financeSeparation: financeSeparationStatus(schoolUid), issued }
+    return { roleSplits: roleSplitsStatus(schoolUid), financeSeparation: financeSeparationStatus(schoolUid), issued }
+  }
+
+  function financeSeparationStatus(schoolUid: string) {
+    const status = roleSplitStatus(schoolUid, ROLE_SPLIT_RULES[0])
+    return {
+      available: status.available,
+      separated: status.separated,
+      ledgerLoginName: status.primaryLoginName,
+      cashierLoginName: status.splitLoginName,
+      cashierDisabled: status.splitDisabled,
+      suggestedCashierLoginName: status.suggestedSplitLoginName,
+    }
+  }
+
+  async function setFinanceSeparation(schoolUid: string, separated: boolean, actor: Actor) {
+    return setRoleSplit(schoolUid, 'cashier', separated, actor)
   }
 
   const schoolRoles = hasPlatformMigration(db, 40) ? v40SchoolRoles : legacySchoolRoles
   return { createSchool, updateSchool, listDistricts, createDistrict, renameDistrict, deleteDistrict, schoolsOfDistrict,
     account, history, createAccount, updateAccount, resetPassword, setDisabled, accountsOfSchool, accountsOfBureau,
-    financeSeparationStatus, setFinanceSeparation, schoolRoles }
+    roleSplitsStatus, setRoleSplit, financeSeparationStatus, setFinanceSeparation, schoolRoles }
 }

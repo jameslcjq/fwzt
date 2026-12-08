@@ -11,7 +11,7 @@ const canViewRecords = computed(() =>
   props.roles.includes('school_hr') || props.roles.includes('school_admin'),
 )
 const canViewTeaching = computed(() =>
-  props.roles.includes('school_hr') || props.roles.includes('school_admin') || props.roles.includes('school_academic'),
+  props.roles.includes('school_academic') || props.roles.includes('school_admin'),
 )
 
 const activeTab = computed<'records' | 'teaching'>(() => {

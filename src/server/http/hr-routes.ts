@@ -53,6 +53,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   }
 
   const strict = hasPlatformMigration(db, 38)
+  const hasV41 = hasPlatformMigration(db, 41)
   const hrWriters = strict ? ['school_hr'] : ['school_hr', 'school_admin']
   const payrollStaff = strict ? ['school_finance'] : ['school_finance', 'school_admin']
   const readers = strict ? ['school_hr', 'school_academic', 'school_finance'] : ['school_hr', 'school_admin', 'school_academic', 'school_finance']
@@ -220,7 +221,9 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     }
     const kind = body.kind
     if (typeof kind !== 'string' || !recordKinds.includes(kind as RecordKind)) { response.status(400).json({ error: 'rejected', message: '资料类型无效' }); return }
-    const allowed = definitions[kind as RecordKind].department === 'academic' ? (strict ? ['school_academic', 'school_hr'] : ['school_academic', 'school_admin']) : hrWriters
+    const allowed = definitions[kind as RecordKind].department === 'academic'
+      ? (hasV41 ? ['school_academic'] : (strict ? ['school_academic', 'school_hr'] : ['school_academic', 'school_admin']))
+      : hrWriters
     if (!allowed.some(role => roles.includes(role))) { response.status(403).json({ error: 'role_not_allowed' }); return }
     if (kind === 'teaching' && body.values && typeof body.values === 'object' && !Array.isArray(body.values)) {
       const termUid = String((body.values as Record<string, unknown>).学期编号 ?? '').trim()
