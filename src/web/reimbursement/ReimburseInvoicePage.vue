@@ -621,25 +621,28 @@ onMounted(() => {
       </ul>
     </div>
 
-    <!-- Dropzone & Top Action Bar -->
-    <div v-if="canWrite" class="rb-dropzone" :class="{ active: dragActive }">
-      <input
-        ref="fileUploadInput"
-        type="file"
-        multiple
-        accept=".pdf,.ofd,.png,.jpg,.jpeg,.bmp,.webp,.xlsx,.xls,.csv"
-        hidden
-        @change="onUploadInputChange"
-      >
-      <div class="rb-drop-left">
-        <ElButton type="primary" :loading="uploading" @click="triggerFileUpload">
-          上传电子发票 / 登记表格（PDF · OFD · 图片 · Excel）
-        </ElButton>
-        <ElButton type="success" plain :disabled="busy" @click="openNewModal">手工新增单张</ElButton>
-        <ElButton :disabled="busy" @click="openBatchEntryModal">同收款人批量录入</ElButton>
+    <!-- Top Action Bar & Right-Side Electronic Invoice Upload Zone -->
+    <div v-if="canWrite" class="rb-top-bar">
+      <div class="rb-action-left">
+        <ElButton type="primary" :disabled="busy" @click="openNewModal">新增发票</ElButton>
+        <ElButton :disabled="busy" @click="openBatchEntryModal">批量录入</ElButton>
         <ElButton :disabled="busy" @click="syncMobile">同步手机扫码发票</ElButton>
       </div>
-      <span class="rb-drop-hint">支持把多个 PDF / OFD 电子发票直接拖拽到本页自动识别入库</span>
+
+      <div class="rb-upload-half" :class="{ active: dragActive }">
+        <input
+          ref="fileUploadInput"
+          type="file"
+          multiple
+          accept=".pdf,.ofd,.png,.jpg,.jpeg,.bmp,.webp"
+          hidden
+          @change="onUploadInputChange"
+        >
+        <ElButton type="primary" plain :loading="uploading" @click="triggerFileUpload">
+          上传电子发票（PDF · OFD · 图片）
+        </ElButton>
+        <span class="rb-drop-hint">支持拖拽 PDF / OFD 到页面自动识别</span>
+      </div>
     </div>
 
     <!-- Filter & Batch Reimburse Bar -->
@@ -669,7 +672,7 @@ onMounted(() => {
     </div>
 
     <p v-if="!items.length && !busy" class="ui-empty">
-      {{ keyword.trim() ? '没有符合查询条件的待报销发票。' : '当前没有待报销发票。可上传 PDF/OFD 电子发票、手工新增，或点「同步手机扫码发票」拉取小程序登记的发票；已报完的发票在「已报发票」查看。' }}
+      {{ keyword.trim() ? '没有符合查询条件的待报销发票。' : '当前没有待报销发票。可点击「新增发票」「批量录入」、上传 PDF/OFD 电子发票，或点「同步手机扫码发票」拉取小程序登记的发票；已报完的发票在「已报发票」查看。' }}
     </p>
 
     <div v-else class="ui-table-wrap">
@@ -1141,25 +1144,42 @@ onMounted(() => {
 
 <style scoped>
 .rb-invoice-page { display: grid; gap: 0.9rem; }
-.rb-dropzone {
+.rb-top-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: stretch;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.rb-action-left {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+}
+.rb-action-left :deep(.el-button) { margin-left: 0; }
+.rb-upload-half {
+  flex: 1 1 360px;
+  max-width: 52%;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   justify-content: space-between;
-  gap: 0.75rem;
-  padding: 0.8rem 1rem;
+  gap: 0.6rem;
+  padding: 0.55rem 0.9rem;
   border: 1.5px dashed #94a3b8;
   border-radius: 10px;
   background: #f8fafc;
   transition: border-color 0.15s, background 0.15s;
 }
-.rb-dropzone.active {
+.rb-upload-half.active {
   border-color: #0f766e;
   background: #f0fdfa;
 }
-.rb-drop-left { display: flex; flex-wrap: wrap; gap: 0.5rem; }
-.rb-drop-left :deep(.el-button) { margin-left: 0; }
-.rb-drop-hint { font-size: 0.84rem; color: #64748b; }
+.rb-drop-hint { font-size: 0.83rem; color: #64748b; }
+@media (max-width: 900px) {
+  .rb-upload-half { max-width: 100%; }
+}
 
 .rb-upload-results {
   background: #f8fafc;

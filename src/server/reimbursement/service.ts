@@ -25,7 +25,6 @@ import { localText } from '../travel/applications.js'
 import { parseInvoiceBuffer } from './parser/index.js'
 import {
   type BankAccountImportRow,
-  parseInvoiceRegistrationSpreadsheet,
   type SubjectImportRow,
 } from './spreadsheets.js'
 
@@ -1259,66 +1258,15 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     const lower = fileName.toLowerCase()
     const magic = data.subarray(0, 8).toString('hex')
 
-    // 1. Spreadsheet batch import (.xlsx / .xls / .csv)
     if (lower.endsWith('.xlsx') || lower.endsWith('.xls') || lower.endsWith('.csv') || magic === 'd0cf11e0a1b11ae1') {
-      const parsedSheet = await parseInvoiceRegistrationSpreadsheet(data, fileName, new Date(now()))
-      if (parsedSheet.errors.length) {
-        return {
-          fileName,
-          kind: 'rejected',
-          message: `表格校验未通过（共 ${parsedSheet.errors.length} 处错误），整表未导入`,
-          errors: parsedSheet.errors,
-        }
-      }
-      // Pre-check hard duplicates across entire sheet before inserting any row
-      const dupErrors: string[] = []
-      for (const row of parsedSheet.rows) {
-        if (row.invoice_no) {
-          const hit = findHardDuplicate(schoolUid, { invoiceNo: row.invoice_no })
-          if (hit) dupErrors.push(`第 ${row.rowNumber} 行：${describeHardDuplicate(hit)}`)
-        }
-      }
-      if (dupErrors.length) {
-        return {
-          fileName,
-          kind: 'rejected',
-          message: `表格含重复发票（共 ${dupErrors.length} 处），整表未导入`,
-          errors: dupErrors,
-        }
-      }
-      const stamp = localText(now())
-      db.transaction(() => {
-        for (const row of parsedSheet.rows) {
-          createInvoice(schoolUid, accountUid, {
-            payee_name: row.payee_name,
-            invoice_date: row.invoice_date,
-            reimbursement_subject: row.reimbursement_subject,
-            pay_amount: row.pay_amount,
-            total_amount: row.pay_amount,
-            invoice_no: row.invoice_no,
-            summary: row.summary,
-            payee_account: row.payee_account,
-            payee_bank: row.payee_bank,
-            remark: row.remark,
-            notes: row.notes,
-            dept_eco_class: row.dept_eco_class,
-            amount_source: 'manual',
-            verify_status: 'manual',
-          })
-          if (row.payee_name && row.payee_bank && row.payee_account) {
-            maybeRememberBankAccount(schoolUid, row.payee_name, row.payee_bank, row.payee_account, stamp)
-          }
-        }
-      }).immediate()
       return {
         fileName,
-        kind: 'spreadsheet-imported',
-        importedCount: parsedSheet.rows.length,
-        message: `已从表格「${parsedSheet.sheetName}」成功导入 ${parsedSheet.rows.length} 张发票`,
+        kind: 'rejected',
+        message: '发票登记不支持上传 Excel 表格，请上传 PDF、OFD 或图片电子发票（多张手工登记请点「批量录入」）',
       }
     }
 
-    // 2. Electronic invoice or image file (.pdf / .ofd / image)
+    // Electronic invoice or image file (.pdf / .ofd / image)
     const fileHash = createHash('sha256').update(data).digest('hex')
     const hashHit = findHardDuplicate(schoolUid, { fileHash })
     if (hashHit) {
@@ -1327,7 +1275,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
     const { sniff, merged } = await parseInvoiceBuffer(data, fileName)
     if (!sniff.isPdf && !sniff.isOfd && !sniff.isImage) {
-      return { fileName, kind: 'rejected', message: '仅支持上传 PDF、OFD、图片（PNG/JPG/BMP/WEBP）或发票登记 Excel 表格' }
+      return { fileName, kind: 'rejected', message: '仅支持上传 PDF、OFD 或图片（PNG/JPG/BMP/WEBP）电子发票' }
     }
 
     const mapped = mapParserFieldsToInvoice(merged.fields, merged as unknown as Record<string, unknown>)
