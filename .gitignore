@@ -47,3 +47,5 @@ Thumbs.db
 *.xlsx
 *.xlsm
 *.csv
+# 官方空白财政报账导入模板（仅表头与空行，不含任何真实业务数据）
+!vendor/reimbursement/fiscal-import-template.xlsx

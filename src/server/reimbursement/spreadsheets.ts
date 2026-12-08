@@ -510,7 +510,108 @@ export async function parseInvoiceRegistrationSpreadsheet(
 }
 
 // ---- 13-column fiscal direct payment import workbook export ----
-export async function buildFiscalImportXlsx(importRows: ReadonlyArray<Record<string, unknown>>): Promise<Buffer> {
+export async function validateFiscalImportTemplate(buffer: Buffer, fileName: string): Promise<{ sheetName: string; matchedHeaders: number }> {
+  if (!fileName.toLowerCase().endsWith('.xlsx')) {
+    throw new Error('请上传 .xlsx 格式的官方空白导入模板（如财政系统导出的是老 .xls 格式，请先用 Excel/WPS 另存为 .xlsx）')
+  }
+  const wb = new ExcelJS.Workbook()
+  await wb.xlsx.load(buffer as never)
+  const sheet = wb.worksheets[0]
+  if (!sheet) throw new Error('模板文件中没有工作表')
+  const headerRow = sheet.getRow(1)
+  const found = new Set<string>()
+  headerRow.eachCell({ includeEmpty: false }, cell => {
+    const text = cellToString(cell.value).trim()
+    if (text) found.add(text)
+  })
+  const required = ['*单位代码', '*单位名称', '*金额', '*收款账户名称', '*收款账户账号']
+  const missing = required.filter(h => !found.has(h))
+  if (missing.length) {
+    throw new Error(`模板第 1 行表头缺少必需列：${missing.join('、')}`)
+  }
+  const matchedHeaders = IMPORT_HEADERS.filter(h => found.has(h)).length
+  return { sheetName: sheet.name, matchedHeaders }
+}
+
+export async function buildFiscalImportXlsx(
+  importRows: ReadonlyArray<Record<string, unknown>>,
+  templateBuffer?: Buffer | null,
+): Promise<Buffer> {
+  if (templateBuffer && templateBuffer.length > 0) {
+    const wb = new ExcelJS.Workbook()
+    await wb.xlsx.load(templateBuffer as never)
+    const sheet = wb.worksheets[0]
+    if (sheet) {
+      const headerRow = sheet.getRow(1)
+      const colByHeader = new Map<string, number>()
+      headerRow.eachCell({ includeEmpty: false }, (cell, colNumber) => {
+        const text = cellToString(cell.value).trim()
+        if (text && !colByHeader.has(text)) colByHeader.set(text, colNumber)
+      })
+      if (colByHeader.size > 0) {
+        // Official fiscal templates often declare whole-column dataValidations like M2:M1048576, which ExcelJS expands
+        // into 1,048,575 individual entries and hangs on writeBuffer(). Compact them to the actual filled row range.
+        const sheetWithDv = sheet as ExcelJS.Worksheet & { dataValidations?: { model?: Record<string, unknown> } }
+        const dvModel = sheetWithDv.dataValidations?.model
+        if (dvModel && Object.keys(dvModel).length > 2000) {
+          const sampleByCol = new Map<string, unknown>()
+          for (const [addr, rule] of Object.entries(dvModel)) {
+            const colLetters = /^([A-Z]+)\d+$/i.exec(addr)?.[1]
+            if (colLetters && !sampleByCol.has(colLetters)) {
+              sampleByCol.set(colLetters, rule)
+            }
+          }
+          const compacted: Record<string, unknown> = {}
+          const maxDvRow = Math.max(50, importRows.length + 10)
+          for (const [colLetters, rule] of sampleByCol.entries()) {
+            for (let r = 2; r <= maxDvRow; r += 1) {
+              compacted[`${colLetters}${r}`] = rule
+            }
+          }
+          if (sheetWithDv.dataValidations) sheetWithDv.dataValidations.model = compacted
+        }
+        // Capture Row 2 styles (if template had a sample/blank styled row) before clearing existing data rows
+        const templateStyles = new Map<number, Partial<ExcelJS.Style>>()
+        if (sheet.rowCount >= 2) {
+          const sampleRow = sheet.getRow(2)
+          for (const colIdx of colByHeader.values()) {
+            const cell = sampleRow.getCell(colIdx)
+            if (cell.style && Object.keys(cell.style).length > 0) {
+              templateStyles.set(colIdx, JSON.parse(JSON.stringify(cell.style)) as Partial<ExcelJS.Style>)
+            }
+          }
+          // Remove all rows below header row so sample rows like ",,,,,,,,,,,,是" never linger
+          for (let r = sheet.rowCount; r >= 2; r -= 1) {
+            sheet.spliceRows(r, 1)
+          }
+        }
+        const textHeaders = new Set(['*单位代码', '*部门经济科目代码', '*收款账户账号'])
+        importRows.forEach((rowData, idx) => {
+          const targetRow = sheet.getRow(2 + idx)
+          for (const [header, colIdx] of colByHeader.entries()) {
+            const raw = rowData[header]
+            const cell = targetRow.getCell(colIdx)
+            const baseStyle = templateStyles.get(colIdx)
+            if (baseStyle) cell.style = JSON.parse(JSON.stringify(baseStyle)) as Partial<ExcelJS.Style>
+            if (header === '*金额') {
+              const num = typeof raw === 'number' ? raw : Number(raw ?? 0)
+              cell.value = Number.isFinite(num) ? Math.round(num * 100) / 100 : 0
+              if (!cell.numFmt) cell.numFmt = '#,##0.00'
+            } else if (textHeaders.has(header)) {
+              cell.value = raw === null || raw === undefined ? '' : String(raw)
+              cell.numFmt = '@'
+            } else {
+              cell.value = raw === null || raw === undefined ? '' : String(raw)
+            }
+          }
+          targetRow.commit()
+        })
+        const buf = await wb.xlsx.writeBuffer()
+        return Buffer.from(buf)
+      }
+    }
+  }
+
   const wb = new ExcelJS.Workbook()
   wb.creator = '服务中台'
   wb.created = new Date()

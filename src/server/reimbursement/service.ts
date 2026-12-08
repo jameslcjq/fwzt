@@ -2156,6 +2156,83 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     return getSettings(schoolUid)
   }
 
+  // ---- Official Fiscal Import Blank Template (.xlsx) ----
+  const TEMPLATE_SETTING_KEY = 'fiscalImportTemplateMeta'
+  const TEMPLATE_FILE_NAME = 'fiscal-import-template.xlsx'
+
+  function getFiscalImportTemplateInfo(schoolUid: string): {
+    configured: boolean
+    fileName?: string
+    sheetName?: string
+    uploadedAt?: string
+  } {
+    const dir = resolveSchoolStorageRoot(schoolUid)
+    if (!dir) return { configured: false }
+    const filePath = resolve(dir, TEMPLATE_FILE_NAME)
+    if (!existsSync(filePath)) return { configured: false }
+    const raw = db.prepare<[string, string], string>(
+      'SELECT value FROM fin_reimburse_settings WHERE school_uid = ? AND key = ?',
+    ).pluck().get(schoolUid, TEMPLATE_SETTING_KEY)
+    if (raw) {
+      try {
+        const meta = JSON.parse(raw) as { fileName?: string; sheetName?: string; uploadedAt?: string }
+        return { configured: true, ...meta }
+      } catch {
+        // fall through
+      }
+    }
+    return { configured: true, fileName: TEMPLATE_FILE_NAME }
+  }
+
+  function readBuiltinFiscalImportTemplateBuffer(): Buffer | null {
+    const candidates = [
+      join(__dirname, '..', '..', '..', 'vendor', 'reimbursement', TEMPLATE_FILE_NAME),
+      join(process.cwd(), 'vendor', 'reimbursement', TEMPLATE_FILE_NAME),
+    ]
+    for (const candidate of candidates) {
+      if (existsSync(candidate)) return readFileSync(candidate)
+    }
+    return null
+  }
+
+  function readFiscalImportTemplateBuffer(schoolUid: string): Buffer | null {
+    const dir = resolveSchoolStorageRoot(schoolUid)
+    if (dir) {
+      const filePath = resolve(dir, TEMPLATE_FILE_NAME)
+      if (existsSync(filePath)) return readFileSync(filePath)
+    }
+    return readBuiltinFiscalImportTemplateBuffer()
+  }
+
+  function saveFiscalImportTemplate(
+    schoolUid: string,
+    fileName: string,
+    sheetName: string,
+    data: Buffer,
+  ) {
+    const dir = resolveSchoolStorageRoot(schoolUid)
+    if (!dir) throw new Error('服务未配置附件存储目录，无法保存导入模板')
+    const filePath = resolve(dir, TEMPLATE_FILE_NAME)
+    writeFileSync(filePath, data)
+    const stamp = localText(now())
+    const meta = { fileName, sheetName, uploadedAt: stamp }
+    db.prepare(`
+      INSERT INTO fin_reimburse_settings (uid, school_uid, key, value, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (school_uid, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(randomUUID(), schoolUid, TEMPLATE_SETTING_KEY, JSON.stringify(meta), stamp)
+    return { configured: true, ...meta }
+  }
+
+  function deleteFiscalImportTemplate(schoolUid: string): void {
+    const dir = resolveSchoolStorageRoot(schoolUid)
+    if (dir) {
+      const filePath = resolve(dir, TEMPLATE_FILE_NAME)
+      if (existsSync(filePath)) unlinkSync(filePath)
+    }
+    db.prepare('DELETE FROM fin_reimburse_settings WHERE school_uid = ? AND key = ?').run(schoolUid, TEMPLATE_SETTING_KEY)
+  }
+
   return {
     syncFromLegacyInvoiceDb,
     listBankAccounts,
@@ -2188,6 +2265,10 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     revertBatch,
     getSettings,
     saveSettings,
+    getFiscalImportTemplateInfo,
+    readFiscalImportTemplateBuffer,
+    saveFiscalImportTemplate,
+    deleteFiscalImportTemplate,
   }
 }
 

@@ -10,6 +10,7 @@ import {
   handleReimburseError,
   reimburseDownload,
   reimburseRequest,
+  reimburseUpload,
   type BatchSummaryItem,
   type ReimburseInvoiceItem,
   type ReimbursePackage,
@@ -47,6 +48,8 @@ const monthOptions = ['01', '02', '03', '04', '05', '06', '07', '08', '09', '10'
 
 const filter = reactive({ year: currentYear, monthOnly: '', keyword: '' })
 const overviewSubTab = ref<'batches' | 'invoices'>('batches')
+const templateInputRef = ref<HTMLInputElement | null>(null)
+const templateInfo = reactive<{ configured: boolean; fileName?: string; sheetName?: string }>({ configured: false })
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -258,7 +261,59 @@ function resetFilters() {
   void run(loadBatchesAndDetail)
 }
 
+async function loadTemplateInfo() {
+  try {
+    const res = await reimburseRequest(props.schoolUid, 'import-template')
+    if (isRecord(res)) {
+      templateInfo.configured = Boolean(res.configured)
+      templateInfo.fileName = typeof res.fileName === 'string' ? res.fileName : undefined
+      templateInfo.sheetName = typeof res.sheetName === 'string' ? res.sheetName : undefined
+    }
+  } catch {
+    // non-fatal
+  }
+}
+
+function triggerTemplateUpload() {
+  templateInputRef.value?.click()
+}
+
+function onTemplateFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  void run(async () => {
+    const res = (await reimburseUpload(props.schoolUid, 'import-template', [file])) as {
+      fileName?: string
+      sheetName?: string
+    }
+    templateInfo.configured = true
+    templateInfo.fileName = res.fileName || file.name
+    templateInfo.sheetName = res.sheetName
+    notice.value = `已保存官方导入模板「${templateInfo.fileName}」，以后每次下载导入用表都会直接在该模板中填入数据。`
+  })
+}
+
+async function clearCustomTemplate() {
+  const ok = await confirmAction({
+    title: '恢复使用系统默认导入表？',
+    message: '清除已上传的官方模板后，将改回由系统自动生成 13 列标准导入表。',
+    confirm: '恢复默认',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    await reimburseRequest(props.schoolUid, 'import-template', { method: 'DELETE' })
+    templateInfo.configured = false
+    templateInfo.fileName = undefined
+    templateInfo.sheetName = undefined
+    notice.value = '已恢复系统默认导入表格式。'
+  })
+}
+
 onMounted(() => {
+  void loadTemplateInfo()
   void run(loadBatchesAndDetail)
 })
 </script>
@@ -298,11 +353,32 @@ onMounted(() => {
         <ElButton :disabled="busy" @click="resetFilters">重置为今年全年</ElButton>
       </div>
 
-      <div v-if="canWrite && checkedBatchNos.length > 0" class="rb-multi-print">
-        <span>已勾选 <b>{{ checkedBatchNos.length }}</b> 个批次</span>
-        <ElButton type="primary" plain :disabled="busy" @click="openContinuousVoucherPrint">
-          连打报销凭证（A4白纸一页双联 / 套打连打）
-        </ElButton>
+      <div class="rb-filter-right">
+        <div v-if="canWrite" class="rb-tpl-control">
+          <input
+            ref="templateInputRef"
+            type="file"
+            accept=".xlsx"
+            hidden
+            @change="onTemplateFileChange"
+          >
+          <span v-if="templateInfo.configured" class="rb-tpl-badge" :title="templateInfo.fileName">
+            已用官方模板：{{ templateInfo.fileName }}
+          </span>
+          <ElButton size="small" :disabled="busy" @click="triggerTemplateUpload">
+            {{ templateInfo.configured ? '更换官方导入模板' : '上传官方导入模板 (.xlsx)' }}
+          </ElButton>
+          <ElButton v-if="templateInfo.configured" size="small" link type="danger" :disabled="busy" @click="clearCustomTemplate">
+            恢复默认
+          </ElButton>
+        </div>
+
+        <div v-if="canWrite && checkedBatchNos.length > 0" class="rb-multi-print">
+          <span>已勾选 <b>{{ checkedBatchNos.length }}</b> 个批次</span>
+          <ElButton type="primary" plain :disabled="busy" @click="openContinuousVoucherPrint">
+            连打报销凭证（A4白纸一页双联 / 套打连打）
+          </ElButton>
+        </div>
       </div>
     </div>
 
@@ -478,19 +554,19 @@ onMounted(() => {
                         @change="toggleCheckBatch(b.batchNo, ($event.target as HTMLInputElement).checked)"
                       >
                     </td>
-                    <td>
-                      <button type="button" class="rb-link-btn mono strong" @click="selectBatch(b.batchNo)">
+                    <td class="nowrap">
+                      <button type="button" class="rb-link-btn mono strong nowrap" @click="selectBatch(b.batchNo)">
                         {{ b.batchNo }}
                       </button>
                     </td>
-                    <td class="mono">{{ b.date }}</td>
-                    <td>
+                    <td class="mono nowrap">{{ b.date }}</td>
+                    <td class="nowrap">
                       <span class="rb-kind-tag" :class="b.sourceKind">
                         {{ b.sourceKind === 'travel' ? '差旅报账' : '发票报账' }}
                       </span>
                     </td>
-                    <td>{{ b.count }} 笔</td>
-                    <td class="money strong">{{ formatCurrency(b.totalAmount) }}</td>
+                    <td class="nowrap">{{ b.count }} 笔</td>
+                    <td class="money strong nowrap">{{ formatCurrency(b.totalAmount) }}</td>
                     <td class="rb-row-btns">
                       <ElButton size="small" link type="primary" @click="selectBatch(b.batchNo)">查看明细</ElButton>
                       <template v-if="canWrite">
@@ -594,11 +670,14 @@ onMounted(() => {
 .rb-filter-bar { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: flex-end; gap: 0.75rem; }
 .rb-filter-inputs { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 0.6rem; }
 .rb-month-input { height: 32px; padding: 0 8px; border: 1px solid #dcdfe6; border-radius: 4px; font: inherit; }
+.rb-filter-right { display: flex; flex-wrap: wrap; align-items: center; gap: 0.75rem; }
+.rb-tpl-control { display: flex; flex-wrap: wrap; align-items: center; gap: 0.45rem; }
+.rb-tpl-badge { font-size: 0.8rem; color: #0f766e; background: #f0fdfa; border: 1px solid #99f6e4; border-radius: 6px; padding: 2px 8px; max-width: 240px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .rb-multi-print { display: flex; align-items: center; gap: 0.6rem; font-size: 0.9rem; }
 
 .rb-workbench {
   display: grid;
-  grid-template-columns: 290px 1fr;
+  grid-template-columns: 270px 1fr;
   gap: 1rem;
   min-height: 520px;
 }
@@ -700,11 +779,15 @@ onMounted(() => {
 .rb-batch-header h3 { margin: 0; font-size: 1.05rem; display: flex; align-items: center; gap: 8px; }
 .rb-sub { margin: 4px 0 0; font-size: 0.86rem; color: #64748b; }
 .rb-kind-tag {
+  display: inline-block;
   font-size: 0.76rem;
   padding: 2px 8px;
   border-radius: 999px;
   font-weight: 500;
+  white-space: nowrap;
 }
+.rb-table th { background: #f8fafc; font-weight: 600; color: #334155; white-space: nowrap; }
+.nowrap { white-space: nowrap; }
 .rb-kind-tag.invoice { background: #e0f2fe; color: #0369a1; }
 .rb-kind-tag.travel { background: #fef3c7; color: #b45309; }
 .rb-batch-actions { display: flex; flex-wrap: wrap; gap: 6px; }

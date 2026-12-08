@@ -8,6 +8,7 @@ import {
   exportSubjectsXlsx,
   parseBankAccountSpreadsheet,
   parseSubjectSpreadsheet,
+  validateFiscalImportTemplate,
 } from '../reimbursement/spreadsheets.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -468,10 +469,12 @@ export function createReimbursementRouter(
 
   router.get('/batches/:batchNo/import-xlsx', gate.requireSchool(batchManageRoles, sharedModules), async (request, response, next) => {
     try {
+      const schoolUid = access(response).school.schoolUid
       const batchNo = String(request.params.batchNo)
-      const report = service.getBatchReport(access(response).school.schoolUid, batchNo)
+      const report = service.getBatchReport(schoolUid, batchNo)
       if (!report) { response.status(404).json({ error: 'not_found', message: '未找到该报账批次报表' }); return }
-      const xlsx = await buildFiscalImportXlsx(report.importRows || [])
+      const templateBuf = service.readFiscalImportTemplateBuffer(schoolUid)
+      const xlsx = await buildFiscalImportXlsx(report.importRows || [], templateBuf)
       const filename = encodeURIComponent(`报账导入_${batchNo}.xlsx`)
       response
         .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -486,8 +489,10 @@ export function createReimbursementRouter(
     try {
       const body = object(request.body)
       if (!body || !Array.isArray(body.importRows)) { response.status(400).json({ error: 'invalid_body' }); return }
+      const schoolUid = access(response).school.schoolUid
       const batchNo = typeof body.batchNo === 'string' && body.batchNo.trim() ? body.batchNo.trim() : 'preview'
-      const xlsx = await buildFiscalImportXlsx(body.importRows as Record<string, unknown>[])
+      const templateBuf = service.readFiscalImportTemplateBuffer(schoolUid)
+      const xlsx = await buildFiscalImportXlsx(body.importRows as Record<string, unknown>[], templateBuf)
       const filename = encodeURIComponent(`报账导入_${batchNo}.xlsx`)
       response
         .set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
@@ -496,6 +501,27 @@ export function createReimbursementRouter(
     } catch (error) {
       next(error)
     }
+  })
+
+  // ---- Official Fiscal Import Blank Template (.xlsx) ----
+  router.get('/import-template', gate.requireSchool(sharedRoles, sharedModules), (_request, response) => {
+    response.json(service.getFiscalImportTemplateInfo(access(response).school.schoolUid))
+  })
+
+  router.post('/import-template', gate.requireSchool(batchManageRoles, sharedModules, true), async (request, response, next) => {
+    try {
+      const [file] = await readMultipartFiles(request, 5 * 1024 * 1024, 6 * 1024 * 1024)
+      const validated = await validateFiscalImportTemplate(file.data, file.name)
+      const info = service.saveFiscalImportTemplate(access(response).school.schoolUid, file.name, validated.sheetName, file.data)
+      response.json({ ...info, matchedHeaders: validated.matchedHeaders })
+    } catch (error) {
+      next(error)
+    }
+  })
+
+  router.delete('/import-template', gate.requireSchool(batchManageRoles, sharedModules, true), (_request, response) => {
+    service.deleteFiscalImportTemplate(access(response).school.schoolUid)
+    response.json({ configured: false })
   })
 
   router.post('/batches/:batchNo/revert', gate.requireSchool(batchManageRoles, sharedModules, true), (request, response) => {
