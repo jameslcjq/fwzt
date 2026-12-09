@@ -44,7 +44,7 @@ let paper: HTMLElement | undefined
 let groups: TemplateFieldGroup[] = []
 let drag:
   | {
-      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se'
+      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se' | 'marquee'
       pointer: number
       clientX: number
       clientY: number
@@ -52,6 +52,8 @@ let drag:
       startW: number
       startH: number
       scale: number
+      groupStarts?: Array<{ key: string; field: FieldAdjustment }>
+      marqueeBase?: string[]
     }
   | undefined
 
@@ -91,18 +93,23 @@ function renderPreview() {
     const style = document.createElement('style')
     style.textContent = props.previewCss + `
       :host {display:block;position:relative;background:white;width:${size.value.width}mm;height:${size.value.height}mm;}
-      .travel-print-root {display:block!important;position:relative!important;left:0!important;top:0!important;margin:0!important;}
+      .travel-print-root {display:block!important;position:relative!important;left:0!important;top:0!important;margin:0!important;pointer-events:auto;}
       .travel-print-root .print-page,.school-form {margin:0!important;height:${size.value.height}mm!important;overflow:visible!important;}
+      .travel-print-root * {pointer-events:none;}
       .travel-print-root td {overflow:visible!important;}
-      .tv-v {cursor:move;outline:1px dashed #6aa1c5;user-select:none;touch-action:none;}
-      [data-template-selected] {outline:2px solid #1767ae!important;background:#edf6ff;}
-      .vte-resize-handle {position:absolute;width:9px;height:9px;background:#1767ae;border:1.5px solid #fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.35);z-index:20;box-sizing:border-box;touch-action:none;}
+      .tv-v {cursor:move;outline:1px dashed #6aa1c5;user-select:none;touch-action:none;pointer-events:auto!important;}
+      .tv-v[data-template-placeholder] {pointer-events:none!important;}
+      .tv-v:not([data-template-output]) {position:relative;z-index:5;}
+      .tv-v[data-template-output] {z-index:10!important;}
+      [data-template-selected] {outline:2px solid #1767ae!important;background:#edf6ff;z-index:15!important;}
+      .vte-resize-handle {position:absolute;width:9px;height:9px;background:#1767ae;border:1.5px solid #fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.35);z-index:20;box-sizing:border-box;touch-action:none;pointer-events:auto!important;}
       .vte-resize-handle[data-resize="e"] {cursor:ew-resize;}
       .vte-resize-handle[data-resize="s"] {cursor:ns-resize;}
       .vte-resize-handle[data-resize="se"] {cursor:nwse-resize;}
       .vte-snap-guide {position:absolute;pointer-events:none;z-index:25;}
       .vte-snap-guide.is-x {top:0;bottom:0;width:0;border-left:1px dashed #ef4444;}
       .vte-snap-guide.is-y {left:0;right:0;height:0;border-top:1px dashed #ef4444;}
+      .vte-marquee {position:absolute;border:1.5px solid #2563eb;background:rgba(37,99,235,.12);pointer-events:none;z-index:26;box-sizing:border-box;}
       .vte-grid-overlay {position:absolute;inset:0;pointer-events:none;z-index:1;background-image:linear-gradient(to right, rgba(37,99,235,.14) 1px, transparent 1px),linear-gradient(to bottom, rgba(37,99,235,.14) 1px, transparent 1px);background-size:5mm 5mm;}
       .vte-bottom-image {position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;}
       :host(.vte-with-image) .print-page,:host(.vte-with-image) .school-form {background:transparent!important;}
@@ -422,6 +429,19 @@ function measureGroupBoxMm(key: string): { w: number; h: number } {
   }
 }
 
+function renderMarquee(rect: { left: number; top: number; width: number; height: number } | null) {
+  if (!shadow) return
+  shadow.querySelector('.vte-marquee')?.remove()
+  if (!rect || (rect.width < 1 && rect.height < 1)) return
+  const box = document.createElement('div')
+  box.className = 'vte-marquee'
+  box.style.left = `${rect.left}mm`
+  box.style.top = `${rect.top}mm`
+  box.style.width = `${rect.width}mm`
+  box.style.height = `${rect.height}mm`
+  shadow.appendChild(box)
+}
+
 function startDrag(event: Event) {
   const pointer = event as PointerEvent
   if (busy.value || pointer.button !== 0 || !host.value) return
@@ -452,7 +472,33 @@ function startDrag(event: Event) {
   }
 
   const target = path.find(node => node instanceof HTMLElement && node.classList.contains('tv-v')) as HTMLElement | undefined
-  if (!target) return
+  if (!target) {
+    // Empty paper space: start rubber-band marquee selection
+    pointer.preventDefault()
+    const hostRect = host.value.getBoundingClientRect()
+    const scale = hostRect.width / (size.value.width * MM_PX)
+    if (!scale) return
+    const startX = (pointer.clientX - hostRect.left) / (MM_PX * scale)
+    const startY = (pointer.clientY - hostRect.top) / (MM_PX * scale)
+    const keepBase = pointer.ctrlKey || pointer.metaKey ? [...selectedIds.value] : []
+    if (!keepBase.length) select('')
+    drag = {
+      kind: 'marquee',
+      pointer: pointer.pointerId,
+      clientX: pointer.clientX,
+      clientY: pointer.clientY,
+      field: defaultFieldAdjustment(),
+      startW: startX,
+      startH: startY,
+      scale,
+      marqueeBase: keepBase,
+    }
+    window.addEventListener('pointermove', moveDrag)
+    window.addEventListener('pointerup', stopDrag)
+    window.addEventListener('pointercancel', stopDrag)
+    window.addEventListener('blur', stopDrag)
+    return
+  }
   const key = target.getAttribute('data-template-output') || groups.find(group => group.values.includes(target))?.key
   if (!key) return
   if (pointer.ctrlKey || pointer.metaKey) {
@@ -460,9 +506,17 @@ function startDrag(event: Event) {
     toggleSelect(key)
     return
   }
-  select(key)
+  if (selectedIds.value.length >= 2 && selectedIds.value.includes(key)) {
+    selected.value = key
+  } else {
+    select(key)
+  }
   pointer.preventDefault()
   const measured = measureBoxMm(key)
+  const groupStarts =
+    selectedIds.value.length >= 2
+      ? selectedIds.value.map(k => ({ key: k, field: { ...(draft.value.forms[active.value].fields[k] || defaultFieldAdjustment()) } }))
+      : undefined
   drag = {
     kind: 'move',
     pointer: pointer.pointerId,
@@ -472,6 +526,7 @@ function startDrag(event: Event) {
     startW: measured?.left ?? 0,
     startH: measured?.top ?? 0,
     scale: host.value.getBoundingClientRect().width / (size.value.width * MM_PX),
+    groupStarts,
   }
   window.addEventListener('pointermove', moveDrag)
   window.addEventListener('pointerup', stopDrag)
@@ -481,9 +536,42 @@ function startDrag(event: Event) {
 
 function moveDrag(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return
+  if (drag.kind === 'marquee' && host.value) {
+    const hostRect = host.value.getBoundingClientRect()
+    const curX = Math.max(0, Math.min(size.value.width, (event.clientX - hostRect.left) / (MM_PX * drag.scale)))
+    const curY = Math.max(0, Math.min(size.value.height, (event.clientY - hostRect.top) / (MM_PX * drag.scale)))
+    const left = Math.min(drag.startW, curX)
+    const top = Math.min(drag.startH, curY)
+    const width = Math.abs(curX - drag.startW)
+    const height = Math.abs(curY - drag.startH)
+    renderMarquee({ left, top, width, height })
+    if (width >= 1.5 || height >= 1.5) {
+      const hits: string[] = []
+      for (const g of groups) {
+        const b = measureBoxMm(g.key)
+        if (b && b.left < left + width && b.left + b.width > left && b.top < top + height && b.top + b.height > top) {
+          hits.push(g.key)
+        }
+      }
+      const merged = [...new Set([...(drag.marqueeBase ?? []), ...hits])]
+      selectedIds.value = merged
+      selected.value = merged[0] || ''
+      selectedDefaults.value = selected.value ? measureDefaultMetrics(selected.value) : { fontPt: null, widthMm: null, heightMm: null }
+      highlight()
+    }
+    return
+  }
   const dxMm = (event.clientX - drag.clientX) / (MM_PX * drag.scale)
   const dyMm = (event.clientY - drag.clientY) / (MM_PX * drag.scale)
   if (drag.kind === 'move') {
+    if (drag.groupStarts && drag.groupStarts.length >= 2) {
+      renderSnapGuides([])
+      for (const entry of drag.groupStarts) {
+        setFieldByKey(entry.key, moveTemplateField(entry.field, dxMm, dyMm), false)
+      }
+      renderAdjustments()
+      return
+    }
     let nextField = moveTemplateField(drag.field, dxMm, dyMm)
     if (!event.altKey && selected.value) {
       const curBox = measureBoxMm(selected.value)
@@ -525,6 +613,7 @@ function moveDrag(event: PointerEvent) {
 function stopDrag() {
   drag = undefined
   renderSnapGuides([])
+  renderMarquee(null)
   window.removeEventListener('pointermove', moveDrag)
   window.removeEventListener('pointerup', stopDrag)
   window.removeEventListener('pointercancel', stopDrag)
@@ -707,7 +796,7 @@ async function uploadBackground(event: Event) {
             <ElButton size="small" link @click="select(selected)">取消多选</ElButton>
           </div>
 
-          <p class="template-note">拖动蓝框自动吸附对齐（按住 Alt 暂时关闭吸附）；按住 Ctrl 点击可多选批量对齐；方向键微调 0.5mm（Shift+方向键 0.1mm）。</p>
+          <p class="template-note">在空白处按住鼠标可拉框多选（或按住 Ctrl 点选），选中多个后可一起拖动、对齐、分布、统一改字号与宽高；方向键微调 0.5mm（Shift+方向键 0.1mm）。</p>
           <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
           <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
 

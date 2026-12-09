@@ -193,8 +193,12 @@ function title(app: TravelPrintApplication, settings: TravelPrintSchoolSettings,
 }
 
 function metadata(app: TravelPrintApplication) {
-  const date = String(app.created_at || '').slice(0, 10).replace(/^(\d{4})-(\d{2})-(\d{2})$/, '$1 年 $2 月 $3 日')
-  return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>${esc(date)}</span><span>报销形式：现　　银</span></div>`
+  const raw = String(app.created_at || '').slice(0, 10)
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw)
+  const dateHtml = m
+    ? `${v(m[1])} 年 ${v(m[2])} 月 ${v(m[3])} 日`
+    : v(esc(raw))
+  return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>${dateHtml}</span><span>报销形式：现　　银</span></div>`
 }
 
 function expense(app: TravelPrintApplication, settings: TravelPrintSchoolSettings, lines: TravelPrintTripLine[], page: number, pages: number): string {
@@ -230,7 +234,7 @@ function expense(app: TravelPrintApplication, settings: TravelPrintSchoolSetting
 function audit(app: TravelPrintApplication, settings: TravelPrintSchoolSettings): string {
   const lines = app.lines || []
   const purpose = [...new Set(lines.map(line => line.purpose).filter(Boolean))].join('；')
-  return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${esc(String(app.created_at || '').slice(0, 10))}</div>
+  return `<section class="school-form"><h1>${title(app, settings, '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">${v(esc(String(app.created_at || '').slice(0, 10)))}</div>
     <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vFit(settings.reimbursementSubject, FIT.auditSubject, FIT_PT.audit, { dx: 10.56, minPt: MIN_PT })}</td></tr>
     <tr><td>报销金额：大写　${vFit(rmbUpper(num(app.total_amount)), FIT.auditAmount, FIT_PT.audit, { dx: 2.13, minPt: MIN_PT })}</td><td>小写　${vFit(num(app.total_amount).toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 22.13, minPt: MIN_PT })}</td></tr>
     <tr><td>单据　　　张</td><td>附件　　　张</td></tr>

@@ -615,7 +615,7 @@ function bxFormHtml(form: BxForm, settingsSource: Record<string, TravelPrintScho
       <div class="bx-title">${esc(settings.reimbursementTitle || '差旅费报销单')}</div>
       <div class="bx-info">
         <span class="bx-info-name">出差人员姓名：${vAt(esc(form.app.applicant_name), 15.95, -18.2)}</span>
-        <span class="bx-info-date">${today.y}<span class="bx-date-gap"> 年 </span>${today.m}<span class="bx-date-gap"> 月 </span>${today.d}<span class="bx-date-gap"> 日 </span>填报</span>
+        <span class="bx-info-date">${v(today.y)}<span class="bx-date-gap"> 年 </span>${v(today.m)}<span class="bx-date-gap"> 月 </span>${v(today.d)}<span class="bx-date-gap"> 日 </span>填报</span>
         <span class="bx-info-attach">附件　　　张</span>
       </div>
       <table class="bx-table">

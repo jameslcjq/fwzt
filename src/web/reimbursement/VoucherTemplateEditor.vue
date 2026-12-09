@@ -41,6 +41,7 @@ const draft = ref<VoucherFieldTemplate>(emptyVoucherFieldTemplate())
 const selected = ref('')
 const selectedIds = ref<string[]>([])
 const snapGuides = ref<SnapGuide[]>([])
+const marquee = ref<{ left: number; top: number; width: number; height: number } | null>(null)
 const showGrid = ref(false)
 const bgOpacity = ref(100)
 const search = ref('')
@@ -53,7 +54,7 @@ const paperRef = ref<HTMLElement | null>(null)
 
 let drag:
   | {
-      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se'
+      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se' | 'marquee'
       pointer: number
       clientX: number
       clientY: number
@@ -62,6 +63,8 @@ let drag:
       startW: number
       startH: number
       pxPerMm: number
+      groupStarts?: Array<{ id: string; x: number; y: number }>
+      marqueeBase?: string[]
     }
   | undefined
 
@@ -355,6 +358,35 @@ function setAlign(event: Event) {
   }
 }
 
+function startMarquee(event: PointerEvent) {
+  if (busy.value || event.button !== 0 || !paperRef.value) return
+  event.preventDefault()
+  const rect = paperRef.value.getBoundingClientRect()
+  const pxPerMm = rect.width / PAPER_WIDTH_MM
+  if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return
+  const startX = (event.clientX - rect.left) / pxPerMm
+  const startY = (event.clientY - rect.top) / pxPerMm
+  const keepBase = event.ctrlKey || event.metaKey ? [...selectedIds.value] : []
+  if (!keepBase.length) selectSingle('')
+  marquee.value = { left: startX, top: startY, width: 0, height: 0 }
+  drag = {
+    kind: 'marquee',
+    pointer: event.pointerId,
+    clientX: event.clientX,
+    clientY: event.clientY,
+    startX,
+    startY,
+    startW: 0,
+    startH: 0,
+    pxPerMm,
+    marqueeBase: keepBase,
+  }
+  window.addEventListener('pointermove', moveDrag)
+  window.addEventListener('pointerup', stopDrag)
+  window.addEventListener('pointercancel', stopDrag)
+  window.addEventListener('blur', stopDrag)
+}
+
 function startPointerOp(
   itemId: string,
   kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se',
@@ -369,13 +401,25 @@ function startPointerOp(
     toggleSelect(itemId, true)
     return
   }
-  selectSingle(itemId)
+  // Keep multi-selection intact when dragging an already-selected item
+  if (kind === 'move' && selectedIds.value.length >= 2 && selectedIds.value.includes(itemId)) {
+    selected.value = itemId
+  } else {
+    selectSingle(itemId)
+  }
   event.preventDefault()
   event.stopPropagation()
   const rect = paperRef.value.getBoundingClientRect()
   const pxPerMm = rect.width / PAPER_WIDTH_MM
   if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return
   const current = draft.value.fields[itemId] || defaultVoucherFieldAdjustment()
+  const groupStarts =
+    kind === 'move' && selectedIds.value.length >= 2
+      ? selectedIds.value.map(id => {
+          const adj = draft.value.fields[id] || defaultVoucherFieldAdjustment()
+          return { id, x: adj.x, y: adj.y }
+        })
+      : undefined
   drag = {
     kind,
     pointer: event.pointerId,
@@ -386,6 +430,7 @@ function startPointerOp(
     startW: current.widthMm ?? Math.round(pxToTemplateMm(item.width) * 10) / 10,
     startH: current.heightMm ?? Math.round(pxToTemplateMm(item.height) * 10) / 10,
     pxPerMm,
+    groupStarts,
   }
   window.addEventListener('pointermove', moveDrag)
   window.addEventListener('pointerup', stopDrag)
@@ -395,9 +440,41 @@ function startPointerOp(
 
 function moveDrag(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return
+  if (drag.kind === 'marquee' && paperRef.value) {
+    const rect = paperRef.value.getBoundingClientRect()
+    const curX = Math.max(0, Math.min(PAPER_WIDTH_MM, (event.clientX - rect.left) / drag.pxPerMm))
+    const curY = Math.max(0, Math.min(PAPER_HEIGHT_MM, (event.clientY - rect.top) / drag.pxPerMm))
+    const left = Math.min(drag.startX, curX)
+    const top = Math.min(drag.startY, curY)
+    const width = Math.abs(curX - drag.startX)
+    const height = Math.abs(curY - drag.startY)
+    marquee.value = { left, top, width, height }
+    if (width >= 1.5 || height >= 1.5) {
+      const hits = orderedItems.value
+        .filter(it => {
+          const b = boxMmOf(it)
+          return b.left < left + width && b.left + b.width > left && b.top < top + height && b.top + b.height > top
+        })
+        .map(it => it.id)
+      const merged = [...new Set([...(drag.marqueeBase ?? []), ...hits])]
+      selectedIds.value = merged
+      selected.value = merged[0] || ''
+    }
+    return
+  }
   const dxMm = (event.clientX - drag.clientX) / drag.pxPerMm
   const dyMm = (event.clientY - drag.clientY) / drag.pxPerMm
   if (drag.kind === 'move') {
+    if (drag.groupStarts && drag.groupStarts.length >= 2) {
+      snapGuides.value = []
+      for (const entry of drag.groupStarts) {
+        setFieldById(entry.id, {
+          x: Math.round(Math.max(-50, Math.min(50, entry.x + dxMm)) * 10) / 10,
+          y: Math.round(Math.max(-50, Math.min(50, entry.y + dyMm)) * 10) / 10,
+        })
+      }
+      return
+    }
     let nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
     let nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
     const curItem = selectedItem.value
@@ -434,6 +511,7 @@ function moveDrag(event: PointerEvent) {
 function stopDrag() {
   drag = undefined
   snapGuides.value = []
+  marquee.value = null
   window.removeEventListener('pointermove', moveDrag)
   window.removeEventListener('pointerup', stopDrag)
   window.removeEventListener('pointercancel', stopDrag)
@@ -609,7 +687,7 @@ async function handleClose() {
           </div>
 
           <p class="template-note">
-            拖动蓝框自动吸附对齐（按住 Alt 暂时关闭吸附）；按住 Ctrl 点击可多选批量对齐；方向键微调 0.5mm（Shift+方向键 0.1mm）。仅对「预印凭证纸套打」生效。
+            在空白处按住鼠标可拉框多选（或按住 Ctrl 点选），选中多个后可一起拖动、对齐、分布、统一改字号与宽高；方向键微调 0.5mm（Shift+方向键 0.1mm）。
           </p>
           <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
           <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
@@ -633,7 +711,7 @@ async function handleClose() {
                     transform: `scale(${zoom / 100})`,
                     fontFamily: fontCss,
                   }"
-                  @pointerdown.self="selectSingle('')"
+                  @pointerdown.self="startMarquee"
                 >
                   <img
                     class="voucher-bg-img"
@@ -641,6 +719,16 @@ async function handleClose() {
                     alt=""
                     :style="{ opacity: bgOpacity / 100 }"
                   >
+                  <div
+                    v-if="marquee && (marquee.width >= 1 || marquee.height >= 1)"
+                    class="vte-marquee"
+                    :style="{
+                      left: `${marquee.left}mm`,
+                      top: `${marquee.top}mm`,
+                      width: `${marquee.width}mm`,
+                      height: `${marquee.height}mm`,
+                    }"
+                  />
                   <div
                     v-for="(g, idx) in snapGuides"
                     :key="idx"
@@ -903,6 +991,14 @@ async function handleClose() {
   right: 0;
   height: 0;
   border-top: 1px dashed #ef4444;
+}
+.vte-marquee {
+  position: absolute;
+  border: 1.5px solid #2563eb;
+  background: rgba(37, 99, 235, 0.12);
+  pointer-events: none;
+  z-index: 6;
+  box-sizing: border-box;
 }
 .multi-align-bar {
   display: flex;
