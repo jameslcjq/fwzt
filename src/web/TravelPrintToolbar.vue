@@ -385,6 +385,18 @@ function datePartsOf(value?: string): { y: number; m: number; d: number } | null
   return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) }
 }
 
+/** 出差申请日期：出差开始日期的前一个工作日（遇周六/周日自动再往前顺延到周五）。 */
+function previousWorkdayParts(value?: string): { y: number; m: number; d: number } | null {
+  const p = datePartsOf(value)
+  if (!p) return null
+  const dt = new Date(p.y, p.m - 1, p.d)
+  dt.setDate(dt.getDate() - 1)
+  while (dt.getDay() === 0 || dt.getDay() === 6) {
+    dt.setDate(dt.getDate() - 1)
+  }
+  return { y: dt.getFullYear(), m: dt.getMonth() + 1, d: dt.getDate() }
+}
+
 function todayParts(): { y: number; m: number; d: number } {
   const d = new Date()
   return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() }
@@ -448,7 +460,7 @@ function approvalHalfHtml(app: TravelPrintApplication, settingsSource: Record<st
   const fp = datePartsOf(first?.travel_date)
   const lp = datePartsOf(endDates.at(-1)) || fp
   const purposes = [...new Set(lines.map(l => String(l.purpose || '').trim()).filter(Boolean))]
-  const applyParts = datePartsOf(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
+  const applyParts = previousWorkdayParts(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
   const routeCell = (line: TravelPrintTripLine | null): string =>
     line

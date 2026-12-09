@@ -134,7 +134,19 @@ export function collectTemplateFields(root: HTMLElement): TemplateFieldGroup[] {
         if (previous && !previous.querySelector('.tv-v')) label = (previous.textContent || '').replace(/\s+/g, '').slice(0, 20)
         if (!label) label = `第 ${Array.from(row.parentElement!.children).indexOf(row) + 1} 行 · 第 ${index + 1} 格`
       }
-      groups.push({ key: fieldPath(element, page), label: label || '填写内容', element, values, page })
+      const baseLabel = label || '填写内容'
+      if (values.length <= 1) {
+        groups.push({ key: fieldPath(element, page), label: baseLabel, element, values, page })
+      } else {
+        const isRouteRow = Boolean(row?.classList.contains('sp-r-route'))
+        values.forEach((value, idx) => {
+          const subLabel =
+            isRouteRow && values.length === 2
+              ? (idx === 0 ? '出差地点 · 起点' : '出差地点 · 至点')
+              : `${baseLabel} · 第 ${idx + 1} 项`
+          groups.push({ key: fieldPath(value, page), label: subLabel, element, values: [value], page })
+        })
+      }
     }
   }
   return groups
@@ -162,7 +174,7 @@ export function applyTravelTemplate(root: HTMLElement, template: TravelFieldTemp
     const row = group.element.closest('tr')
     const rowIndex = row ? rows.indexOf(row) : -1
     const rowShift = rowIndex > 0 ? rowIndex * (template.rowGapMm || 0) : 0
-    const saved = template.fields[group.key]
+    const saved = template.fields[group.key] ?? template.fields[fieldPath(group.element, group.page)]
     const adjustment = saved || (rowShift ? defaultFieldAdjustment() : undefined)
     if (!adjustment) continue
     const pageRect = group.page.getBoundingClientRect()

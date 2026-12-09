@@ -2,6 +2,7 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { confirmAction } from './dialog'
+import { computeSnap, type BoxMm, type SnapGuide } from './template-snap'
 import {
   applyTravelTemplate, collectTemplateFields, defaultFieldAdjustment, emptyTravelTemplates,
   moveTemplateField, parseTravelTemplates, MM_PX, TRAVEL_TEMPLATE_TYPES,
@@ -27,6 +28,9 @@ const labels: Record<TravelTemplateType, string> = {
 const draft = ref(emptyTravelTemplates())
 const active = ref<TravelTemplateType>('approval')
 const selected = ref('')
+const selectedIds = ref<string[]>([])
+const showGrid = ref(false)
+const bgOpacity = ref(100)
 const fields = ref<Array<{ key: string; label: string; value: string }>>([])
 const host = ref<HTMLElement>()
 const dirty = ref(false)
@@ -56,16 +60,23 @@ const filteredFields = computed(() => fields.value.filter(field => `${field.labe
 const size = computed(() => active.value.startsWith('school') ? { width: 225, height: 135 } : { width: 230, height: 140 })
 
 watch(() => props.modelValue, async visible => {
-  if (!visible) { stopDrag(); return }
+  if (!visible) {
+    stopDrag()
+    window.removeEventListener('keydown', onKeyDown)
+    return
+  }
   draft.value = parseTravelTemplates(props.templates)
   dirty.value = false
   error.value = ''
   statusNotice.value = ''
   selected.value = ''
+  selectedIds.value = []
+  window.addEventListener('keydown', onKeyDown)
   await nextTick()
   renderPreview()
 })
-watch(active, async () => { selected.value = ''; search.value = ''; stopDrag(); await nextTick(); renderPreview() })
+watch(active, async () => { selected.value = ''; selectedIds.value = []; search.value = ''; stopDrag(); await nextTick(); renderPreview() })
+watch([showGrid, bgOpacity], () => { renderAdjustments() })
 
 function renderPreview() {
   if (!props.modelValue || !host.value) return
@@ -84,10 +95,14 @@ function renderPreview() {
       .vte-resize-handle[data-resize="e"] {cursor:ew-resize;}
       .vte-resize-handle[data-resize="s"] {cursor:ns-resize;}
       .vte-resize-handle[data-resize="se"] {cursor:nwse-resize;}
+      .vte-snap-guide {position:absolute;pointer-events:none;z-index:25;}
+      .vte-snap-guide.is-x {top:0;bottom:0;width:0;border-left:1px dashed #ef4444;}
+      .vte-snap-guide.is-y {left:0;right:0;height:0;border-top:1px dashed #ef4444;}
+      .vte-grid-overlay {position:absolute;inset:0;pointer-events:none;z-index:1;background-image:linear-gradient(to right, rgba(37,99,235,.14) 1px, transparent 1px),linear-gradient(to bottom, rgba(37,99,235,.14) 1px, transparent 1px);background-size:5mm 5mm;}
       .vte-bottom-image {position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;}
       :host(.vte-with-image) .print-page,:host(.vte-with-image) .school-form {background:transparent!important;}
       :host(.vte-with-image) .travel-print-root * {visibility:hidden;}
-      :host(.vte-with-image) .travel-print-root .tv-v, :host(.vte-with-image) .travel-print-root .vte-resize-handle {visibility:visible;}
+      :host(.vte-with-image) .travel-print-root .tv-v, :host(.vte-with-image) .travel-print-root .vte-resize-handle, :host(.vte-with-image) .travel-print-root .vte-snap-guide {visibility:visible;}
     `
     shadow.append(style)
     const content = document.createElement('div')
@@ -111,6 +126,7 @@ function renderAdjustments() {
   if (!paper || !shadow) return
   applyTravelTemplate(paper, draft.value.forms[active.value])
   shadow.querySelector('.vte-bottom-image')?.remove()
+  shadow.querySelector('.vte-grid-overlay')?.remove()
   const background = draft.value.forms[active.value].background
   host.value?.classList.toggle('vte-with-image', !!background)
   if (background) {
@@ -118,20 +134,44 @@ function renderAdjustments() {
     image.className = 'vte-bottom-image'
     image.alt = '仅预览的空白单据底图'
     image.src = background
+    image.style.opacity = String(bgOpacity.value / 100)
     shadow.insertBefore(image, paper.parentElement)
   }
+  if (showGrid.value) {
+    const grid = document.createElement('div')
+    grid.className = 'vte-grid-overlay'
+    shadow.appendChild(grid)
+  }
   highlight()
+}
+
+function renderSnapGuides(guides: readonly SnapGuide[]) {
+  if (!shadow) return
+  shadow.querySelectorAll('.vte-snap-guide').forEach(el => el.remove())
+  for (const g of guides) {
+    const line = document.createElement('div')
+    line.className = `vte-snap-guide ${g.axis === 'x' ? 'is-x' : 'is-y'}`
+    if (g.axis === 'x') line.style.left = `${g.posMm}mm`
+    else line.style.top = `${g.posMm}mm`
+    shadow.appendChild(line)
+  }
 }
 
 function highlight() {
   if (!paper) return
   paper.querySelectorAll('[data-template-selected]').forEach(element => element.removeAttribute('data-template-selected'))
   paper.querySelectorAll('.vte-resize-handle').forEach(handle => handle.remove())
+  for (const key of selectedIds.value) {
+    const g = groups.find(item => item.key === key)
+    if (!g) continue
+    const outs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(el => el.getAttribute('data-template-output') === g.key)
+    for (const el of outs.length ? outs : g.values) el.setAttribute('data-template-selected', '')
+  }
+  if (selectedIds.value.length !== 1) return
   const group = groups.find(item => item.key === selected.value)
   if (!group) return
   const outputs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(element => element.getAttribute('data-template-output') === group.key)
   const targets = outputs.length ? outputs : group.values
-  for (const element of targets) element.setAttribute('data-template-selected', '')
 
   // Place E / S / SE drag-resize handles around the selected target bounding box
   const pageRect = group.page.getBoundingClientRect()
@@ -161,13 +201,99 @@ function highlight() {
   }
 }
 
-function select(key: string) { selected.value = key; highlight() }
+function select(key: string) {
+  selected.value = key
+  selectedIds.value = key ? [key] : []
+  highlight()
+}
 
-function setField(patch: Partial<FieldAdjustment>) {
-  if (!selected.value || busy.value) return
-  draft.value.forms[active.value].fields[selected.value] = { ...adjustment.value, ...patch }
+function toggleSelect(key: string) {
+  if (selectedIds.value.includes(key)) {
+    if (selectedIds.value.length > 1) {
+      selectedIds.value = selectedIds.value.filter(k => k !== key)
+      selected.value = selectedIds.value[0] || ''
+    }
+  } else {
+    selectedIds.value = [...selectedIds.value, key]
+    if (!selected.value) selected.value = key
+  }
+  highlight()
+}
+
+function setFieldByKey(key: string, patch: Partial<FieldAdjustment>, rerender = true) {
+  if (!key || busy.value) return
+  const base = draft.value.forms[active.value].fields[key] || defaultFieldAdjustment()
+  draft.value.forms[active.value].fields[key] = { ...base, ...patch }
   dirty.value = true
   statusNotice.value = ''
+  if (rerender) renderAdjustments()
+}
+
+function setField(patch: Partial<FieldAdjustment>) {
+  setFieldByKey(selected.value, patch, true)
+}
+
+function measureBoxMm(key: string): BoxMm | null {
+  const group = groups.find(item => item.key === key)
+  if (!group || !paper || !host.value) return null
+  const outputs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(el => el.getAttribute('data-template-output') === key)
+  const targets = outputs.length ? outputs : group.values
+  if (!targets.length) return null
+  const hostRect = host.value.getBoundingClientRect()
+  const scale = hostRect.width / (size.value.width * MM_PX)
+  if (!scale) return null
+  const rects = targets.map(el => el.getBoundingClientRect())
+  const left = (Math.min(...rects.map(r => r.left)) - hostRect.left) / (MM_PX * scale)
+  const top = (Math.min(...rects.map(r => r.top)) - hostRect.top) / (MM_PX * scale)
+  const right = (Math.max(...rects.map(r => r.right)) - hostRect.left) / (MM_PX * scale)
+  const bottom = (Math.max(...rects.map(r => r.bottom)) - hostRect.top) / (MM_PX * scale)
+  return { id: key, left, top, width: Math.max(2, right - left), height: Math.max(2, bottom - top) }
+}
+
+function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
+  if (selectedIds.value.length < 2 || busy.value) return
+  const anchorKey = selectedIds.value[0]
+  const anchorBox = measureBoxMm(anchorKey)
+  if (!anchorBox) return
+  const anchorAdj = draft.value.forms[active.value].fields[anchorKey] || defaultFieldAdjustment()
+  for (const key of selectedIds.value.slice(1)) {
+    const box = measureBoxMm(key)
+    if (!box) continue
+    const cur = draft.value.forms[active.value].fields[key] || defaultFieldAdjustment()
+    if (action === 'left') {
+      const nextX = Math.round(Math.max(-50, Math.min(50, cur.x + (anchorBox.left - box.left))) * 10) / 10
+      setFieldByKey(key, { x: nextX }, false)
+    } else if (action === 'top') {
+      const nextY = Math.round(Math.max(-50, Math.min(50, cur.y + (anchorBox.top - box.top))) * 10) / 10
+      setFieldByKey(key, { y: nextY }, false)
+    } else if (action === 'width') {
+      setFieldByKey(key, { widthMm: Math.round(anchorBox.width * 10) / 10 }, false)
+    } else if (action === 'height') {
+      setFieldByKey(key, { heightMm: Math.round(anchorBox.height * 10) / 10 }, false)
+    } else if (action === 'font') {
+      setFieldByKey(key, { fontPt: anchorAdj.fontPt }, false)
+    }
+  }
+  renderAdjustments()
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (!props.modelValue || busy.value || !selectedIds.value.length) return
+  const tag = (event.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  const step = event.shiftKey ? 0.1 : 0.5
+  let dx = 0
+  let dy = 0
+  if (event.key === 'ArrowLeft') dx = -step
+  else if (event.key === 'ArrowRight') dx = step
+  else if (event.key === 'ArrowUp') dy = -step
+  else if (event.key === 'ArrowDown') dy = step
+  else return
+  event.preventDefault()
+  for (const key of selectedIds.value) {
+    const cur = draft.value.forms[active.value].fields[key] || defaultFieldAdjustment()
+    setFieldByKey(key, moveTemplateField(cur, dx, dy), false)
+  }
   renderAdjustments()
 }
 
@@ -250,16 +376,22 @@ function startDrag(event: Event) {
   if (!target) return
   const key = target.getAttribute('data-template-output') || groups.find(group => group.values.includes(target))?.key
   if (!key) return
+  if (pointer.ctrlKey || pointer.metaKey) {
+    pointer.preventDefault()
+    toggleSelect(key)
+    return
+  }
   select(key)
   pointer.preventDefault()
+  const measured = measureBoxMm(key)
   drag = {
     kind: 'move',
     pointer: pointer.pointerId,
     clientX: pointer.clientX,
     clientY: pointer.clientY,
     field: { ...adjustment.value },
-    startW: 0,
-    startH: 0,
+    startW: measured?.left ?? 0,
+    startH: measured?.top ?? 0,
     scale: host.value.getBoundingClientRect().width / (size.value.width * MM_PX),
   }
   window.addEventListener('pointermove', moveDrag)
@@ -273,9 +405,34 @@ function moveDrag(event: PointerEvent) {
   const dxMm = (event.clientX - drag.clientX) / (MM_PX * drag.scale)
   const dyMm = (event.clientY - drag.clientY) / (MM_PX * drag.scale)
   if (drag.kind === 'move') {
-    setField(moveTemplateField(drag.field, dxMm, dyMm))
+    let nextField = moveTemplateField(drag.field, dxMm, dyMm)
+    if (!event.altKey && selected.value) {
+      const curBox = measureBoxMm(selected.value)
+      if (curBox) {
+        const others = groups
+          .map(g => g.key)
+          .filter(k => k !== selected.value)
+          .map(measureBoxMm)
+          .filter((b): b is BoxMm => b !== null)
+        const candidate: BoxMm = {
+          id: selected.value,
+          left: drag.startW + (nextField.x - drag.field.x),
+          top: drag.startH + (nextField.y - drag.field.y),
+          width: curBox.width,
+          height: curBox.height,
+        }
+        const snapped = computeSnap(candidate, others, 1.0)
+        nextField = moveTemplateField(nextField, snapped.dx, snapped.dy)
+        setField(nextField)
+        renderSnapGuides(snapped.guides)
+        return
+      }
+    }
+    renderSnapGuides([])
+    setField(nextField)
     return
   }
+  renderSnapGuides([])
   const patch: Partial<FieldAdjustment> = {}
   if (drag.kind === 'resize-e' || drag.kind === 'resize-se') {
     patch.widthMm = Math.round(Math.max(4, Math.min(220, drag.startW + dxMm)) * 10) / 10
@@ -288,12 +445,16 @@ function moveDrag(event: PointerEvent) {
 
 function stopDrag() {
   drag = undefined
+  renderSnapGuides([])
   window.removeEventListener('pointermove', moveDrag)
   window.removeEventListener('pointerup', stopDrag)
   window.removeEventListener('pointercancel', stopDrag)
   window.removeEventListener('blur', stopDrag)
 }
-onBeforeUnmount(stopDrag)
+onBeforeUnmount(() => {
+  stopDrag()
+  window.removeEventListener('keydown', onKeyDown)
+})
 
 async function close() {
   if (busy.value) return
@@ -442,10 +603,28 @@ async function uploadBackground(event: Event) {
                 <option :value="125">125%</option>
               </select>
             </label>
+            <label class="zoom-label">
+              <input v-model="showGrid" type="checkbox">
+              <span>5mm 网格</span>
+            </label>
+            <label v-if="draft.forms[active].background" class="zoom-label">底图透明度
+              <input v-model.number="bgOpacity" type="range" min="20" max="100" step="5" style="width: 78px">
+              <span>{{ bgOpacity }}%</span>
+            </label>
             <ElButton size="small" :disabled="busy" @click="resetForm">恢复本张默认</ElButton>
           </div>
 
-          <p class="template-note">拖动蓝框内容，或选中后输入毫米数。这里调整相对当前默认版式的位置；打印机整体偏移仍用“打印设置”。示例不入库，计算与分页不变。</p>
+          <div v-if="selectedIds.length >= 2" class="multi-align-bar">
+            <span>已多选 <b>{{ selectedIds.length }}</b> 个字段（以第 1 个为基准）：</span>
+            <ElButton size="small" @click="alignSelected('left')">左对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('top')">顶对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('width')">同宽</ElButton>
+            <ElButton size="small" @click="alignSelected('height')">同高</ElButton>
+            <ElButton size="small" @click="alignSelected('font')">同步字号</ElButton>
+            <ElButton size="small" link @click="select(selected)">取消多选</ElButton>
+          </div>
+
+          <p class="template-note">拖动蓝框自动吸附对齐（按住 Alt 暂时关闭吸附）；按住 Ctrl 点击可多选批量对齐；方向键微调 0.5mm（Shift+方向键 0.1mm）。</p>
           <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
           <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
 
@@ -590,6 +769,8 @@ async function uploadBackground(event: Event) {
 .prop-grid { display: grid; gap: 8px; margin-top: 4px; }
 .prop-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
 .prop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
+.multi-align-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-top: 6px; padding: 6px 10px; border: 1px solid #bfdbfe; border-radius: 6px; background: #eff6ff; font-size: 13px; }
+.multi-align-bar :deep(.el-button) { margin-left: 0; }
 .prop-row input {
   width: 100%;
   box-sizing: border-box;

@@ -2,6 +2,7 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { confirmAction } from '../dialog'
+import { computeSnap, type BoxMm, type SnapGuide } from '../template-snap'
 import { fitElementTextToBox } from '../template-text-fit'
 import voucherBgUrl from './reimbursement-voucher.background.jpg'
 import {
@@ -38,6 +39,10 @@ const emit = defineEmits<{ 'update:modelValue': [value: boolean] }>()
 
 const draft = ref<VoucherFieldTemplate>(emptyVoucherFieldTemplate())
 const selected = ref('')
+const selectedIds = ref<string[]>([])
+const snapGuides = ref<SnapGuide[]>([])
+const showGrid = ref(false)
+const bgOpacity = ref(100)
 const search = ref('')
 const zoom = ref(100)
 const dirty = ref(false)
@@ -123,11 +128,21 @@ watch(
     }
     draft.value = parseVoucherFieldTemplate(props.template)
     selected.value = ''
+    selectedIds.value = []
+    snapGuides.value = []
     search.value = ''
     dirty.value = false
     error.value = ''
     statusNotice.value = ''
     fitAllCanvasFields()
+    window.addEventListener('keydown', onKeyDown)
+  },
+)
+
+watch(
+  () => props.modelValue,
+  visible => {
+    if (!visible) window.removeEventListener('keydown', onKeyDown)
   },
 )
 
@@ -151,16 +166,101 @@ function defaultHeightText(item: VoucherTemplateItem | null): string {
   return `原高 ${pxToTemplateMm(item.height).toFixed(1)}`
 }
 
-function setField(patch: Partial<VoucherFieldAdjustment>) {
-  if (!selected.value || busy.value) return
-  const next: VoucherFieldAdjustment = { ...adjustment.value, ...patch }
+function boxMmOf(item: VoucherTemplateItem): BoxMm {
+  const adj = draft.value.fields[item.id]
+  return {
+    id: item.id,
+    left: pxToTemplateMm(item.left) + (adj?.x ?? 0),
+    top: pxToTemplateMm(item.top) + (adj?.y ?? 0),
+    width: adj?.widthMm ?? pxToTemplateMm(item.width),
+    height: adj?.heightMm ?? pxToTemplateMm(item.height),
+  }
+}
+
+function setFieldById(id: string, patch: Partial<VoucherFieldAdjustment>) {
+  if (!id || busy.value) return
+  const base = draft.value.fields[id] || defaultVoucherFieldAdjustment()
+  const next: VoucherFieldAdjustment = { ...base, ...patch }
   if (isVoucherFieldAdjusted(next)) {
-    draft.value.fields[selected.value] = next
+    draft.value.fields[id] = next
   } else {
-    delete draft.value.fields[selected.value]
+    delete draft.value.fields[id]
   }
   dirty.value = true
   statusNotice.value = ''
+}
+
+function setField(patch: Partial<VoucherFieldAdjustment>) {
+  setFieldById(selected.value, patch)
+}
+
+function selectSingle(id: string) {
+  selected.value = id
+  selectedIds.value = id ? [id] : []
+}
+
+function toggleSelect(id: string, multi: boolean) {
+  if (!multi) {
+    selectSingle(id)
+    return
+  }
+  if (selectedIds.value.includes(id)) {
+    if (selectedIds.value.length > 1) {
+      selectedIds.value = selectedIds.value.filter(x => x !== id)
+      selected.value = selectedIds.value[0] || ''
+    }
+  } else {
+    selectedIds.value = [...selectedIds.value, id]
+    if (!selected.value) selected.value = id
+  }
+}
+
+function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
+  if (selectedIds.value.length < 2 || busy.value) return
+  const itemMap = new Map(orderedItems.value.map(it => [it.id, it]))
+  const anchorItem = itemMap.get(selectedIds.value[0])
+  if (!anchorItem) return
+  const anchorBox = boxMmOf(anchorItem)
+  const anchorFont = voucherFieldBaseFontPt(anchorItem, draft.value.fields[anchorItem.id])
+  for (const id of selectedIds.value.slice(1)) {
+    const item = itemMap.get(id)
+    if (!item) continue
+    if (action === 'left') {
+      const nextX = Math.round(Math.max(-50, Math.min(50, anchorBox.left - pxToTemplateMm(item.left))) * 10) / 10
+      setFieldById(id, { x: nextX })
+    } else if (action === 'top') {
+      const nextY = Math.round(Math.max(-50, Math.min(50, anchorBox.top - pxToTemplateMm(item.top))) * 10) / 10
+      setFieldById(id, { y: nextY })
+    } else if (action === 'width') {
+      setFieldById(id, { widthMm: Math.round(anchorBox.width * 10) / 10 })
+    } else if (action === 'height') {
+      setFieldById(id, { heightMm: Math.round(anchorBox.height * 10) / 10 })
+    } else if (action === 'font') {
+      setFieldById(id, { fontPt: anchorFont })
+    }
+  }
+}
+
+function onKeyDown(event: KeyboardEvent) {
+  if (!props.modelValue || busy.value || !selectedIds.value.length) return
+  const tag = (event.target as HTMLElement | null)?.tagName
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return
+  const step = event.shiftKey ? 0.1 : 0.5
+  let dx = 0
+  let dy = 0
+  if (event.key === 'ArrowLeft') dx = -step
+  else if (event.key === 'ArrowRight') dx = step
+  else if (event.key === 'ArrowUp') dy = -step
+  else if (event.key === 'ArrowDown') dy = step
+  else return
+  event.preventDefault()
+  for (const id of selectedIds.value) {
+    const cur = draft.value.fields[id] || defaultVoucherFieldAdjustment()
+    setFieldById(id, {
+      x: Math.round(Math.max(-50, Math.min(50, cur.x + dx)) * 10) / 10,
+      y: Math.round(Math.max(-50, Math.min(50, cur.y + dy)) * 10) / 10,
+    })
+  }
 }
 
 function parseInputNum(event: Event, nullable: boolean): number | null {
@@ -212,7 +312,13 @@ function startPointerOp(
   if (busy.value || event.button !== 0 || !paperRef.value) return
   const item = orderedItems.value.find(it => it.id === itemId)
   if (!item) return
-  selected.value = itemId
+  if (kind === 'move' && (event.ctrlKey || event.metaKey)) {
+    event.preventDefault()
+    event.stopPropagation()
+    toggleSelect(itemId, true)
+    return
+  }
+  selectSingle(itemId)
   event.preventDefault()
   event.stopPropagation()
   const rect = paperRef.value.getBoundingClientRect()
@@ -241,11 +347,29 @@ function moveDrag(event: PointerEvent) {
   const dxMm = (event.clientX - drag.clientX) / drag.pxPerMm
   const dyMm = (event.clientY - drag.clientY) / drag.pxPerMm
   if (drag.kind === 'move') {
-    const nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
-    const nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
+    let nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
+    let nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
+    const curItem = selectedItem.value
+    if (curItem && !event.altKey) {
+      const others = orderedItems.value.filter(it => it.id !== curItem.id).map(boxMmOf)
+      const candidate: BoxMm = {
+        id: curItem.id,
+        left: pxToTemplateMm(curItem.left) + nextX,
+        top: pxToTemplateMm(curItem.top) + nextY,
+        width: drag.startW,
+        height: drag.startH,
+      }
+      const snapped = computeSnap(candidate, others, 1.0)
+      nextX = Math.round(Math.max(-50, Math.min(50, nextX + snapped.dx)) * 10) / 10
+      nextY = Math.round(Math.max(-50, Math.min(50, nextY + snapped.dy)) * 10) / 10
+      snapGuides.value = snapped.guides
+    } else {
+      snapGuides.value = []
+    }
     setField({ x: nextX, y: nextY })
     return
   }
+  snapGuides.value = []
   const patch: Partial<VoucherFieldAdjustment> = {}
   if (drag.kind === 'resize-e' || drag.kind === 'resize-se') {
     patch.widthMm = Math.round(Math.max(4, Math.min(225, drag.startW + dxMm)) * 10) / 10
@@ -258,13 +382,17 @@ function moveDrag(event: PointerEvent) {
 
 function stopDrag() {
   drag = undefined
+  snapGuides.value = []
   window.removeEventListener('pointermove', moveDrag)
   window.removeEventListener('pointerup', stopDrag)
   window.removeEventListener('pointercancel', stopDrag)
   window.removeEventListener('blur', stopDrag)
 }
 
-onBeforeUnmount(stopDrag)
+onBeforeUnmount(() => {
+  stopDrag()
+  window.removeEventListener('keydown', onKeyDown)
+})
 
 function resetField() {
   if (!selected.value || busy.value) return
@@ -403,12 +531,30 @@ async function handleClose() {
                 <option :value="125">125%</option>
               </select>
             </label>
+            <label class="zoom-label">
+              <input v-model="showGrid" type="checkbox">
+              <span>5mm 网格</span>
+            </label>
+            <label class="zoom-label">底图透明度
+              <input v-model.number="bgOpacity" type="range" min="20" max="100" step="5" style="width: 78px">
+              <span>{{ bgOpacity }}%</span>
+            </label>
             <ElButton size="small" :disabled="busy" @click="resetAll">恢复默认模板</ElButton>
             <ElButton v-if="draft.background" size="small" :disabled="busy" @click="clearCustomBackground">恢复内置底图</ElButton>
           </div>
 
+          <div v-if="selectedIds.length >= 2" class="multi-align-bar">
+            <span>已多选 <b>{{ selectedIds.length }}</b> 个字段（以第 1 个为基准）：</span>
+            <ElButton size="small" @click="alignSelected('left')">左对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('top')">顶对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('width')">同宽</ElButton>
+            <ElButton size="small" @click="alignSelected('height')">同高</ElButton>
+            <ElButton size="small" @click="alignSelected('font')">同步字号</ElButton>
+            <ElButton size="small" link @click="selectSingle(selected)">取消多选</ElButton>
+          </div>
+
           <p class="template-note">
-            拖动蓝框字段，或在右侧选中字段输入毫米数。此处调整单个字段相对默认版式的位置、字号、宽度和对齐；打印机整体偏移仍用外面的“左右/上下偏移”。仅对「预印凭证纸套打（单据纸 / A4 竖塞转 90°）」生效，示例数据不入库。
+            拖动蓝框自动吸附对齐（按住 Alt 暂时关闭吸附）；按住 Ctrl 点击可多选批量对齐；方向键微调 0.5mm（Shift+方向键 0.1mm）。仅对「预印凭证纸套打」生效。
           </p>
           <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
           <p v-if="statusNotice" class="vte-success" role="status">{{ statusNotice }}</p>
@@ -425,16 +571,28 @@ async function handleClose() {
                 <div
                   ref="paperRef"
                   class="template-paper voucher-paper"
+                  :class="{ 'with-grid': showGrid }"
                   :style="{
                     width: `${PAPER_WIDTH_MM}mm`,
                     height: `${PAPER_HEIGHT_MM}mm`,
                     transform: `scale(${zoom / 100})`,
                     fontFamily: fontCss,
-                    backgroundImage: `url(${activeBgUrl})`,
-                    backgroundSize: '100% 100%',
                   }"
-                  @pointerdown.self="selected = ''"
+                  @pointerdown.self="selectSingle('')"
                 >
+                  <img
+                    class="voucher-bg-img"
+                    :src="activeBgUrl"
+                    alt=""
+                    :style="{ opacity: bgOpacity / 100 }"
+                  >
+                  <div
+                    v-for="(g, idx) in snapGuides"
+                    :key="idx"
+                    class="snap-guide"
+                    :class="g.axis === 'x' ? 'is-x' : 'is-y'"
+                    :style="g.axis === 'x' ? { left: `${g.posMm}mm` } : { top: `${g.posMm}mm` }"
+                  />
                   <div
                     v-for="item in orderedItems"
                     :key="item.id"
@@ -442,7 +600,7 @@ async function handleClose() {
                     class="voucher-field-box"
                     :class="{
                       'is-multiline': voucherFieldWraps(item, draft.fields[item.id]),
-                      'is-selected': selected === item.id,
+                      'is-selected': selectedIds.includes(item.id),
                       'is-adjusted': isVoucherFieldAdjusted(draft.fields[item.id]),
                     }"
                     :style="voucherTemplateItemStyle(item, draft.fields[item.id])"
@@ -450,7 +608,7 @@ async function handleClose() {
                     @pointerdown="startPointerOp(item.id, 'move', $event)"
                   >
                     {{ fieldSample(item) }}
-                    <template v-if="selected === item.id">
+                    <template v-if="selected === item.id && selectedIds.length === 1">
                       <span class="resize-handle is-e" title="拖动调整宽度" @pointerdown="startPointerOp(item.id, 'resize-e', $event)" />
                       <span class="resize-handle is-s" title="拖动调整高度" @pointerdown="startPointerOp(item.id, 'resize-s', $event)" />
                       <span class="resize-handle is-se" title="拖动调整宽和高" @pointerdown="startPointerOp(item.id, 'resize-se', $event)" />
@@ -467,7 +625,7 @@ async function handleClose() {
                 :value="selected"
                 size="9"
                 aria-label="凭证模板字段"
-                @change="selected = ($event.target as HTMLSelectElement).value"
+                @change="selectSingle(($event.target as HTMLSelectElement).value)"
               >
                 <option v-for="item in filteredItems" :key="item.id" :value="item.id">
                   {{ isVoucherFieldAdjusted(draft.fields[item.id]) ? '★ ' : '' }}{{ fieldLabel(item) }} · {{ fieldSample(item).replace(/\n/g, ' / ').slice(0, 22) }}
@@ -654,6 +812,56 @@ async function handleClose() {
   overflow: hidden;
   color: #000;
 }
+.voucher-bg-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: fill;
+  pointer-events: none;
+  z-index: 0;
+}
+.voucher-paper.with-grid::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+  z-index: 1;
+  background-image:
+    linear-gradient(to right, rgba(37, 99, 235, 0.14) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(37, 99, 235, 0.14) 1px, transparent 1px);
+  background-size: 5mm 5mm;
+}
+.snap-guide {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+}
+.snap-guide.is-x {
+  top: 0;
+  bottom: 0;
+  width: 0;
+  border-left: 1px dashed #ef4444;
+}
+.snap-guide.is-y {
+  left: 0;
+  right: 0;
+  height: 0;
+  border-top: 1px dashed #ef4444;
+}
+.multi-align-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 6px;
+  padding: 6px 10px;
+  border: 1px solid #bfdbfe;
+  border-radius: 6px;
+  background: #eff6ff;
+  font-size: 13px;
+}
+.multi-align-bar :deep(.el-button) { margin-left: 0; }
 .voucher-field-box {
   position: absolute;
   color: #000;
