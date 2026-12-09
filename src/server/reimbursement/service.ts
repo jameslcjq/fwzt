@@ -1216,7 +1216,19 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     if (existing.status === '已报销' || hasActiveInstallment) {
       throw new Error('该发票已进入报账批次，不能直接删除；请先在「已报发票」撤销对应批次')
     }
+    db.prepare('UPDATE fin_reimburse_invoices SET dup_warning_uid = NULL WHERE school_uid = ? AND dup_warning_uid = ?').run(schoolUid, uid)
     const deleted = db.prepare('DELETE FROM fin_reimburse_invoices WHERE uid = ? AND school_uid = ?').run(uid, schoolUid).changes > 0
+    if (deleted && existing.mp_capture_id && options.legacyInvoiceDb) {
+      try {
+        options.legacyInvoiceDb
+          .prepare(
+            "UPDATE fpgl_invoice_captures SET status = 'rejected' WHERE id = ? AND COALESCE(status, 'pending') NOT IN ('imported', 'rejected')",
+          )
+          .run(existing.mp_capture_id)
+      } catch {
+        // Ignore if legacy table is unavailable
+      }
+    }
     if (deleted && existing.file_storage_key && !existing.file_storage_key.startsWith('legacy:')) {
       const fullPath = resolveStoredFilePath(existing.file_storage_key)
       if (fullPath) {
