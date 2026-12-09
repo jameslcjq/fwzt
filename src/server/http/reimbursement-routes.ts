@@ -120,7 +120,7 @@ export function createReimbursementRouter(
   const invoiceEditRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice'] as const)
   const invoiceBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice'] as const)
   const travelBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_travel'] as const)
-  const subjectWriteRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
+  const subjectWriteRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const batchManageRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const sharedRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const sharedModules = ['invoice', 'travel'] as const

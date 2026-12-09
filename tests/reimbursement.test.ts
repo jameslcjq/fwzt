@@ -219,10 +219,12 @@ test('subjects auto-seed 29 defaults, bank account import blocks scientific nota
   assert.equal((await request(app, 'GET', `${base}/subjects`, payrollOnly)).status, 403)
   // Cross-school account cannot access s1
   assert.equal((await request(app, 'GET', `${base}/subjects`, s2Fin)).status, 403)
-  // Cashier-only account CAN read subjects & pending invoices, but CANNOT mutate subjects
+  // Cashier-only account CAN read & maintain subjects (e.g. pin common subjects) and read pending invoices
   assert.equal((await request(app, 'GET', `${base}/subjects`, cashierOnly)).status, 200)
   assert.equal((await request(app, 'GET', `${base}/invoices?status=pending`, cashierOnly)).status, 200)
-  assert.equal((await request(app, 'POST', `${base}/subjects`, { ...cashierOnly, ...json }, body({ name: '虚构科目' }))).status, 403)
+  const cashierSubj = await request(app, 'POST', `${base}/subjects`, { ...cashierOnly, ...json }, body({ name: '虚构科目', is_common: 1 }))
+  assert.equal(cashierSubj.status, 201)
+  assert.equal((await request(app, 'DELETE', `${base}/subjects/${cashierSubj.body.uid}`, { ...cashierOnly, Origin: origin })).status, 200)
 
   const subjectsRes = await request(app, 'GET', `${base}/subjects`, fin)
   assert.equal(subjectsRes.status, 200)
