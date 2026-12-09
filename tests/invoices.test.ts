@@ -23,8 +23,8 @@ const json = { Origin: origin, 'Content-Type': 'application/json' }
 const body = (value: unknown) => JSON.stringify(value)
 const school = (id: string) => ({ system: 'travel', table: 'schools', id })
 
-async function setup(t: TestContext, options: { enforcement?: boolean } = {}) {
-  const db = openPlatformDatabase(':memory:', 15)
+async function setup(t: TestContext, options: { enforcement?: boolean; phoneBinding?: boolean } = {}) {
+  const db = openPlatformDatabase(':memory:', options.phoneBinding ? 42 : 15)
   const invoiceDb = new Database(':memory:')
   const attachments = mkdtempSync(join(tmpdir(), 'invoice-attachments-'))
   t.after(() => { db.close(); invoiceDb.close(); rmSync(attachments, { recursive: true, force: true }) })
@@ -36,6 +36,9 @@ async function setup(t: TestContext, options: { enforcement?: boolean } = {}) {
   const accounts = [['fin1', 'school_finance', '1'], ['admin1', 'school_admin', '1'], ['hr1', 'school_hr', '1'], ['teacher1', 'teacher', '1'], ['admin2', 'school_admin', '2']] as const
   importAccounts(db, { regionUid, rows: accounts.map(([name, role, id]) => ({ source: { system: 'travel', table: 'users', id: name }, loginName: name, displayName: name, passwordHash,
     disabled: false, mustChangePassword: false, grants: [{ scope: 'school' as const, schoolSource: school(id), role }] })) })
+  if (options.phoneBinding) db.prepare(`INSERT OR IGNORE INTO auth_memberships
+    (account_uid, scope, school_uid, role, valid_from)
+    SELECT account_uid, 'school', 's1', 'school_cashier', 0 FROM auth_accounts WHERE login_name = 'fin1'`).run()
   const current = Date.parse('2026-11-17T04:00:00Z')
   const app = createPlatformApp({ db, trustedOrigin: origin, sessionTtlMs: 3650 * day, now: () => current, licenseEnforcement: options.enforcement === true,
     invoices: { db: invoiceDb as never, ...secrets, attachmentDir: attachments } })
@@ -46,6 +49,32 @@ async function setup(t: TestContext, options: { enforcement?: boolean } = {}) {
   }
   return { app, invoiceDb, login, password }
 }
+
+test('a school administrator can bind a mini-program phone to the existing cashier identity', async t => {
+  const { app, login, password } = await setup(t, { phoneBinding: true })
+  const admin = { ...json, ...await login('admin1') }
+  const accountsPath = '/api/schools/s1/accounts'
+  const list = await request(app, 'GET', accountsPath, admin)
+  assert.equal(list.status, 200)
+  const accounts = list.body.accounts as { accountUid: string; loginName: string }[]
+  const cashier = accounts.find(account => account.loginName === 'fin1')
+  assert.ok(cashier)
+  const path = accountsPath + '/' + cashier.accountUid + '/invoice-mobile-phone'
+  const phone = '19900000000'
+  const bind = (value: string, headers = admin) => request(app, 'PUT', path, headers, body({ phone: value }))
+  assert.equal((await bind(phone, { ...json, ...await login('admin2') })).status, 403)
+  assert.equal((await bind('123')).status, 400)
+  assert.equal((await bind(phone)).status, 200)
+  const signIn = (account: string, suppliedPassword = password) => request(app, 'POST', '/api/fpgl/mp/session', json,
+    body({ code: 'dev-phone-binding', account, password: suppliedPassword }))
+  assert.equal((await signIn(phone, 'wrong')).status, 401)
+  const mobile = await signIn(phone)
+  assert.equal(mobile.status, 200, JSON.stringify(mobile.body))
+  assert.equal((mobile.body.user as { account: string }).account, 'fin1')
+  assert.equal((await bind('')).status, 200)
+  assert.equal((await signIn(phone)).status, 401)
+  assert.equal((await signIn('fin1')).status, 200)
+})
 
 test('the vendored invoice module is byte-identical to the one recorded from production', () => {
   const dir = join(process.cwd(), 'vendor', 'invoice-legacy')

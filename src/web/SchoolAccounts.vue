@@ -12,7 +12,7 @@ import { describeSchoolError, schoolRequest, SchoolApiError } from './school-api
 // passwords (shown once) and disables accounts. Accounts that also work elsewhere are marked and left to the bureau.
 const props = defineProps<{ schoolUid: string }>()
 const emit = defineEmits<{ expired: [] }>()
-interface Account { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: { role: string }[]; managedElsewhere: boolean }
+interface Account { accountUid: string; loginName: string; displayName: string; disabled: boolean; mustChangePassword: boolean; grants: { role: string }[]; managedElsewhere: boolean; invoiceMobilePhone: string }
 interface RoleSplitItem {
   key: string
   title: string
@@ -30,6 +30,8 @@ interface RoleSplitItem {
 }
 const roles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_cashier', 'school_ledger'] as const
 const accounts = ref<Account[]>([])
+const phoneBindingsEnabled = ref(false)
+const invoiceMobilePhone = ref('')
 const roleSplits = ref<RoleSplitItem[]>([])
 const availableSplits = computed(() => roleSplits.value.filter(item => item.available && item.primaryLoginName))
 const search = ref('')
@@ -53,6 +55,7 @@ async function load() {
   const data = await schoolRequest(props.schoolUid, 'accounts')
   if (!isRecord(data) || !Array.isArray(data.accounts)) throw new Error('Unexpected accounts response')
   accounts.value = data.accounts as Account[]
+  phoneBindingsEnabled.value = data.phoneBindingsEnabled === true
   if (Array.isArray(data.roleSplits)) {
     roleSplits.value = data.roleSplits as RoleSplitItem[]
   }
@@ -92,6 +95,18 @@ async function toggleRoleSplit(item: RoleSplitItem, nextSeparated: boolean) {
 function open(account?: Account) {
   Object.assign(editing, { open: true, account: account ?? null, loginName: account?.loginName ?? '', displayName: account?.displayName ?? '', roles: account ? account.grants.map(grant => grant.role) : ['school_hr'] })
   error.value = ''
+  invoiceMobilePhone.value = account?.invoiceMobilePhone ?? ''
+}
+function saveInvoiceMobilePhone(account: Account, phone: string) {
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'accounts/' + encodeURIComponent(account.accountUid) + '/invoice-mobile-phone', {
+      method: 'PUT', body: { phone },
+    })
+    await load()
+    editing.account = accounts.value.find(item => item.accountUid === account.accountUid) ?? null
+    invoiceMobilePhone.value = editing.account?.invoiceMobilePhone ?? ''
+    notice.value = phone ? '扫码手机号已绑定。' : '扫码手机号已解绑。'
+  })
 }
 function save() {
   void run(async () => {
@@ -207,6 +222,14 @@ onMounted(() => { void run(load) })
         <div v-if="editing.account" class="account-actions">
           <ElButton :disabled="busy" @click="reset(editing.account)">重置密码</ElButton>
           <ElButton :disabled="busy" @click="toggle(editing.account)">{{ editing.account.disabled ? '启用账号' : '禁用账号' }}</ElButton>
+        </div>
+        <div v-if="phoneBindingsEnabled && editing.account && (editing.account.invoiceMobilePhone || (!editing.account.disabled && editing.account.grants.some(grant => grant.role === 'school_cashier')))" class="ui-field">
+          <label for="sa-invoice-phone">小程序扫码手机号</label>
+          <ElInput id="sa-invoice-phone" v-model="invoiceMobilePhone" inputmode="numeric" maxlength="11" />
+          <div class="account-actions">
+            <ElButton v-if="!editing.account.disabled && editing.account.grants.some(grant => grant.role === 'school_cashier')" :disabled="busy || !invoiceMobilePhone.trim()" @click="saveInvoiceMobilePhone(editing.account, invoiceMobilePhone.trim())">绑定手机号</ElButton>
+            <ElButton v-if="editing.account.invoiceMobilePhone" :disabled="busy" @click="saveInvoiceMobilePhone(editing.account, '')">解绑</ElButton>
+          </div>
         </div>
       </form>
       <template #footer><ElButton type="primary" native-type="submit" form="sa-form" :disabled="busy || !editing.roles.length">保存</ElButton><ElButton @click="editing.open = false">取消</ElButton></template>

@@ -165,7 +165,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   // 教育局账号: bureau_admin manages bureau-level and district viewer accounts (migration 027).
   if (!db.readonly && hasMigration.get(27)) app.use('/api/platform/bureau/accounts', createBureauAccountRouter(db, trustedOrigin, now))
   // 本校账号: a school administrator manages that school's accounts (migration 027).
-  if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }))
+  if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }, options.invoices?.db))
   // The bureau's registers: export in the bureau layout and import into the HR master file (migration 028).
   if (options.hr === true && !db.readonly && hasMigration.get(28)) app.use('/api/schools/:schoolUid/registers', createRegisterRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
   if (options.hr === true) app.use('/api/schools/:schoolUid/statistics', createSchoolStatsRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))

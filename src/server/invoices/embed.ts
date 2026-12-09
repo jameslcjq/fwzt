@@ -318,24 +318,46 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
     next()
   }
   app.post('/api/fpgl/mp/session', mpAuthRateLimit)
+  const invoicePhoneAccount = hasPlatformMigration(platformDb, 42)
+    ? platformDb.prepare<[string], { accountUid: string; loginName: string; schoolUid: string }>(`
+      SELECT a.account_uid AS accountUid, a.login_name AS loginName, p.school_uid AS schoolUid
+      FROM auth_invoice_mobile_phones p JOIN auth_accounts a USING (account_uid)
+      WHERE p.phone = ? AND NOT EXISTS (
+        SELECT 1 FROM auth_accounts other WHERE other.login_name = p.phone AND other.account_uid <> a.account_uid
+      )
+    `)
+    : undefined
   // Allow unified school finance/invoice accounts to log directly into the mini-program without modifying the mini-program:
   // verify against platform auth_accounts, sync a matching fpgl_mobile_accounts mirror + unit bindings, then delegate to legacy.
   app.post('/api/fpgl/mp/session', async (request, response, next) => {
     try {
-      const loginName = String(request.body?.account ?? request.body?.username ?? '').trim()
+      const submittedName = String(request.body?.account ?? request.body?.username ?? '').trim()
       const password = String(request.body?.password ?? '')
-      if (!loginName || !password) { next(); return }
+      if (!submittedName || !password) { next(); return }
+      const binding = invoicePhoneAccount?.get(submittedName)
+      const loginName = binding?.loginName ?? submittedName
+      const rejectLogin = () => {
+        if (binding) response.status(401).json({ error: '账号或密码错误' })
+        else next()
+      }
       const now = gateOptions.now()
       const started = await startSession(platformDb, loginName, password, now, 60_000)
-      if (!started) { next(); return }
+      if (!started) { rejectLogin(); return }
       const state = readSession(platformDb, started.token, now)
       revokeSession(platformDb, started.token, now)
-      if (!state || state.state !== 'active') { next(); return }
+      if (!state || state.state !== 'active') { rejectLogin(); return }
+      if (binding && (state.accountUid !== binding.accountUid
+        || invoicePhoneAccount?.get(submittedName)?.schoolUid !== binding.schoolUid
+        || state.grants.some(grant => grant.scope !== 'school' || grant.schoolUid !== binding.schoolUid))) {
+        rejectLogin()
+        return
+      }
 
       const seen = new Set<string>()
       const schools: ResolvedDesktopSchool[] = []
       for (const grant of state.grants) {
         if (grant.scope !== 'school' || !grant.schoolUid || !desktopFinanceRoles.has(grant.role)) continue
+        if (binding && grant.role !== 'school_cashier') continue
         if (seen.has(grant.schoolUid)) continue
         seen.add(grant.schoolUid)
         const school = activeSchoolByUid.get(grant.schoolUid)
@@ -345,7 +367,7 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
         if (checkSchoolInvoiceLicense(financeCode, false) !== 'ok') continue
         schools.push({ schoolUid: school.school_uid, schoolName: school.name, financeCode })
       }
-      if (!schools.length) { next(); return }
+      if (!schools.length) { rejectLogin(); return }
 
       const normalizedUser = loginName.toLowerCase()
       const stamp = new Date(now).toISOString()
@@ -384,6 +406,7 @@ export function mountInvoices(app: Express, platformDb: PlatformDatabase, option
           "UPDATE fpgl_mobile_account_units SET role = 'owner', status = 'active', updated_at = ? WHERE account_id = ? AND tenant_id = ?",
         ).run(stamp, accountId, unitId)
       }
+      if (binding) request.body = { ...request.body, account: loginName }
       next()
     } catch (error) {
       next(error)

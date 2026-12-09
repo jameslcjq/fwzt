@@ -7,10 +7,14 @@ import { mountStatRoutes } from './stats-routes.js'
 // 本校账号 (2026-11-18): a school's own administrator manages the accounts of that school — adds people, changes their
 // school posts, resets passwords, disables accounts. An account that also holds a post elsewhere (another school, the
 // bureau, the platform) is shown but left to the bureau or platform administrator. Needs migration 027.
-export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOptions) {
+export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOptions, invoiceDb?: PlatformDatabase) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const directory = createDirectory(db, options.now)
+  const phoneBindingsEnabled = Boolean(invoiceDb && hasPlatformMigration(db, 42))
+  const phoneFor = phoneBindingsEnabled
+    ? db.prepare<[string, string], { phone: string }>('SELECT phone FROM auth_invoice_mobile_phones WHERE account_uid = ? AND school_uid = ?')
+    : undefined
   const status = { not_found: 404, conflict: 409, invalid: 400, forbidden: 403 } as const
   const json = express.json({ limit: '16kb', inflate: false })
   const access = (response: Response) => response.locals.access as SchoolAccess
@@ -33,7 +37,9 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
   const visible = (response: Response, account: ReturnType<typeof directory.account>) => {
     const schoolUid = access(response).school.schoolUid
     return { ...account, grants: account.grants.filter(grant => grant.scope === 'school' && grant.schoolUid === schoolUid),
-      managedElsewhere: account.grants.some(grant => grant.scope !== 'school' || grant.schoolUid !== schoolUid) }
+      managedElsewhere: account.grants.some(grant => grant.scope !== 'school' || grant.schoolUid !== schoolUid),
+      invoiceMobilePhone: account.grants.every(grant => grant.scope === 'school' && grant.schoolUid === schoolUid)
+        ? phoneFor?.get(account.accountUid, schoolUid)?.phone ?? '' : '' }
   }
   const admin = gate.requireSchool(['school_admin'])
   const adminWrite = gate.requireSchool(['school_admin'], undefined, true)
@@ -49,7 +55,43 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
       accounts: directory.accountsOfSchool(schoolUid).map(item => visible(response, item)),
       roleSplits: directory.roleSplitsStatus(schoolUid),
       financeSeparation: directory.financeSeparationStatus(schoolUid),
+      phoneBindingsEnabled,
     }
+  }))
+  router.put('/:accountUid/invoice-mobile-phone', adminWrite, json, handle((request, response) => {
+    if (!phoneBindingsEnabled || !invoiceDb) throw new DirectoryError('not_found', '扫码手机号绑定未启用')
+    const accountUid = inSchool(request, response)
+    const schoolUid = access(response).school.schoolUid
+    const account = visible(response, directory.account(accountUid))
+    const input = body(request).phone
+    if (typeof input !== 'string' || (input.trim() && !/^1[3-9][0-9]{9}$/.test(input.trim()))) {
+      throw new DirectoryError('invalid', '请输入 11 位手机号')
+    }
+    const phone = input.trim()
+    if (account.managedElsewhere || (phone && (account.disabled || !account.grants.some(grant => grant.role === 'school_cashier')))) {
+      throw new DirectoryError('forbidden', '只能为本校启用的现金岗账号绑定手机号')
+    }
+    const prior = phoneFor?.get(accountUid, schoolUid)
+    if ((prior?.phone ?? '') === phone) return { ok: true }
+    if (phone && (db.prepare('SELECT 1 FROM auth_accounts WHERE login_name = ? AND account_uid <> ?').get(phone, accountUid)
+      || db.prepare('SELECT 1 FROM auth_invoice_mobile_phones WHERE phone = ?').get(phone)
+      || (phone !== account.loginName && invoiceDb.prepare('SELECT 1 FROM fpgl_mobile_accounts WHERE username = ?').get(phone)))) {
+      throw new DirectoryError('conflict', '该手机号已被其他账号使用')
+    }
+    const operator = actor(response)
+    db.transaction(() => {
+      if (phone) {
+        db.prepare(`INSERT INTO auth_invoice_mobile_phones (account_uid, school_uid, phone) VALUES (?, ?, ?)
+          ON CONFLICT(account_uid) DO UPDATE SET school_uid = excluded.school_uid, phone = excluded.phone`).run(accountUid, schoolUid, phone)
+      } else {
+        db.prepare('DELETE FROM auth_invoice_mobile_phones WHERE account_uid = ?').run(accountUid)
+      }
+      db.prepare(`INSERT INTO audit_admin_events
+        (target_type, target_uid, action, detail_json, actor_account_uid, actor_name, occurred_at)
+        VALUES ('account', ?, ?, '{}', ?, ?, ?)`)
+        .run(accountUid, phone ? 'bind_invoice_mobile_phone' : 'unbind_invoice_mobile_phone', operator.accountUid, operator.name, options.now())
+    })()
+    return { ok: true }
   }))
   router.put('/role-splits/:key', adminWrite, json, handle((request, response) => {
     const separated = body(request).separated
