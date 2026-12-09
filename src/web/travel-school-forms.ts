@@ -193,12 +193,7 @@ function title(app: TravelPrintApplication, settings: TravelPrintSchoolSettings,
 }
 
 function metadata(app: TravelPrintApplication) {
-  const raw = String(app.created_at || '').slice(0, 10)
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(raw)
-  const dateHtml = m
-    ? `${v(m[1])} 年 ${v(m[2])} 月 ${v(m[3])} 日`
-    : v(esc(raw))
-  return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>${dateHtml}</span><span>报销形式：现　　银</span></div>`
+  return `<div class="sf-meta"><span>报销部门：${vFit(app.department, FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>　　　年　　月　　日</span><span>报销形式：现　　银</span></div>`
 }
 
 function expense(app: TravelPrintApplication, settings: TravelPrintSchoolSettings, lines: TravelPrintTripLine[], page: number, pages: number): string {
@@ -227,7 +222,7 @@ function expense(app: TravelPrintApplication, settings: TravelPrintSchoolSetting
     <tr><td rowspan="2"></td><td colspan="3">起点</td><td colspan="3">终点</td><td rowspan="2">人数</td><td rowspan="2">出差天数</td><td colspan="2">伙食补助费</td><td rowspan="2">车船费</td><td rowspan="2">住宿费</td><td rowspan="2">市内交通费</td><td rowspan="2">会务费</td>${'百十万千百十元角分'.split('').map(x => `<td rowspan="2">${x}</td>`).join('')}</tr>
     <tr><td>月</td><td>日</td><td>地点</td><td>月</td><td>日</td><td>地点</td><td>途中</td><td>住勤</td></tr>${rows.join('')}
     <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">合计（大写）：${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
-    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：</span><span>附件　　　张</span></div>
+    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：${v(esc(app.applicant_name))}</span><span>附件　　　张</span></div>
     <div class="sf-note">${pages > 1 ? `第 ${page} / ${pages} 张（本页金额）　` : ''}伙食补助未区分途中、住勤，按原登记合计显示；交通保险费、订（退）票费并入车船费；会务费未登记时留空。</div></section>`
 }
 
