@@ -435,13 +435,52 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
         if (info.changes > 0) syncedPayees += 1
       }
 
-      const alreadySyncedStmt = db.prepare<[string, string], string>(
-        'SELECT uid FROM fin_reimburse_invoices WHERE school_uid = ? AND mp_capture_id = ?',
-      ).pluck()
+      const alreadySyncedStmt = db.prepare<[string, string], { uid: string; status: string; payee_type: string | null; payee_bank: string | null; payee_account: string | null }>(
+        'SELECT uid, status, payee_type, payee_bank, payee_account FROM fin_reimburse_invoices WHERE school_uid = ? AND mp_capture_id = ?',
+      )
+
+      const extractVerifyBank = (verifyRaw: unknown): { bank: string | null; account: string | null } => {
+        if (typeof verifyRaw !== 'string' || !verifyRaw.trim()) return { bank: null, account: null }
+        try {
+          const parsed = JSON.parse(verifyRaw) as Record<string, unknown>
+          const data = (parsed?.data && typeof parsed.data === 'object' ? parsed.data : parsed) as Record<string, unknown>
+          const info = (data?.info && typeof data.info === 'object' ? data.info : data) as Record<string, unknown>
+          const raw = String(info?.salerBank ?? info?.sellerBank ?? info?.salerBankAccount ?? '').trim()
+          if (!raw) return { bank: null, account: null }
+          const m = /^(.*?)([0-9][0-9\s-]{7,})$/.exec(raw)
+          if (m) {
+            const bank = m[1].replace(/(?:开户行|银行账号|账号|[:：\s])+$/g, '').trim() || null
+            const account = m[2].replace(/[\s-]+/g, '').trim() || null
+            return { bank, account }
+          }
+          return { bank: raw, account: null }
+        } catch {
+          return { bank: null, account: null }
+        }
+      }
 
       for (const cap of captures) {
         const captureId = String(cap.id || '').trim()
-        if (!captureId || alreadySyncedStmt.get(schoolUid, captureId)) continue
+        if (!captureId) continue
+        const existingSynced = alreadySyncedStmt.get(schoolUid, captureId)
+        if (existingSynced) {
+          // Backfill bank/account from verify_raw if an earlier sync imported this pending vendor invoice without bank info
+          if (
+            existingSynced.status === '待报销' &&
+            (existingSynced.payee_type ?? 'vendor') === 'vendor' &&
+            (!existingSynced.payee_bank || !existingSynced.payee_account)
+          ) {
+            const vb = extractVerifyBank(cap.verify_raw)
+            const nextBank = existingSynced.payee_bank || vb.bank
+            const nextAcct = existingSynced.payee_account || vb.account
+            if (nextBank !== existingSynced.payee_bank || nextAcct !== existingSynced.payee_account) {
+              db.prepare(
+                'UPDATE fin_reimburse_invoices SET payee_bank = ?, payee_account = ?, updated_at = ? WHERE uid = ? AND school_uid = ?',
+              ).run(nextBank, nextAcct, stamp, existingSynced.uid, schoolUid)
+            }
+          }
+          continue
+        }
 
         let wf: Record<string, unknown> = {}
         if (typeof cap.workflow_finance_json === 'string' && cap.workflow_finance_json.trim()) {
@@ -478,6 +517,11 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
         let payeeBank = nullIfBlank(merged.payee_bank)
         let payeeAccount = nullIfBlank(merged.payee_account)?.replace(/[\s-]+/g, '') ?? null
+        if (payeeType === 'vendor' && (!payeeBank || !payeeAccount)) {
+          const vb = extractVerifyBank(cap.verify_raw)
+          payeeBank = payeeBank || vb.bank
+          payeeAccount = payeeAccount || vb.account
+        }
         if (payeeName && (!payeeBank || !payeeAccount)) {
           const matchedBanks = findBanksByPayeeName(schoolUid, payeeName)
           if (matchedBanks.length === 1) {
