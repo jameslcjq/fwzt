@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { ElButton, ElInput } from 'element-plus'
+import { ElAutocomplete, ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
 import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
 import { defaultSubjectSummary, parseInvoiceDate } from '../../shared/reimbursement'
 import { isRecord } from '../api'
@@ -139,21 +139,33 @@ const draftTotal = computed(() =>
   draftModal.rows.reduce((sum, row) => sum + (Number.isFinite(row.amount) ? row.amount : 0), 0),
 )
 
-const matchedPayeeSuggestions = computed(() => {
-  const q = (formModal.payee_type === 'advance' ? formModal.reimburser_name : formModal.payee_name).trim().toLowerCase()
-  if (!q) return bankAccounts.value.slice(0, 12)
-  return bankAccounts.value
-    .filter(b => b.payee_name.toLowerCase().includes(q) || b.payee_account.includes(q))
-    .slice(0, 15)
-})
+interface BankSuggestion extends BankAccountItem {
+  value: string
+}
 
-const batchPayeeSuggestions = computed(() => {
-  const q = batchEntry.payee_name.trim().toLowerCase()
-  if (!q) return bankAccounts.value.slice(0, 12)
-  return bankAccounts.value
-    .filter(b => b.payee_name.toLowerCase().includes(q) || b.payee_account.includes(q))
-    .slice(0, 15)
-})
+function queryBankSuggestions(queryString: string, cb: (results: BankSuggestion[]) => void) {
+  const terms = queryString.trim().toLowerCase().split(/\s+/).filter(Boolean)
+  if (!terms.length) {
+    cb([])
+    return
+  }
+  const matched = bankAccounts.value
+    .filter(b => {
+      const hay = `${b.payee_name} ${b.payee_account} ${b.payee_bank}`.toLowerCase()
+      return terms.every(t => hay.includes(t))
+    })
+    .slice(0, 20)
+    .map(b => ({ ...b, value: b.payee_name }))
+  cb(matched)
+}
+
+function handleFormBankSelect(item: Record<string, unknown>) {
+  pickBankForForm(item as unknown as BankAccountItem)
+}
+
+function handleBatchBankSelect(item: Record<string, unknown>) {
+  pickBankForBatch(item as unknown as BankAccountItem)
+}
 
 function attachmentUrl(uid: string): string {
   return `/api/schools/${encodeURIComponent(props.schoolUid)}/reimbursement/invoices/${encodeURIComponent(uid)}/file`
@@ -916,58 +928,78 @@ onBeforeUnmount(() => {
 
             <div class="ui-field">
               <label>{{ formModal.payee_type === 'advance' ? '实际报销人姓名 *' : '实际收款人（供应商） *' }}</label>
-              <ElInput
+              <ElAutocomplete
                 v-if="formModal.payee_type === 'advance'"
                 v-model="formModal.reimburser_name"
+                :fetch-suggestions="queryBankSuggestions"
+                :trigger-on-focus="false"
                 :disabled="!canWrite"
-                placeholder="输入报销教师姓名，下方可点选已有银行卡"
-              />
-              <ElInput
+                clearable
+                placeholder="输入姓名、卡号尾号或开户行模糊查找，也可直接输入新收款人"
+                style="width: 100%"
+                @select="handleFormBankSelect"
+              >
+                <template #default="{ item }">
+                  <div class="rb-ac-row">
+                    <span class="rb-ac-name">{{ item.payee_name }}</span>
+                    <span class="rb-ac-meta">{{ item.payee_account }} · {{ item.payee_bank }}</span>
+                  </div>
+                </template>
+              </ElAutocomplete>
+              <ElAutocomplete
                 v-else
                 v-model="formModal.payee_name"
+                :fetch-suggestions="queryBankSuggestions"
+                :trigger-on-focus="false"
                 :disabled="!canWrite"
-                placeholder="输入收款单位或姓名，下方可点选已有银行卡"
-              />
-              <div v-if="canWrite && matchedPayeeSuggestions.length" class="rb-payee-chips">
-                <button
-                  v-for="b in matchedPayeeSuggestions.slice(0, 6)"
-                  :key="b.uid"
-                  type="button"
-                  class="rb-chip"
-                  @click="pickBankForForm(b)"
-                >{{ b.payee_name }}（{{ b.payee_account.slice(-4) }}）</button>
-              </div>
+                clearable
+                placeholder="输入收款单位、姓名、账号或开户行模糊查找，也可直接输入新收款人"
+                style="width: 100%"
+                @select="handleFormBankSelect"
+              >
+                <template #default="{ item }">
+                  <div class="rb-ac-row">
+                    <span class="rb-ac-name">{{ item.payee_name }}</span>
+                    <span class="rb-ac-meta">{{ item.payee_account }} · {{ item.payee_bank }}</span>
+                  </div>
+                </template>
+              </ElAutocomplete>
             </div>
 
             <div class="rb-grid-2">
-              <div class="ui-field">
-                <label>收款人开户行 *</label>
-                <ElInput v-model="formModal.payee_bank" :disabled="!canWrite" placeholder="开户银行全称" />
-              </div>
-              <div class="ui-field">
-                <label>收款人银行账号 *</label>
-                <ElInput v-model="formModal.payee_account" :disabled="!canWrite" placeholder="银行卡号或对公账号" />
-              </div>
-            </div>
-
-            <div class="rb-grid-2">
-              <div class="ui-field">
-                <label>记账科目 *</label>
-                <select
-                  v-model="formModal.reimbursement_subject"
-                  :disabled="!canWrite"
-                  class="rb-select"
-                  @change="onFormSubjectChange"
-                >
-                  <option value="">-- 请选择记账科目 --</option>
-                  <option v-for="s in subjects" :key="s.uid" :value="s.name">
-                    {{ s.is_common ? '★ ' : '' }}{{ s.name }}{{ s.dept_eco_class ? ` (${s.dept_eco_class})` : '' }}
-                  </option>
-                </select>
-              </div>
               <div class="ui-field">
                 <label>支付金额（元） *</label>
                 <ElInput v-model="formModal.pay_amount" :disabled="!canWrite" placeholder="0.00" />
+              </div>
+              <div class="ui-field">
+                <label>记账科目 *</label>
+                <ElSelect
+                  v-model="formModal.reimbursement_subject"
+                  :disabled="!canWrite"
+                  filterable
+                  clearable
+                  placeholder="输入关键字模糊查找记账科目"
+                  style="width: 100%"
+                  @change="onFormSubjectChange"
+                >
+                  <ElOption
+                    v-for="s in subjects"
+                    :key="s.uid"
+                    :label="`${s.is_common ? '★ ' : ''}${s.name}${s.dept_eco_class ? ` (${s.dept_eco_class})` : ''}`"
+                    :value="s.name"
+                  />
+                </ElSelect>
+              </div>
+            </div>
+
+            <div class="rb-grid-2">
+              <div class="ui-field">
+                <label>收款人银行账号 *</label>
+                <ElInput v-model="formModal.payee_account" :disabled="!canWrite" placeholder="银行卡号或对公账号（首次登记自动入库）" />
+              </div>
+              <div class="ui-field">
+                <label>收款人开户行 *</label>
+                <ElInput v-model="formModal.payee_bank" :disabled="!canWrite" placeholder="开户银行全称" />
               </div>
             </div>
 
@@ -1036,25 +1068,31 @@ onBeforeUnmount(() => {
             </div>
             <div class="ui-field">
               <label>共同收款人 *</label>
-              <ElInput v-model="batchEntry.payee_name" placeholder="输入姓名或单位" />
+              <ElAutocomplete
+                v-model="batchEntry.payee_name"
+                :fetch-suggestions="queryBankSuggestions"
+                :trigger-on-focus="false"
+                clearable
+                placeholder="输入姓名/单位/账号模糊查找"
+                style="width: 100%"
+                @select="handleBatchBankSelect"
+              >
+                <template #default="{ item }">
+                  <div class="rb-ac-row">
+                    <span class="rb-ac-name">{{ item.payee_name }}</span>
+                    <span class="rb-ac-meta">{{ item.payee_account }} · {{ item.payee_bank }}</span>
+                  </div>
+                </template>
+              </ElAutocomplete>
+            </div>
+            <div class="ui-field">
+              <label>银行账号</label>
+              <ElInput v-model="batchEntry.payee_account" placeholder="银行账号（首次登记自动入库）" />
             </div>
             <div class="ui-field">
               <label>开户行</label>
               <ElInput v-model="batchEntry.payee_bank" placeholder="开户银行" />
             </div>
-            <div class="ui-field">
-              <label>银行账号</label>
-              <ElInput v-model="batchEntry.payee_account" placeholder="银行账号" />
-            </div>
-          </div>
-          <div v-if="batchPayeeSuggestions.length" class="rb-payee-chips">
-            <button
-              v-for="b in batchPayeeSuggestions.slice(0, 8)"
-              :key="b.uid"
-              type="button"
-              class="rb-chip"
-              @click="pickBankForBatch(b)"
-            >{{ b.payee_name }}（{{ b.payee_account.slice(-4) }}）</button>
           </div>
 
           <div class="ui-table-wrap">
@@ -1076,10 +1114,22 @@ onBeforeUnmount(() => {
                   <td><ElInput v-model="line.invoice_date" size="small" placeholder="20260915" /></td>
                   <td><ElInput v-model="line.pay_amount" size="small" placeholder="0.00" /></td>
                   <td>
-                    <select v-model="line.reimbursement_subject" class="rb-select-sm" @change="onBatchLineSubjectChange(line)">
-                      <option value="">选择科目</option>
-                      <option v-for="s in subjects" :key="s.uid" :value="s.name">{{ s.name }}</option>
-                    </select>
+                    <ElSelect
+                      v-model="line.reimbursement_subject"
+                      size="small"
+                      filterable
+                      clearable
+                      placeholder="搜科目"
+                      style="width: 100%"
+                      @change="onBatchLineSubjectChange(line)"
+                    >
+                      <ElOption
+                        v-for="s in subjects"
+                        :key="s.uid"
+                        :label="`${s.is_common ? '★ ' : ''}${s.name}`"
+                        :value="s.name"
+                      />
+                    </ElSelect>
                   </td>
                   <td><ElInput v-model="line.summary" size="small" placeholder="默认随科目生成" /></td>
                   <td><ElInput v-model="line.invoice_no" size="small" placeholder="选填" /></td>
@@ -1488,5 +1538,22 @@ onBeforeUnmount(() => {
 .rb-foot-right { display: flex; gap: 8px; }
 @media (max-width: 900px) {
   .with-preview .rb-edit-split, .rb-grid-2, .rb-grid-4 { grid-template-columns: 1fr; }
+}
+</style>
+
+<style>
+.rb-ac-row {
+  display: flex;
+  flex-direction: column;
+  line-height: 1.35;
+  padding: 4px 0;
+}
+.rb-ac-name {
+  font-weight: 600;
+  color: #0f172a;
+}
+.rb-ac-meta {
+  font-size: 12px;
+  color: #64748b;
 }
 </style>
