@@ -191,7 +191,10 @@ function setFieldById(id: string, patch: Partial<VoucherFieldAdjustment>) {
 }
 
 function setField(patch: Partial<VoucherFieldAdjustment>) {
-  setFieldById(selected.value, patch)
+  if (!selectedIds.value.length || busy.value) return
+  for (const id of selectedIds.value) {
+    setFieldById(id, patch)
+  }
 }
 
 function selectSingle(id: string) {
@@ -215,7 +218,7 @@ function toggleSelect(id: string, multi: boolean) {
   }
 }
 
-function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
+function alignSelected(action: 'left' | 'right' | 'top' | 'bottom' | 'width' | 'height' | 'font') {
   if (selectedIds.value.length < 2 || busy.value) return
   const itemMap = new Map(orderedItems.value.map(it => [it.id, it]))
   const anchorItem = itemMap.get(selectedIds.value[0])
@@ -225,11 +228,20 @@ function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
   for (const id of selectedIds.value.slice(1)) {
     const item = itemMap.get(id)
     if (!item) continue
+    const curBox = boxMmOf(item)
     if (action === 'left') {
       const nextX = Math.round(Math.max(-50, Math.min(50, anchorBox.left - pxToTemplateMm(item.left))) * 10) / 10
       setFieldById(id, { x: nextX })
+    } else if (action === 'right') {
+      const targetLeft = anchorBox.left + anchorBox.width - curBox.width
+      const nextX = Math.round(Math.max(-50, Math.min(50, targetLeft - pxToTemplateMm(item.left))) * 10) / 10
+      setFieldById(id, { x: nextX })
     } else if (action === 'top') {
       const nextY = Math.round(Math.max(-50, Math.min(50, anchorBox.top - pxToTemplateMm(item.top))) * 10) / 10
+      setFieldById(id, { y: nextY })
+    } else if (action === 'bottom') {
+      const targetTop = anchorBox.top + anchorBox.height - curBox.height
+      const nextY = Math.round(Math.max(-50, Math.min(50, targetTop - pxToTemplateMm(item.top))) * 10) / 10
       setFieldById(id, { y: nextY })
     } else if (action === 'width') {
       setFieldById(id, { widthMm: Math.round(anchorBox.width * 10) / 10 })
@@ -544,9 +556,11 @@ async function handleClose() {
           </div>
 
           <div v-if="selectedIds.length >= 2" class="multi-align-bar">
-            <span>已多选 <b>{{ selectedIds.length }}</b> 个字段（以第 1 个为基准）：</span>
+            <span>已多选 <b>{{ selectedIds.length }}</b> 项（右侧改字号/宽高/对齐会同时应用到全部选中项）：</span>
             <ElButton size="small" @click="alignSelected('left')">左对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('right')">右对齐</ElButton>
             <ElButton size="small" @click="alignSelected('top')">顶对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('bottom')">底对齐</ElButton>
             <ElButton size="small" @click="alignSelected('width')">同宽</ElButton>
             <ElButton size="small" @click="alignSelected('height')">同高</ElButton>
             <ElButton size="small" @click="alignSelected('font')">同步字号</ElButton>

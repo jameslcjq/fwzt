@@ -56,6 +56,11 @@ let drag:
   | undefined
 
 const adjustment = computed(() => draft.value.forms[active.value].fields[selected.value] || defaultFieldAdjustment())
+const selectedDefaults = ref<{ fontPt: number | null; widthMm: number | null; heightMm: number | null }>({
+  fontPt: null,
+  widthMm: null,
+  heightMm: null,
+})
 const filteredFields = computed(() => fields.value.filter(field => `${field.label} ${field.value}`.includes(search.value)))
 const size = computed(() => active.value.startsWith('school') ? { width: 225, height: 135 } : { width: 230, height: 140 })
 
@@ -201,9 +206,28 @@ function highlight() {
   }
 }
 
+function measureDefaultMetrics(key: string): { fontPt: number | null; widthMm: number | null; heightMm: number | null } {
+  const group = groups.find(item => item.key === key)
+  if (!group || !group.values.length || !host.value) return { fontPt: null, widthMm: null, heightMm: null }
+  const css = getComputedStyle(group.values[0])
+  const fontPx = parseFloat(css.fontSize)
+  const fontPt = Number.isFinite(fontPx) && fontPx > 0 ? Math.round((fontPx * 72 / 96) * 10) / 10 : null
+  const scale = host.value.getBoundingClientRect().width / (size.value.width * MM_PX)
+  if (!scale) return { fontPt, widthMm: null, heightMm: null }
+  const rects = group.values.map(el => el.getBoundingClientRect())
+  const wPx = Math.max(...rects.map(r => r.right)) - Math.min(...rects.map(r => r.left))
+  const hPx = Math.max(...rects.map(r => r.bottom)) - Math.min(...rects.map(r => r.top))
+  return {
+    fontPt,
+    widthMm: wPx > 0 ? Math.round((wPx / (MM_PX * scale)) * 10) / 10 : null,
+    heightMm: hPx > 0 ? Math.round((hPx / (MM_PX * scale)) * 10) / 10 : null,
+  }
+}
+
 function select(key: string) {
   selected.value = key
   selectedIds.value = key ? [key] : []
+  selectedDefaults.value = key ? measureDefaultMetrics(key) : { fontPt: null, widthMm: null, heightMm: null }
   highlight()
 }
 
@@ -217,6 +241,7 @@ function toggleSelect(key: string) {
     selectedIds.value = [...selectedIds.value, key]
     if (!selected.value) selected.value = key
   }
+  selectedDefaults.value = selected.value ? measureDefaultMetrics(selected.value) : { fontPt: null, widthMm: null, heightMm: null }
   highlight()
 }
 
@@ -230,7 +255,11 @@ function setFieldByKey(key: string, patch: Partial<FieldAdjustment>, rerender = 
 }
 
 function setField(patch: Partial<FieldAdjustment>) {
-  setFieldByKey(selected.value, patch, true)
+  if (!selectedIds.value.length || busy.value) return
+  for (const key of selectedIds.value) {
+    setFieldByKey(key, patch, false)
+  }
+  renderAdjustments()
 }
 
 function measureBoxMm(key: string): BoxMm | null {
@@ -250,12 +279,13 @@ function measureBoxMm(key: string): BoxMm | null {
   return { id: key, left, top, width: Math.max(2, right - left), height: Math.max(2, bottom - top) }
 }
 
-function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
+function alignSelected(action: 'left' | 'right' | 'top' | 'bottom' | 'width' | 'height' | 'font') {
   if (selectedIds.value.length < 2 || busy.value) return
   const anchorKey = selectedIds.value[0]
   const anchorBox = measureBoxMm(anchorKey)
   if (!anchorBox) return
   const anchorAdj = draft.value.forms[active.value].fields[anchorKey] || defaultFieldAdjustment()
+  const anchorEffectiveFont = anchorAdj.fontPt ?? measureDefaultMetrics(anchorKey).fontPt
   for (const key of selectedIds.value.slice(1)) {
     const box = measureBoxMm(key)
     if (!box) continue
@@ -263,15 +293,23 @@ function alignSelected(action: 'left' | 'top' | 'width' | 'height' | 'font') {
     if (action === 'left') {
       const nextX = Math.round(Math.max(-50, Math.min(50, cur.x + (anchorBox.left - box.left))) * 10) / 10
       setFieldByKey(key, { x: nextX }, false)
+    } else if (action === 'right') {
+      const targetLeft = anchorBox.left + anchorBox.width - box.width
+      const nextX = Math.round(Math.max(-50, Math.min(50, cur.x + (targetLeft - box.left))) * 10) / 10
+      setFieldByKey(key, { x: nextX }, false)
     } else if (action === 'top') {
       const nextY = Math.round(Math.max(-50, Math.min(50, cur.y + (anchorBox.top - box.top))) * 10) / 10
+      setFieldByKey(key, { y: nextY }, false)
+    } else if (action === 'bottom') {
+      const targetTop = anchorBox.top + anchorBox.height - box.height
+      const nextY = Math.round(Math.max(-50, Math.min(50, cur.y + (targetTop - box.top))) * 10) / 10
       setFieldByKey(key, { y: nextY }, false)
     } else if (action === 'width') {
       setFieldByKey(key, { widthMm: Math.round(anchorBox.width * 10) / 10 }, false)
     } else if (action === 'height') {
       setFieldByKey(key, { heightMm: Math.round(anchorBox.height * 10) / 10 }, false)
     } else if (action === 'font') {
-      setFieldByKey(key, { fontPt: anchorAdj.fontPt }, false)
+      setFieldByKey(key, { fontPt: anchorEffectiveFont }, false)
     }
   }
   renderAdjustments()
@@ -615,9 +653,11 @@ async function uploadBackground(event: Event) {
           </div>
 
           <div v-if="selectedIds.length >= 2" class="multi-align-bar">
-            <span>已多选 <b>{{ selectedIds.length }}</b> 个字段（以第 1 个为基准）：</span>
+            <span>已多选 <b>{{ selectedIds.length }}</b> 项（右侧改字号/宽高/对齐会同时应用到全部选中项）：</span>
             <ElButton size="small" @click="alignSelected('left')">左对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('right')">右对齐</ElButton>
             <ElButton size="small" @click="alignSelected('top')">顶对齐</ElButton>
+            <ElButton size="small" @click="alignSelected('bottom')">底对齐</ElButton>
             <ElButton size="small" @click="alignSelected('width')">同宽</ElButton>
             <ElButton size="small" @click="alignSelected('height')">同高</ElButton>
             <ElButton size="small" @click="alignSelected('font')">同步字号</ElButton>
@@ -644,9 +684,9 @@ async function uploadBackground(event: Event) {
               <div class="prop-grid">
                 <label class="prop-row"><span>左右 mm</span><input type="number" step="0.5" min="-50" max="50" :disabled="busy || !selected" :value="adjustment.x" @input="setNumber('x', $event)"></label>
                 <label class="prop-row"><span>上下 mm</span><input type="number" step="0.5" min="-50" max="50" :disabled="busy || !selected" :value="adjustment.y" @input="setNumber('y', $event)"></label>
-                <label class="prop-row"><span>字号 pt</span><input type="number" step="0.5" min="6" max="24" placeholder="原字号" :disabled="busy || !selected" :value="adjustment.fontPt ?? ''" @input="setNumber('fontPt', $event)"></label>
-                <label class="prop-row"><span>宽度 mm</span><input type="number" step="0.5" min="1" max="220" placeholder="原宽度" :disabled="busy || !selected" :value="adjustment.widthMm ?? ''" @input="setNumber('widthMm', $event)"></label>
-                <label class="prop-row"><span>高度 mm</span><input type="number" step="0.5" min="2" max="140" placeholder="原高度" :disabled="busy || !selected" :value="adjustment.heightMm ?? ''" @input="setNumber('heightMm', $event)"></label>
+                <label class="prop-row"><span>字号 pt</span><input type="number" step="0.5" min="6" max="24" :placeholder="selectedDefaults.fontPt != null ? `默认 ${selectedDefaults.fontPt}` : '原字号'" :disabled="busy || !selected" :value="adjustment.fontPt ?? ''" @input="setNumber('fontPt', $event)"></label>
+                <label class="prop-row"><span>宽度 mm</span><input type="number" step="0.5" min="1" max="220" :placeholder="selectedDefaults.widthMm != null ? `默认 ${selectedDefaults.widthMm}` : '原宽度'" :disabled="busy || !selected" :value="adjustment.widthMm ?? ''" @input="setNumber('widthMm', $event)"></label>
+                <label class="prop-row"><span>高度 mm</span><input type="number" step="0.5" min="2" max="140" :placeholder="selectedDefaults.heightMm != null ? `默认 ${selectedDefaults.heightMm}` : '原高度'" :disabled="busy || !selected" :value="adjustment.heightMm ?? ''" @input="setNumber('heightMm', $event)"></label>
                 <label class="prop-row"><span>对齐</span>
                   <select class="vte-select" :disabled="busy || !selected" :value="adjustment.align" @change="setAlign">
                     <option value="original">保持原样</option>
