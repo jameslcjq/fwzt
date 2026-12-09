@@ -941,7 +941,7 @@ onBeforeUnmount(() => {
                 <ElInput
                   v-model="formModal.invoice_date"
                   :disabled="!canWrite"
-                  placeholder="留空，支持输 8 位数字如 20260915"
+                  placeholder="支持输 8 位数字如 20260915"
                   @input="normalizeFormDateInput"
                   @blur="normalizeFormDateBlur"
                 />
