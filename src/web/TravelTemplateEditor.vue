@@ -8,12 +8,14 @@ import {
   moveTemplateField, parseTravelTemplates, MM_PX, TRAVEL_TEMPLATE_TYPES,
   type FieldAdjustment, type TravelTemplates, type TravelTemplateType, type TemplateFieldGroup,
 } from './travel-template-layout'
+import { defaultTravelTemplates } from './travel-default-template'
 
 const props = defineProps<{
   modelValue: boolean
   templates: TravelTemplates
   preview: (type: TravelTemplateType) => string
   previewCss: string
+  formOffset?: (type: TravelTemplateType) => { x: number; y: number }
   save: (templates: TravelTemplates) => Promise<void>
   printSample: (type: TravelTemplateType, templates: TravelTemplates) => Promise<void>
 }>()
@@ -90,11 +92,12 @@ function renderPreview() {
   try {
     shadow = host.value.shadowRoot || host.value.attachShadow({ mode: 'open' })
     shadow.replaceChildren()
+    const offset = props.formOffset ? props.formOffset(active.value) : { x: 0, y: 0 }
     const style = document.createElement('style')
     style.textContent = props.previewCss + `
-      :host {display:block;position:relative;background:white;width:${size.value.width}mm;height:${size.value.height}mm;}
-      .travel-print-root {display:block!important;position:relative!important;left:0!important;top:0!important;margin:0!important;pointer-events:auto;}
-      .travel-print-root .print-page,.school-form {margin:0!important;height:${size.value.height}mm!important;overflow:visible!important;}
+      :host {display:block;position:relative;background:white;width:${size.value.width}mm;height:${size.value.height}mm;--tv-page-w:${size.value.width}mm;--tv-page-h:${size.value.height}mm;overflow:visible;}
+      .travel-print-root {display:block!important;position:relative!important;left:0!important;top:0!important;margin:0!important;width:${size.value.width}mm;height:${size.value.height}mm;pointer-events:auto;}
+      .travel-print-root .print-page,.school-form {margin:0!important;width:${size.value.width}mm!important;height:${size.value.height}mm!important;overflow:visible!important;transform:translate(${offset.x}mm, ${offset.y}mm);transform-origin:top left;}
       .travel-print-root * {pointer-events:none;}
       .travel-print-root td {overflow:visible!important;}
       .tv-v {cursor:move;outline:1px dashed #6aa1c5;user-select:none;touch-action:none;pointer-events:auto!important;}
@@ -670,12 +673,12 @@ async function printSample() {
 async function resetForm() {
   const ok = await confirmAction({
     title: '恢复本张默认？',
-    message: '恢复本张单据的默认排版并移除参考底图？保存后生效。',
+    message: '恢复本张单据的标准默认排版并移除参考底图？保存后生效。',
     confirm: '恢复默认',
     danger: true,
   })
   if (!ok) return
-  draft.value.forms[active.value] = { fields: {} }
+  draft.value.forms[active.value] = defaultTravelTemplates().forms[active.value]
   dirty.value = true
   statusNotice.value = ''
   renderAdjustments()
@@ -802,7 +805,7 @@ async function uploadBackground(event: Event) {
 
           <div class="template-workspace">
             <div class="template-canvas-scroll">
-              <div class="template-paper-space" :style="{ width: `${size.width * zoom / 100 + 30}mm`, height: `${size.height * zoom / 100 + 30}mm` }">
+              <div class="template-paper-space" :style="{ width: `${(size.width + 60) * zoom / 100 + 30}mm`, height: `${(size.height + 40) * zoom / 100 + 30}mm` }">
                 <div ref="host" class="template-paper" :style="{ width: `${size.width}mm`, height: `${size.height}mm`, transform: `scale(${zoom / 100})` }"></div>
               </div>
             </div>

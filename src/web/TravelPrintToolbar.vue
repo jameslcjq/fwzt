@@ -21,11 +21,11 @@ import {
 } from './travel-school-forms'
 import {
   applyTravelTemplate,
-  emptyTravelTemplates,
   parseTravelTemplates,
   travelTemplateSample,
   type TravelTemplates,
 } from './travel-template-layout'
+import { BASE_TRAVEL_OFFSET, defaultTravelTemplates } from './travel-default-template'
 
 type PrintType = 'approval' | 'reimbursement' | 'school-expense' | 'school-audit' | 'all'
 type SingleFormType = Exclude<PrintType, 'all'>
@@ -67,7 +67,7 @@ const FORM_LABELS: Record<SingleFormType, string> = {
 const DEFAULT_ENABLED_FORMS: SingleFormType[] = ['approval', 'reimbursement']
 const A4_WIDTH_MM = 210
 const A4_HEIGHT_MM = 297
-const DEFAULT_OFFSET_VERSION = 7
+const DEFAULT_OFFSET_VERSION = 8
 
 const FORM_NATIVE_SIZE: Record<SingleFormType, { width: number; height: number }> = {
   approval: { width: 230, height: 140 },
@@ -76,11 +76,12 @@ const FORM_NATIVE_SIZE: Record<SingleFormType, { width: number; height: number }
   'school-audit': { width: 225, height: 135 },
 }
 
+// User-facing offsets start at (0, 0); calibrated baseline lives in BASE_TRAVEL_OFFSET.
 const DEFAULT_OFFSET: Record<SingleFormType, { x: number; y: number }> = {
-  approval: { x: -5, y: -5 },
-  reimbursement: { x: 18, y: 18 },
-  'school-expense': { x: 2, y: 15 },
-  'school-audit': { x: 40, y: 10 },
+  approval: { x: 0, y: 0 },
+  reimbursement: { x: 0, y: 0 },
+  'school-expense': { x: 0, y: 0 },
+  'school-audit': { x: 0, y: 0 },
 }
 
 function defaultLayout(type: SingleFormType): FormLayout {
@@ -119,7 +120,7 @@ const printLayouts = reactive<Record<SingleFormType, FormLayout>>({
   'school-expense': defaultLayout('school-expense'),
   'school-audit': defaultLayout('school-audit'),
 })
-const fieldTemplates = ref<TravelTemplates>(emptyTravelTemplates())
+const fieldTemplates = ref<TravelTemplates>(defaultTravelTemplates())
 const templateEditorVisible = ref(false)
 const printSettingsVisible = ref(false)
 const savingSettings = ref(false)
@@ -270,13 +271,13 @@ function syncFromServerSettings() {
 
   const rawLayout = String(props.schoolSettings.printLayout || '').trim()
   if (!rawLayout) {
-    fieldTemplates.value = emptyTravelTemplates()
+    fieldTemplates.value = defaultTravelTemplates()
     for (const type of ALL_PRINT_ORDER) printLayouts[type] = defaultLayout(type)
     return
   }
   try {
     const saved = JSON.parse(rawLayout) as Partial<Record<SingleFormType, Partial<FormLayout>>> & { offsetVersion?: number; fieldTemplates?: unknown }
-    fieldTemplates.value = parseTravelTemplates(saved.fieldTemplates)
+    fieldTemplates.value = saved.fieldTemplates ? parseTravelTemplates(saved.fieldTemplates) : defaultTravelTemplates()
     const useDefaultOffset = Number(saved.offsetVersion || 0) !== DEFAULT_OFFSET_VERSION
     for (const type of ALL_PRINT_ORDER) {
       const base = defaultLayout(type)
@@ -709,15 +710,43 @@ function templatePreviewHtml(type: SingleFormType): string {
   return shell.outerHTML
 }
 
+function formCssVars(type: SingleFormType, layout: FormLayout): string {
+  const native = FORM_NATIVE_SIZE[type]
+  const scales = effectiveScales(type, layout)
+  const rotate = layout.paper === 'a4' || layout.landscape
+  const effX = BASE_TRAVEL_OFFSET[type].x + layout.offsetX
+  const effY = BASE_TRAVEL_OFFSET[type].y + layout.offsetY
+  return [
+    `--tv-page-w:${native.width}mm`,
+    `--tv-page-h:${native.height}mm`,
+    `--tv-offset-x:${effX}mm`,
+    `--tv-offset-y:${effY}mm`,
+    `--tv-scale-x:${scales.x}`,
+    `--tv-scale-y:${scales.y}`,
+    `--tv-rotate:${rotate ? '90deg' : '0deg'}`,
+    `--tv-rotate-shift:${rotate ? `${layout.height}mm` : '0mm'}`,
+  ].join(';')
+}
+
+function editorOffsetFor(type: SingleFormType): { x: number; y: number } {
+  const layout = printLayouts[type]
+  return {
+    x: BASE_TRAVEL_OFFSET[type].x + layout.offsetX,
+    y: BASE_TRAVEL_OFFSET[type].y + layout.offsetY,
+  }
+}
+
 const printRootStyle = computed(() => {
   const native = FORM_NATIVE_SIZE[activeType.value]
   const scales = effectiveScales(activeType.value, activeLayout.value)
   const rotate = activeLayout.value.paper === 'a4' || activeLayout.value.landscape
+  const effX = BASE_TRAVEL_OFFSET[activeType.value].x + activeLayout.value.offsetX
+  const effY = BASE_TRAVEL_OFFSET[activeType.value].y + activeLayout.value.offsetY
   return {
     '--tv-page-w': `${native.width}mm`,
     '--tv-page-h': `${native.height}mm`,
-    '--tv-offset-x': `${activeLayout.value.offsetX}mm`,
-    '--tv-offset-y': `${activeLayout.value.offsetY}mm`,
+    '--tv-offset-x': `${effX}mm`,
+    '--tv-offset-y': `${effY}mm`,
     '--tv-scale-x': String(scales.x),
     '--tv-scale-y': String(scales.y),
     '--tv-rotate': rotate ? '90deg' : '0deg',
@@ -725,12 +754,12 @@ const printRootStyle = computed(() => {
   }
 })
 
-function installTravelPrintPageStyle(layout: FormLayout): () => void {
+function installTravelPrintPageStyle(useA4: boolean): () => void {
   const style = document.createElement('style')
   style.id = 'travel-print-page'
   // 单据纸不写 size（保持 auto），完全尊重用户在浏览器打印弹窗里选中的纸张尺寸与方向（如 23cm×13cm / 23cm×14cm），
   // 避免 portrait 把宽>高的自定义单据纸强行竖过来变成 13cm 宽。
-  const pageRule = layout.paper === 'a4'
+  const pageRule = useA4
     ? `size: ${A4_WIDTH_MM}mm ${A4_HEIGHT_MM}mm; margin: 0;`
     : 'margin: 0;'
   style.textContent = `
@@ -750,6 +779,8 @@ ${TRAVEL_PRINT_DOCUMENT_CSS}
     background: #fff !important;
     z-index: 99999 !important;
   }
+  .travel-print-root .tv-form-group { page-break-after: always; }
+  .travel-print-root .tv-form-group:last-child { page-break-after: auto; }
   .travel-print-root .print-page,
   .travel-print-root .school-form {
     width: var(--tv-page-w, 210mm) !important;
@@ -763,9 +794,9 @@ ${TRAVEL_PRINT_DOCUMENT_CSS}
       scale(var(--tv-scale-x, 1), var(--tv-scale-y, 1));
     transform-origin: top left;
   }
-  .travel-print-root.tv-overprint * { visibility: hidden !important; }
-  .travel-print-root.tv-overprint .tv-v { visibility: visible !important; }
-  .travel-print-root.tv-overprint td { overflow: visible !important; }
+  .travel-print-root .tv-form-group.tv-overprint * { visibility: hidden !important; }
+  .travel-print-root .tv-form-group.tv-overprint .tv-v { visibility: visible !important; }
+  .travel-print-root .tv-form-group.tv-overprint td { overflow: visible !important; }
 }`
   document.body.appendChild(style)
   return () => style.remove()
@@ -789,20 +820,36 @@ function triggerBrowserPrint(): Promise<void> {
 
 let printing = false
 
-async function printOneForm(type: SingleFormType, list: TravelPrintApplication[], templates = fieldTemplates.value, sample = false): Promise<boolean> {
-  const layout = printLayouts[type]
-  activeType.value = type
-  activeLayout.value = layout
-  printHtml.value = buildPages(type, list, sample ? TEMPLATE_SAMPLE_SETTINGS : undefined)
-  const removeStyle = installTravelPrintPageStyle(layout)
+async function printForms(types: SingleFormType[], list: TravelPrintApplication[], templates = fieldTemplates.value, sample = false): Promise<boolean> {
+  if (!types.length) return false
+  activeType.value = types[0]
+  activeLayout.value = printLayouts[types[0]]
+  const useA4 = types.every(t => printLayouts[t].paper === 'a4')
+  const groupsHtml = types
+    .map(type => {
+      const layout = printLayouts[type]
+      const cls = layout.overprint ? 'tv-form-group tv-overprint' : 'tv-form-group'
+      const body = buildPages(type, list, sample ? TEMPLATE_SAMPLE_SETTINGS : undefined)
+      return `<div class="${cls}" data-form-type="${type}" style="${formCssVars(type, layout)}">${body}</div>`
+    })
+    .join('')
+  printHtml.value = groupsHtml
+  const removeStyle = installTravelPrintPageStyle(useA4)
   try {
     await nextTick()
     const root = printRootRef.value
-    if (root && (Object.keys(templates.forms[type].fields).length || templates.forms[type].rowGapMm)) {
+    if (root) {
       root.classList.add('tv-measuring')
       try {
         await document.fonts.ready
-        applyTravelTemplate(root, templates.forms[type])
+        for (const groupEl of root.querySelectorAll<HTMLElement>('.tv-form-group[data-form-type]')) {
+          const formType = groupEl.getAttribute('data-form-type') as SingleFormType | null
+          if (!formType) continue
+          const tpl = templates.forms[formType]
+          if (tpl && (Object.keys(tpl.fields).length || tpl.rowGapMm)) {
+            applyTravelTemplate(groupEl, tpl)
+          }
+        }
       } finally {
         root.classList.remove('tv-measuring')
       }
@@ -811,7 +858,7 @@ async function printOneForm(type: SingleFormType, list: TravelPrintApplication[]
     await triggerBrowserPrint()
     return true
   } catch (cause) {
-    emit('error', `${FORM_LABELS[type]}打印失败：` + (cause instanceof Error ? cause.message : String(cause)))
+    emit('error', '打印失败：' + (cause instanceof Error ? cause.message : String(cause)))
     return false
   } finally {
     removeStyle()
@@ -832,9 +879,7 @@ async function printRows(type: PrintType, list: TravelPrintApplication[]) {
   printing = true
   try {
     const types = type === 'all' ? activeForms.value : [type]
-    for (const one of types) {
-      if (!(await printOneForm(one, list))) return
-    }
+    await printForms(types, list)
   } finally {
     printing = false
   }
@@ -861,7 +906,7 @@ async function printTemplateSample(type: SingleFormType, templates: TravelTempla
   if (printing) throw new Error('已有打印任务，请稍后试打')
   printing = true
   try {
-    await printOneForm(type, [travelTemplateSample()], templates, true)
+    await printForms([type], [travelTemplateSample()], templates, true)
   } finally {
     printing = false
   }
@@ -964,6 +1009,7 @@ defineExpose({ printSingle })
       :templates="fieldTemplates"
       :preview="templatePreviewHtml"
       :preview-css="TRAVEL_PRINT_DOCUMENT_CSS"
+      :form-offset="editorOffsetFor"
       :save="saveFieldTemplates"
       :print-sample="printTemplateSample"
     />
@@ -972,7 +1018,6 @@ defineExpose({ printSingle })
       <div
         ref="printRootRef"
         class="travel-print-root"
-        :class="{ 'tv-overprint': activeLayout.overprint }"
         :style="printRootStyle"
         v-html="printHtml"
       ></div>
