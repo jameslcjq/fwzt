@@ -1,7 +1,8 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
 import { confirmAction } from '../dialog'
+import { fitElementTextToBox } from '../template-text-fit'
 import voucherBgUrl from './reimbursement-voucher.background.jpg'
 import {
   defaultVoucherFieldAdjustment,
@@ -13,6 +14,8 @@ import {
   VOUCHER_FIELD_LABELS,
   VOUCHER_FIELD_ORDER,
   VOUCHER_SAMPLE_FIELD_VALUES,
+  voucherFieldBaseFontPt,
+  voucherFieldWraps,
   voucherTemplateItemStyle,
   type VoucherFieldAdjustment,
   type VoucherFieldAlign,
@@ -45,11 +48,14 @@ const paperRef = ref<HTMLElement | null>(null)
 
 let drag:
   | {
+      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se'
       pointer: number
       clientX: number
       clientY: number
       startX: number
       startY: number
+      startW: number
+      startH: number
       pxPerMm: number
     }
   | undefined
@@ -86,6 +92,28 @@ const adjustment = computed<VoucherFieldAdjustment>(() => {
 
 const activeBgUrl = computed(() => draft.value.background || voucherBgUrl)
 
+const selectedWraps = computed(() => {
+  if (!selectedItem.value) return false
+  return voucherFieldWraps(selectedItem.value, draft.value.fields[selectedItem.value.id])
+})
+
+function fitAllCanvasFields() {
+  void nextTick(() => {
+    const paper = paperRef.value
+    if (!paper) return
+    const itemMap = new Map(orderedItems.value.map(item => [item.id, item]))
+    for (const el of paper.querySelectorAll<HTMLElement>('.voucher-field-box[data-field-id]')) {
+      const id = el.getAttribute('data-field-id') || ''
+      const item = itemMap.get(id)
+      if (!item) continue
+      const adj = draft.value.fields[id]
+      fitElementTextToBox(el, voucherFieldBaseFontPt(item, adj), {
+        wrap: voucherFieldWraps(item, adj),
+      })
+    }
+  })
+}
+
 watch(
   () => props.modelValue,
   visible => {
@@ -99,8 +127,11 @@ watch(
     dirty.value = false
     error.value = ''
     statusNotice.value = ''
+    fitAllCanvasFields()
   },
 )
+
+watch(() => [draft.value, zoom.value], fitAllCanvasFields, { deep: true })
 
 function fieldLabel(item: VoucherTemplateItem): string {
   return VOUCHER_FIELD_LABELS[item.id] || item.field
@@ -113,6 +144,11 @@ function fieldSample(item: VoucherTemplateItem): string {
 function defaultWidthText(item: VoucherTemplateItem | null): string {
   if (!item) return '原宽度'
   return `原宽 ${pxToTemplateMm(item.width).toFixed(1)}`
+}
+
+function defaultHeightText(item: VoucherTemplateItem | null): string {
+  if (!item) return '原高度'
+  return `原高 ${pxToTemplateMm(item.height).toFixed(1)}`
 }
 
 function setField(patch: Partial<VoucherFieldAdjustment>) {
@@ -134,7 +170,7 @@ function parseInputNum(event: Event, nullable: boolean): number | null {
   return Number.isFinite(n) ? n : nullable ? null : 0
 }
 
-function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
+function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm' | 'heightMm', event: Event) {
   if (key === 'x' || key === 'y') {
     const val = parseInputNum(event, false) ?? 0
     setField({ [key]: Math.round(Math.max(-50, Math.min(50, val)) * 10) / 10 })
@@ -145,8 +181,20 @@ function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
     setField({ [key]: null })
     return
   }
-  const clamped = key === 'fontPt' ? Math.max(6, Math.min(24, val)) : Math.max(1, Math.min(225, val))
+  const clamped =
+    key === 'fontPt'
+      ? Math.max(6, Math.min(24, val))
+      : key === 'widthMm'
+        ? Math.max(1, Math.min(225, val))
+        : Math.max(2, Math.min(130, val))
   setField({ [key]: Math.round(clamped * 10) / 10 })
+}
+
+function setWrap(event: Event) {
+  if (!selectedItem.value) return
+  const checked = (event.target as HTMLInputElement).checked
+  const defaultWrap = Boolean(selectedItem.value.multiline)
+  setField({ wrap: checked === defaultWrap ? null : checked })
 }
 
 function setAlign(event: Event) {
@@ -156,20 +204,30 @@ function setAlign(event: Event) {
   }
 }
 
-function startDrag(itemId: string, event: PointerEvent) {
+function startPointerOp(
+  itemId: string,
+  kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se',
+  event: PointerEvent,
+) {
   if (busy.value || event.button !== 0 || !paperRef.value) return
+  const item = orderedItems.value.find(it => it.id === itemId)
+  if (!item) return
   selected.value = itemId
   event.preventDefault()
+  event.stopPropagation()
   const rect = paperRef.value.getBoundingClientRect()
   const pxPerMm = rect.width / PAPER_WIDTH_MM
   if (!Number.isFinite(pxPerMm) || pxPerMm <= 0) return
   const current = draft.value.fields[itemId] || defaultVoucherFieldAdjustment()
   drag = {
+    kind,
     pointer: event.pointerId,
     clientX: event.clientX,
     clientY: event.clientY,
     startX: current.x,
     startY: current.y,
+    startW: current.widthMm ?? Math.round(pxToTemplateMm(item.width) * 10) / 10,
+    startH: current.heightMm ?? Math.round(pxToTemplateMm(item.height) * 10) / 10,
     pxPerMm,
   }
   window.addEventListener('pointermove', moveDrag)
@@ -182,9 +240,20 @@ function moveDrag(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return
   const dxMm = (event.clientX - drag.clientX) / drag.pxPerMm
   const dyMm = (event.clientY - drag.clientY) / drag.pxPerMm
-  const nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
-  const nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
-  setField({ x: nextX, y: nextY })
+  if (drag.kind === 'move') {
+    const nextX = Math.round(Math.max(-50, Math.min(50, drag.startX + dxMm)) * 10) / 10
+    const nextY = Math.round(Math.max(-50, Math.min(50, drag.startY + dyMm)) * 10) / 10
+    setField({ x: nextX, y: nextY })
+    return
+  }
+  const patch: Partial<VoucherFieldAdjustment> = {}
+  if (drag.kind === 'resize-e' || drag.kind === 'resize-se') {
+    patch.widthMm = Math.round(Math.max(4, Math.min(225, drag.startW + dxMm)) * 10) / 10
+  }
+  if (drag.kind === 'resize-s' || drag.kind === 'resize-se') {
+    patch.heightMm = Math.round(Math.max(3, Math.min(130, drag.startH + dyMm)) * 10) / 10
+  }
+  setField(patch)
 }
 
 function stopDrag() {
@@ -366,19 +435,27 @@ async function handleClose() {
                   }"
                   @pointerdown.self="selected = ''"
                 >
-                  <span
+                  <div
                     v-for="item in orderedItems"
                     :key="item.id"
+                    :data-field-id="item.id"
                     class="voucher-field-box"
                     :class="{
-                      'is-multiline': item.multiline,
+                      'is-multiline': voucherFieldWraps(item, draft.fields[item.id]),
                       'is-selected': selected === item.id,
                       'is-adjusted': isVoucherFieldAdjusted(draft.fields[item.id]),
                     }"
                     :style="voucherTemplateItemStyle(item, draft.fields[item.id])"
                     :title="fieldLabel(item)"
-                    @pointerdown="startDrag(item.id, $event)"
-                  >{{ fieldSample(item) }}</span>
+                    @pointerdown="startPointerOp(item.id, 'move', $event)"
+                  >
+                    {{ fieldSample(item) }}
+                    <template v-if="selected === item.id">
+                      <span class="resize-handle is-e" title="拖动调整宽度" @pointerdown="startPointerOp(item.id, 'resize-e', $event)" />
+                      <span class="resize-handle is-s" title="拖动调整高度" @pointerdown="startPointerOp(item.id, 'resize-s', $event)" />
+                      <span class="resize-handle is-se" title="拖动调整宽和高" @pointerdown="startPointerOp(item.id, 'resize-se', $event)" />
+                    </template>
+                  </div>
                 </div>
               </div>
             </div>
@@ -449,6 +526,19 @@ async function handleClose() {
                   >
                 </label>
                 <label class="prop-row">
+                  <span>高度 mm</span>
+                  <input
+                    type="number"
+                    step="0.5"
+                    min="2"
+                    max="130"
+                    :placeholder="defaultHeightText(selectedItem)"
+                    :disabled="busy || !selected"
+                    :value="adjustment.heightMm ?? ''"
+                    @input="setNumber('heightMm', $event)"
+                  >
+                </label>
+                <label class="prop-row">
                   <span>对齐</span>
                   <select class="vte-select" :disabled="busy || !selected" :value="adjustment.align" @change="setAlign">
                     <option value="original">保持原样</option>
@@ -457,12 +547,21 @@ async function handleClose() {
                     <option value="right">右对齐</option>
                   </select>
                 </label>
+                <label class="prop-check">
+                  <input
+                    type="checkbox"
+                    :disabled="busy || !selected"
+                    :checked="selectedWraps"
+                    @change="setWrap"
+                  >
+                  <span>允许自动换行</span>
+                </label>
                 <div>
                   <ElButton size="small" :disabled="!selected || busy" @click="resetField">恢复选中字段</ElButton>
                 </div>
               </div>
 
-              <p class="template-note">正数向右／向下；字号、宽度留空沿用原值。带 ★ 表示该字段已微调。</p>
+              <p class="template-note">正数向右／向下；选中蓝框后可直接拖动右边、底边或右下角蓝点缩放宽高。文字超出占位框时默认自动缩小字号；勾选「允许自动换行」则先按框宽折行，超出框高再缩小。</p>
 
               <label class="template-image-label">参考底图（仅预览，不打印）
                 <input type="file" accept="image/png,image/jpeg" :disabled="busy" @change="uploadBackground">
@@ -578,6 +677,41 @@ async function handleClose() {
   outline: 2px solid #1767ae !important;
   background: rgba(237, 246, 255, 0.88);
   z-index: 2;
+  overflow: visible !important;
+}
+.resize-handle {
+  position: absolute;
+  width: 9px;
+  height: 9px;
+  background: #1767ae;
+  border: 1.5px solid #fff;
+  border-radius: 2px;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  z-index: 4;
+}
+.resize-handle.is-e {
+  right: -5px;
+  top: 50%;
+  transform: translateY(-50%);
+  cursor: ew-resize;
+}
+.resize-handle.is-s {
+  bottom: -5px;
+  left: 50%;
+  transform: translateX(-50%);
+  cursor: ns-resize;
+}
+.resize-handle.is-se {
+  right: -5px;
+  bottom: -5px;
+  cursor: nwse-resize;
+}
+.prop-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  cursor: pointer;
 }
 .template-properties { overflow: auto; padding: 2px 6px; display: flex; flex-direction: column; gap: 6px; }
 .template-field-list { width: 100%; border: 1px solid #d0d7df; border-radius: 4px; font-size: 12px; }

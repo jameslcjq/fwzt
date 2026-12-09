@@ -1,13 +1,30 @@
 // 差旅四张单据的字段级套打模板解析与应用（移植自工资报账桌面端）。
+import { fitElementTextToBox } from './template-text-fit'
 import type { TravelPrintApplication } from './travel-school-forms'
 
 export const TRAVEL_TEMPLATE_TYPES = ['approval', 'reimbursement', 'school-expense', 'school-audit'] as const
 export type TravelTemplateType = typeof TRAVEL_TEMPLATE_TYPES[number]
-export type FieldAdjustment = { x: number; y: number; fontPt: number | null; widthMm: number | null; align: 'original' | 'left' | 'center' | 'right' }
+export type FieldAdjustment = {
+  x: number
+  y: number
+  fontPt: number | null
+  widthMm: number | null
+  heightMm: number | null
+  align: 'original' | 'left' | 'center' | 'right'
+  wrap: boolean
+}
 export type TravelFieldTemplate = { fields: Record<string, FieldAdjustment>; background?: string; rowGapMm?: number }
 export type TravelTemplates = { version: 1; forms: Record<TravelTemplateType, TravelFieldTemplate> }
 export const MM_PX = 96 / 25.4
-export const defaultFieldAdjustment = (): FieldAdjustment => ({ x: 0, y: 0, fontPt: null, widthMm: null, align: 'original' })
+export const defaultFieldAdjustment = (): FieldAdjustment => ({
+  x: 0,
+  y: 0,
+  fontPt: null,
+  widthMm: null,
+  heightMm: null,
+  align: 'original',
+  wrap: false,
+})
 
 export function emptyTravelTemplates(): TravelTemplates {
   return { version: 1, forms: { approval: { fields: {} }, reimbursement: { fields: {} }, 'school-expense': { fields: {} }, 'school-audit': { fields: {} } } }
@@ -44,7 +61,10 @@ export function parseTravelTemplates(value: unknown): TravelTemplates {
       result.forms[type].fields[key] = {
         x: number(field.x, -50, 50), y: number(field.y, -50, 50),
         fontPt: field.fontPt === null ? null : number(field.fontPt, 6, 24),
-        widthMm: field.widthMm === null ? null : number(field.widthMm, 1, 220), align,
+        widthMm: field.widthMm === null ? null : number(field.widthMm, 1, 220),
+        heightMm: field.heightMm === undefined || field.heightMm === null ? null : number(field.heightMm, 2, 140),
+        align,
+        wrap: field.wrap === true,
       }
     }
     if (form.background !== undefined) {
@@ -159,20 +179,29 @@ export function applyTravelTemplate(root: HTMLElement, template: TravelFieldTemp
       output.className = 'tv-v'
       output.setAttribute('data-template-output', group.key)
       output.textContent = value.textContent
+      const widthPx = rect.width / scale * widthScale
+      const heightPx = adjustment.heightMm !== null ? adjustment.heightMm * MM_PX : rect.height / scale
+      const baseFontPt = adjustment.fontPt !== null ? adjustment.fontPt : (parseFloat(css.fontSize) || 13.33) * 72 / 96
       Object.assign(output.style, {
-        position: 'absolute', display: 'block', margin: '0', padding: '0', border: '0', whiteSpace: 'nowrap',
+        position: 'absolute', display: 'block', margin: '0', padding: '0', border: '0', boxSizing: 'border-box',
+        whiteSpace: adjustment.wrap ? 'pre-wrap' : 'nowrap',
+        wordBreak: adjustment.wrap ? 'break-word' : 'normal',
+        overflowWrap: adjustment.wrap ? 'anywhere' : 'normal',
         left: `${(left - pageRect.left + (rect.left - left) * widthScale) / scale + adjustment.x * MM_PX}px`,
         top: `${(rect.top - pageRect.top) / scale + (adjustment.y + rowShift) * MM_PX}px`,
-        width: `${rect.width / scale * widthScale}px`, lineHeight: `${rect.height / scale}px`,
+        width: `${widthPx}px`,
+        height: `${heightPx}px`,
+        lineHeight: adjustment.wrap ? '1.25' : `${heightPx}px`,
         fontFamily: css.fontFamily, fontWeight: css.fontWeight, fontStyle: css.fontStyle, color: css.color,
-        fontSize: adjustment.fontPt === null ? css.fontSize : `${adjustment.fontPt}pt`,
+        fontSize: `${baseFontPt}pt`,
         textAlign: adjustment.align === 'original' ? css.textAlign : adjustment.align,
-        overflow: 'visible', zIndex: '2',
+        overflow: 'hidden', zIndex: '2',
       })
       originalOpacity.set(value, { value: value.style.getPropertyValue('opacity'), priority: value.style.getPropertyPriority('opacity') })
       value.style.setProperty('opacity', '0', 'important')
       value.setAttribute('data-template-placeholder', '')
       group.page.appendChild(output)
+      fitElementTextToBox(output, baseFontPt, { wrap: adjustment.wrap })
     }
   }
 }

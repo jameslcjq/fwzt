@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton } from 'element-plus'
 import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { fitElementTextToBox } from '../template-text-fit'
 import voucherBgUrl from './reimbursement-voucher.background.jpg'
 import {
   buildExpenseSubjectSummary,
@@ -15,6 +16,8 @@ import {
   reimbursementVoucherTemplateItems,
   toAccountingMoney,
   toUpperMoney,
+  voucherFieldBaseFontPt,
+  voucherFieldWraps,
   voucherTemplateItemStyle,
   voucherTemplateItemText,
   type ReimbursePackage,
@@ -167,6 +170,24 @@ async function refreshDetailPagination() {
   previewError.value = result.error
 }
 
+async function fitOverprintVoucherFields() {
+  if (!props.modelValue || activeTab.value !== 'voucher' || voucherConfig.mode === 'plain-a4-continuous') return
+  await nextTick()
+  if (document.fonts?.ready) await document.fonts.ready
+  const container = document.getElementById('rb-overprint-voucher-preview')
+  if (!container) return
+  const itemMap = new Map(reimbursementVoucherTemplateItems.map(item => [item.id, item]))
+  for (const el of container.querySelectorAll<HTMLElement>('.rb-overprint-field[data-field-id]')) {
+    const id = el.getAttribute('data-field-id') || ''
+    const item = itemMap.get(id)
+    if (!item) continue
+    const adj = voucherFieldTemplate.value.fields[id]
+    fitElementTextToBox(el, voucherFieldBaseFontPt(item, adj), {
+      wrap: voucherFieldWraps(item, adj),
+    })
+  }
+}
+
 watch(
   () => [props.modelValue, props.pkg, props.initialTab] as const,
   async ([visible, , initTab]) => {
@@ -174,8 +195,16 @@ watch(
     activeTab.value = initTab ?? 'detail'
     await loadSavedSettings()
     await refreshDetailPagination()
+    await fitOverprintVoucherFields()
   },
   { immediate: true },
+)
+
+watch(
+  () => [activeTab.value, voucherConfig.mode, voucherFieldTemplate.value, voucherPackages.value] as const,
+  () => {
+    void fitOverprintVoucherFields()
+  },
 )
 
 watch(
@@ -384,6 +413,7 @@ async function printCurrentTab() {
         `.rb-plain-voucher-half { transform: translate(${voucherConfig.offsetXmm}mm, ${voucherConfig.offsetYmm}mm); font-family: ${fontCss}; }`,
       )
     } else if (voucherConfig.mode === 'overprint-sheet') {
+      await fitOverprintVoucherFields()
       const container = document.getElementById('rb-overprint-voucher-preview')
       if (!container) return
       printHtml.value = container.innerHTML
@@ -394,6 +424,7 @@ async function printCurrentTab() {
       )
     } else {
       // Laser printer A4 rotated 90 degrees for 230x132mm pre-printed slip
+      await fitOverprintVoucherFields()
       const container = document.getElementById('rb-overprint-voucher-preview')
       if (!container) return
       printHtml.value = container.innerHTML
@@ -646,8 +677,9 @@ onMounted(() => {
               <span
                 v-for="item in reimbursementVoucherTemplateItems"
                 :key="item.id"
+                :data-field-id="item.id"
                 class="rb-overprint-field"
-                :class="{ 'is-multiline': item.multiline }"
+                :class="{ 'is-multiline': voucherFieldWraps(item, voucherFieldTemplate.fields[item.id]) }"
                 :style="voucherTemplateItemStyle(item, voucherFieldTemplate.fields[item.id])"
               >{{ formatOverprintField(vPkg, item) }}</span>
             </div>

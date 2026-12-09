@@ -38,7 +38,18 @@ const zoom = ref(100)
 let shadow: ShadowRoot | undefined
 let paper: HTMLElement | undefined
 let groups: TemplateFieldGroup[] = []
-let drag: { pointer: number; clientX: number; clientY: number; field: FieldAdjustment; scale: number } | undefined
+let drag:
+  | {
+      kind: 'move' | 'resize-e' | 'resize-s' | 'resize-se'
+      pointer: number
+      clientX: number
+      clientY: number
+      field: FieldAdjustment
+      startW: number
+      startH: number
+      scale: number
+    }
+  | undefined
 
 const adjustment = computed(() => draft.value.forms[active.value].fields[selected.value] || defaultFieldAdjustment())
 const filteredFields = computed(() => fields.value.filter(field => `${field.label} ${field.value}`.includes(search.value)))
@@ -69,10 +80,14 @@ function renderPreview() {
       .travel-print-root td {overflow:visible!important;}
       .tv-v {cursor:move;outline:1px dashed #6aa1c5;user-select:none;touch-action:none;}
       [data-template-selected] {outline:2px solid #1767ae!important;background:#edf6ff;}
+      .vte-resize-handle {position:absolute;width:9px;height:9px;background:#1767ae;border:1.5px solid #fff;border-radius:2px;box-shadow:0 1px 3px rgba(0,0,0,.35);z-index:20;box-sizing:border-box;touch-action:none;}
+      .vte-resize-handle[data-resize="e"] {cursor:ew-resize;}
+      .vte-resize-handle[data-resize="s"] {cursor:ns-resize;}
+      .vte-resize-handle[data-resize="se"] {cursor:nwse-resize;}
       .vte-bottom-image {position:absolute;inset:0;width:100%;height:100%;object-fit:fill;pointer-events:none;}
       :host(.vte-with-image) .print-page,:host(.vte-with-image) .school-form {background:transparent!important;}
       :host(.vte-with-image) .travel-print-root * {visibility:hidden;}
-      :host(.vte-with-image) .travel-print-root .tv-v {visibility:visible;}
+      :host(.vte-with-image) .travel-print-root .tv-v, :host(.vte-with-image) .travel-print-root .vte-resize-handle {visibility:visible;}
     `
     shadow.append(style)
     const content = document.createElement('div')
@@ -111,10 +126,39 @@ function renderAdjustments() {
 function highlight() {
   if (!paper) return
   paper.querySelectorAll('[data-template-selected]').forEach(element => element.removeAttribute('data-template-selected'))
+  paper.querySelectorAll('.vte-resize-handle').forEach(handle => handle.remove())
   const group = groups.find(item => item.key === selected.value)
   if (!group) return
   const outputs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(element => element.getAttribute('data-template-output') === group.key)
-  for (const element of outputs.length ? outputs : group.values) element.setAttribute('data-template-selected', '')
+  const targets = outputs.length ? outputs : group.values
+  for (const element of targets) element.setAttribute('data-template-selected', '')
+
+  // Place E / S / SE drag-resize handles around the selected target bounding box
+  const pageRect = group.page.getBoundingClientRect()
+  const pageWidth = group.page.offsetWidth
+  if (!pageWidth || !pageRect.width || !targets.length) return
+  const scale = pageRect.width / pageWidth
+  const rects = targets.map(el => el.getBoundingClientRect())
+  const left = (Math.min(...rects.map(r => r.left)) - pageRect.left) / scale
+  const top = (Math.min(...rects.map(r => r.top)) - pageRect.top) / scale
+  const right = (Math.max(...rects.map(r => r.right)) - pageRect.left) / scale
+  const bottom = (Math.max(...rects.map(r => r.bottom)) - pageRect.top) / scale
+  group.page.style.position = 'relative'
+  const specs: Array<{ dir: 'e' | 's' | 'se'; x: number; y: number; title: string }> = [
+    { dir: 'e', x: right - 4.5, y: (top + bottom) / 2 - 4.5, title: '拖动调整宽度' },
+    { dir: 's', x: (left + right) / 2 - 4.5, y: bottom - 4.5, title: '拖动调整高度' },
+    { dir: 'se', x: right - 4.5, y: bottom - 4.5, title: '拖动调整宽和高' },
+  ]
+  for (const spec of specs) {
+    const handle = document.createElement('span')
+    handle.className = 'vte-resize-handle'
+    handle.setAttribute('data-resize', spec.dir)
+    handle.setAttribute('data-resize-key', group.key)
+    handle.title = spec.title
+    handle.style.left = `${spec.x}px`
+    handle.style.top = `${spec.y}px`
+    group.page.appendChild(handle)
+  }
 }
 
 function select(key: string) { selected.value = key; highlight() }
@@ -134,7 +178,7 @@ function parseInputNum(event: Event, nullable: boolean): number | null {
   return Number.isFinite(n) ? n : (nullable ? null : 0)
 }
 
-function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
+function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm' | 'heightMm', event: Event) {
   if (key === 'x' || key === 'y') {
     const val = parseInputNum(event, false) ?? 0
     setField({ [key]: Math.max(-50, Math.min(50, val)) })
@@ -142,8 +186,12 @@ function setNumber(key: 'x' | 'y' | 'fontPt' | 'widthMm', event: Event) {
   }
   const val = parseInputNum(event, true)
   if (val === null) { setField({ [key]: null }); return }
-  const clamped = key === 'fontPt' ? Math.max(6, Math.min(24, val)) : Math.max(1, Math.min(220, val))
-  setField({ [key]: clamped })
+  const clamped = key === 'fontPt' ? Math.max(6, Math.min(24, val)) : key === 'widthMm' ? Math.max(1, Math.min(220, val)) : Math.max(2, Math.min(140, val))
+  setField({ [key]: Math.round(clamped * 10) / 10 })
+}
+
+function setWrap(event: Event) {
+  setField({ wrap: (event.target as HTMLInputElement).checked })
 }
 
 function setAlign(event: Event) {
@@ -153,21 +201,66 @@ function setAlign(event: Event) {
   }
 }
 
+function measureGroupBoxMm(key: string): { w: number; h: number } {
+  const group = groups.find(item => item.key === key)
+  if (!group || !paper || !host.value) return { w: 20, h: 6 }
+  const outputs = Array.from(paper.querySelectorAll<HTMLElement>('[data-template-output]')).filter(el => el.getAttribute('data-template-output') === key)
+  const targets = outputs.length ? outputs : group.values
+  if (!targets.length) return { w: 20, h: 6 }
+  const scale = host.value.getBoundingClientRect().width / (size.value.width * MM_PX)
+  const rects = targets.map(el => el.getBoundingClientRect())
+  const wPx = Math.max(...rects.map(r => r.right)) - Math.min(...rects.map(r => r.left))
+  const hPx = Math.max(...rects.map(r => r.bottom)) - Math.min(...rects.map(r => r.top))
+  return {
+    w: Math.max(2, Math.round((wPx / (MM_PX * scale)) * 10) / 10),
+    h: Math.max(2, Math.round((hPx / (MM_PX * scale)) * 10) / 10),
+  }
+}
+
 function startDrag(event: Event) {
   const pointer = event as PointerEvent
-  if (busy.value || pointer.button !== 0) return
-  const target = pointer.composedPath().find(node => node instanceof HTMLElement && node.classList.contains('tv-v')) as HTMLElement | undefined
+  if (busy.value || pointer.button !== 0 || !host.value) return
+  const path = pointer.composedPath()
+  const handle = path.find(node => node instanceof HTMLElement && node.classList.contains('vte-resize-handle')) as HTMLElement | undefined
+  if (handle) {
+    const dir = handle.getAttribute('data-resize') as 'e' | 's' | 'se' | null
+    const key = handle.getAttribute('data-resize-key') || selected.value
+    if (!dir || !key) return
+    select(key)
+    pointer.preventDefault()
+    const measured = measureGroupBoxMm(key)
+    drag = {
+      kind: `resize-${dir}`,
+      pointer: pointer.pointerId,
+      clientX: pointer.clientX,
+      clientY: pointer.clientY,
+      field: { ...adjustment.value },
+      startW: adjustment.value.widthMm ?? measured.w,
+      startH: adjustment.value.heightMm ?? measured.h,
+      scale: host.value.getBoundingClientRect().width / (size.value.width * MM_PX),
+    }
+    window.addEventListener('pointermove', moveDrag)
+    window.addEventListener('pointerup', stopDrag)
+    window.addEventListener('pointercancel', stopDrag)
+    window.addEventListener('blur', stopDrag)
+    return
+  }
+
+  const target = path.find(node => node instanceof HTMLElement && node.classList.contains('tv-v')) as HTMLElement | undefined
   if (!target) return
   const key = target.getAttribute('data-template-output') || groups.find(group => group.values.includes(target))?.key
   if (!key) return
   select(key)
   pointer.preventDefault()
   drag = {
+    kind: 'move',
     pointer: pointer.pointerId,
     clientX: pointer.clientX,
     clientY: pointer.clientY,
     field: { ...adjustment.value },
-    scale: host.value!.getBoundingClientRect().width / (size.value.width * MM_PX),
+    startW: 0,
+    startH: 0,
+    scale: host.value.getBoundingClientRect().width / (size.value.width * MM_PX),
   }
   window.addEventListener('pointermove', moveDrag)
   window.addEventListener('pointerup', stopDrag)
@@ -177,7 +270,20 @@ function startDrag(event: Event) {
 
 function moveDrag(event: PointerEvent) {
   if (!drag || event.pointerId !== drag.pointer) return
-  setField(moveTemplateField(drag.field, (event.clientX - drag.clientX) / (MM_PX * drag.scale), (event.clientY - drag.clientY) / (MM_PX * drag.scale)))
+  const dxMm = (event.clientX - drag.clientX) / (MM_PX * drag.scale)
+  const dyMm = (event.clientY - drag.clientY) / (MM_PX * drag.scale)
+  if (drag.kind === 'move') {
+    setField(moveTemplateField(drag.field, dxMm, dyMm))
+    return
+  }
+  const patch: Partial<FieldAdjustment> = {}
+  if (drag.kind === 'resize-e' || drag.kind === 'resize-se') {
+    patch.widthMm = Math.round(Math.max(4, Math.min(220, drag.startW + dxMm)) * 10) / 10
+  }
+  if (drag.kind === 'resize-s' || drag.kind === 'resize-se') {
+    patch.heightMm = Math.round(Math.max(3, Math.min(140, drag.startH + dyMm)) * 10) / 10
+  }
+  setField(patch)
 }
 
 function stopDrag() {
@@ -361,6 +467,7 @@ async function uploadBackground(event: Event) {
                 <label class="prop-row"><span>上下 mm</span><input type="number" step="0.5" min="-50" max="50" :disabled="busy || !selected" :value="adjustment.y" @input="setNumber('y', $event)"></label>
                 <label class="prop-row"><span>字号 pt</span><input type="number" step="0.5" min="6" max="24" placeholder="原字号" :disabled="busy || !selected" :value="adjustment.fontPt ?? ''" @input="setNumber('fontPt', $event)"></label>
                 <label class="prop-row"><span>宽度 mm</span><input type="number" step="0.5" min="1" max="220" placeholder="原宽度" :disabled="busy || !selected" :value="adjustment.widthMm ?? ''" @input="setNumber('widthMm', $event)"></label>
+                <label class="prop-row"><span>高度 mm</span><input type="number" step="0.5" min="2" max="140" placeholder="原高度" :disabled="busy || !selected" :value="adjustment.heightMm ?? ''" @input="setNumber('heightMm', $event)"></label>
                 <label class="prop-row"><span>对齐</span>
                   <select class="vte-select" :disabled="busy || !selected" :value="adjustment.align" @change="setAlign">
                     <option value="original">保持原样</option>
@@ -369,10 +476,11 @@ async function uploadBackground(event: Event) {
                     <option value="right">右对齐</option>
                   </select>
                 </label>
+                <label class="prop-check"><input type="checkbox" :disabled="busy || !selected" :checked="adjustment.wrap" @change="setWrap"><span>允许自动换行</span></label>
                 <div><ElButton size="small" :disabled="!selected || busy" @click="resetField">恢复选中字段</ElButton></div>
               </div>
 
-              <p class="template-note">正数向右／向下；字号、宽度留空沿用原值。签字空栏不自动填字。</p>
+              <p class="template-note">正数向右／向下；选中蓝框后可直接拖动右边、底边或右下角蓝点缩放宽高。文字超出占位框时默认自动缩小字号；勾选「允许自动换行」则先按框宽折行，超出框高再缩小。</p>
 
               <template v-if="active === 'reimbursement' || active === 'school-expense'">
                 <label class="prop-row"><span>明细行距增量 mm</span><input type="number" step="0.5" min="-3" max="8" :disabled="busy" :value="draft.forms[active].rowGapMm || 0" @input="setRowGap"></label>
@@ -481,6 +589,7 @@ async function uploadBackground(event: Event) {
 .template-field-list option { padding: 4px 6px; }
 .prop-grid { display: grid; gap: 8px; margin-top: 4px; }
 .prop-row { display: grid; grid-template-columns: 86px minmax(0, 1fr); align-items: center; gap: 8px; font-size: 13px; }
+.prop-check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; cursor: pointer; }
 .prop-row input {
   width: 100%;
   box-sizing: border-box;

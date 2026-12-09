@@ -282,7 +282,9 @@ export interface VoucherFieldAdjustment {
   y: number
   fontPt: number | null
   widthMm: number | null
+  heightMm: number | null
   align: VoucherFieldAlign
+  wrap: boolean | null
 }
 
 export interface VoucherFieldTemplate {
@@ -339,7 +341,7 @@ export const VOUCHER_SAMPLE_FIELD_VALUES: Record<string, string> = {
 }
 
 export function defaultVoucherFieldAdjustment(): VoucherFieldAdjustment {
-  return { x: 0, y: 0, fontPt: null, widthMm: null, align: 'original' }
+  return { x: 0, y: 0, fontPt: null, widthMm: null, heightMm: null, align: 'original', wrap: null }
 }
 
 export function emptyVoucherFieldTemplate(): VoucherFieldTemplate {
@@ -361,7 +363,15 @@ function clampNullableNum(value: unknown, min: number, max: number): number | nu
 
 export function isVoucherFieldAdjusted(adj?: VoucherFieldAdjustment | null): boolean {
   if (!adj) return false
-  return adj.x !== 0 || adj.y !== 0 || adj.fontPt !== null || adj.widthMm !== null || adj.align !== 'original'
+  return (
+    adj.x !== 0 ||
+    adj.y !== 0 ||
+    adj.fontPt !== null ||
+    adj.widthMm !== null ||
+    adj.heightMm !== null ||
+    adj.align !== 'original' ||
+    adj.wrap !== null
+  )
 }
 
 export function parseVoucherFieldTemplate(raw: unknown): VoucherFieldTemplate {
@@ -394,7 +404,9 @@ export function parseVoucherFieldTemplate(raw: unknown): VoucherFieldTemplate {
         y: clampNum(e.y, -50, 50, 0),
         fontPt: clampNullableNum(e.fontPt, 6, 24),
         widthMm: clampNullableNum(e.widthMm, 1, 225),
+        heightMm: clampNullableNum(e.heightMm, 2, 130),
         align,
+        wrap: typeof e.wrap === 'boolean' ? e.wrap : null,
       }
       if (isVoucherFieldAdjusted(normalized)) {
         fields[id] = normalized
@@ -412,6 +424,14 @@ export function parseVoucherFieldTemplate(raw: unknown): VoucherFieldTemplate {
   return result
 }
 
+export function voucherFieldWraps(item: VoucherTemplateItem, adj?: VoucherFieldAdjustment | null): boolean {
+  return adj?.wrap ?? Boolean(item.multiline)
+}
+
+export function voucherFieldBaseFontPt(item: VoucherTemplateItem, adj?: VoucherFieldAdjustment | null): number {
+  return adj?.fontPt != null ? adj.fontPt : item.fontSize
+}
+
 export function voucherTemplateItemStyle(
   item: VoucherTemplateItem,
   adj?: VoucherFieldAdjustment | null,
@@ -423,14 +443,21 @@ export function voucherTemplateItemStyle(
   const leftMm = pxToTemplateMm(item.left) + (adj?.x ?? 0)
   const topMm = pxToTemplateMm(item.top) + (adj?.y ?? 0)
   const widthMm = adj?.widthMm != null ? adj.widthMm : pxToTemplateMm(item.width)
-  const fontSizePt = adj?.fontPt != null ? adj.fontPt : item.fontSize
+  const heightMm = adj?.heightMm != null ? adj.heightMm : pxToTemplateMm(item.height)
+  const fontSizePt = voucherFieldBaseFontPt(item, adj)
+  const wraps = voucherFieldWraps(item, adj)
   return {
     left: `${leftMm.toFixed(2)}mm`,
     top: `${topMm.toFixed(2)}mm`,
     width: `${widthMm.toFixed(2)}mm`,
-    height: `${pxToTemplateMm(item.height).toFixed(2)}mm`,
+    height: `${heightMm.toFixed(2)}mm`,
     fontSize: `${fontSizePt}pt`,
     textAlign,
+    whiteSpace: wraps ? 'pre-wrap' : 'nowrap',
+    wordBreak: wraps ? 'break-word' : undefined,
+    overflowWrap: wraps ? 'anywhere' : undefined,
+    lineHeight: wraps ? 1.3 : 1.25,
+    overflow: 'hidden',
   }
 }
 

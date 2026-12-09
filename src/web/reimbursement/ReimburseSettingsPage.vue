@@ -5,6 +5,7 @@ import { isRecord } from '../api'
 import { confirmAction } from '../dialog'
 import QrCodeBox from '../QrCodeBox.vue'
 import { describeSchoolError, schoolRequest } from '../school-api'
+import { fitElementTextToBox } from '../template-text-fit'
 import ToastNotice from '../ToastNotice.vue'
 import TravelPrintToolbar from '../TravelPrintToolbar.vue'
 import VoucherTemplateEditor from './VoucherTemplateEditor.vue'
@@ -14,6 +15,8 @@ import {
   reimburseRequest,
   reimbursementVoucherTemplateItems,
   VOUCHER_SAMPLE_FIELD_VALUES,
+  voucherFieldBaseFontPt,
+  voucherFieldWraps,
   voucherTemplateItemStyle,
   type VoucherFieldTemplate,
 } from './reimburse-api'
@@ -68,6 +71,7 @@ const voucherConfig = reactive<VoucherPrintConfig>({
 const voucherFieldTemplate = ref<VoucherFieldTemplate>(emptyVoucherFieldTemplate())
 const voucherTemplateEditorOpen = ref(false)
 const printHtml = ref('')
+const samplePrintHostRef = ref<HTMLElement | null>(null)
 
 // ---- Travel Print & Basic Settings State ----
 const travelAvailable = ref(true)
@@ -268,7 +272,9 @@ async function printVoucherTemplateSample(tpl: VoucherFieldTemplate) {
   const fontCss = resolveFontCss(voucherConfig.fontFamily)
   const fieldsHtml = reimbursementVoucherTemplateItems
     .map(item => {
-      const style = voucherTemplateItemStyle(item, tpl.fields[item.id])
+      const adj = tpl.fields[item.id]
+      const style = voucherTemplateItemStyle(item, adj)
+      const wraps = voucherFieldWraps(item, adj)
       const css = [
         `left:${style.left}`,
         `top:${style.top}`,
@@ -276,14 +282,35 @@ async function printVoucherTemplateSample(tpl: VoucherFieldTemplate) {
         `height:${style.height}`,
         `font-size:${style.fontSize}`,
         `text-align:${style.textAlign}`,
-      ].join(';')
-      const cls = item.multiline ? 'rb-overprint-field is-multiline' : 'rb-overprint-field'
+        `white-space:${wraps ? 'pre-wrap' : 'nowrap'}`,
+        wraps ? 'word-break:break-word;overflow-wrap:anywhere' : '',
+        `line-height:${wraps ? 1.3 : 1.25}`,
+        'overflow:hidden',
+      ].filter(Boolean).join(';')
+      const cls = wraps ? 'rb-overprint-field is-multiline' : 'rb-overprint-field'
       const text = escapeHtml(VOUCHER_SAMPLE_FIELD_VALUES[item.id] || item.field)
-      return `<span class="${cls}" style="${css}">${text}</span>`
+      return `<span data-field-id="${item.id}" class="${cls}" style="${css}">${text}</span>`
     })
     .join('')
-  printHtml.value = `<div class="rb-overprint-page">${fieldsHtml}</div>`
+  printHtml.value = `<div class="rb-overprint-page" style="font-family:${escapeHtml(fontCss)}">${fieldsHtml}</div>`
   await nextTick()
+  const host = samplePrintHostRef.value
+  if (host) {
+    host.classList.add('rb-measuring')
+    try {
+      if (document.fonts?.ready) await document.fonts.ready
+      const itemMap = new Map(reimbursementVoucherTemplateItems.map(item => [item.id, item]))
+      for (const el of host.querySelectorAll<HTMLElement>('.rb-overprint-field[data-field-id]')) {
+        const id = el.getAttribute('data-field-id') || ''
+        const item = itemMap.get(id)
+        if (!item) continue
+        const adj = tpl.fields[id]
+        fitElementTextToBox(el, voucherFieldBaseFontPt(item, adj), { wrap: voucherFieldWraps(item, adj) })
+      }
+    } finally {
+      host.classList.remove('rb-measuring')
+    }
+  }
   if (voucherConfig.mode === 'overprint-a4-rot') {
     await triggerVoucherSamplePrint(
       'size: 210mm 297mm; margin: 0;',
@@ -580,7 +607,7 @@ onMounted(() => {
     />
 
     <Teleport to="body">
-      <div class="rb-settings-print-host" v-html="printHtml"></div>
+      <div ref="samplePrintHostRef" class="rb-settings-print-host" v-html="printHtml"></div>
     </Teleport>
   </section>
 </template>
@@ -639,4 +666,12 @@ onMounted(() => {
 
 <style>
 .rb-settings-print-host { display: none; }
+.rb-settings-print-host.rb-measuring {
+  display: block !important;
+  position: fixed;
+  left: -10000px;
+  top: 0;
+  visibility: hidden;
+  pointer-events: none;
+}
 </style>
