@@ -286,7 +286,7 @@ function openNewModal() {
     reimburser_name: '',
     payee_bank: '',
     payee_account: '',
-    invoice_date: localTodayText(),
+    invoice_date: '',
     invoice_no: '',
     invoice_code: '',
     reimbursement_subject: '',
@@ -348,6 +348,27 @@ function normalizeFormDateBlur() {
   if (!raw) return
   const res = parseInvoiceDate(raw)
   if (res.ok) formModal.invoice_date = res.value
+}
+
+function normalizeFormDateInput(val: string) {
+  if (/^\d{8}$/.test(val.trim())) {
+    const res = parseInvoiceDate(val.trim())
+    if (res.ok) formModal.invoice_date = res.value
+  }
+}
+
+function normalizeBatchDateBlur(line: BatchEntryLine) {
+  const raw = line.invoice_date.trim()
+  if (!raw) return
+  const res = parseInvoiceDate(raw)
+  if (res.ok) line.invoice_date = res.value
+}
+
+function normalizeBatchDateInput(line: BatchEntryLine, val: string) {
+  if (/^\d{8}$/.test(val.trim())) {
+    const res = parseInvoiceDate(val.trim())
+    if (res.ok) line.invoice_date = res.value
+  }
 }
 
 function saveSingleInvoice() {
@@ -429,7 +450,7 @@ function newBatchLine(): BatchEntryLine {
   batchLineKey += 1
   return {
     key: batchLineKey,
-    invoice_date: localTodayText(),
+    invoice_date: '',
     pay_amount: '',
     reimbursement_subject: '',
     summary: '',
@@ -920,7 +941,8 @@ onBeforeUnmount(() => {
                 <ElInput
                   v-model="formModal.invoice_date"
                   :disabled="!canWrite"
-                  placeholder="YYYY-MM-DD 或 20260915"
+                  placeholder="留空，支持输 8 位数字如 20260915"
+                  @input="normalizeFormDateInput"
                   @blur="normalizeFormDateBlur"
                 />
               </div>
@@ -1111,7 +1133,7 @@ onBeforeUnmount(() => {
               <tbody>
                 <tr v-for="(line, idx) in batchEntry.lines" :key="line.key">
                   <td>{{ idx + 1 }}</td>
-                  <td><ElInput v-model="line.invoice_date" size="small" placeholder="20260915" /></td>
+                  <td><ElInput v-model="line.invoice_date" size="small" placeholder="20260915" @input="(v: string) => normalizeBatchDateInput(line, v)" @blur="normalizeBatchDateBlur(line)" /></td>
                   <td><ElInput v-model="line.pay_amount" size="small" placeholder="0.00" /></td>
                   <td>
                     <ElSelect
