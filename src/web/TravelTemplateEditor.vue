@@ -315,6 +315,47 @@ function alignSelected(action: 'left' | 'right' | 'top' | 'bottom' | 'width' | '
   renderAdjustments()
 }
 
+function distributeSelected(axis: 'x' | 'y') {
+  if (selectedIds.value.length < 3 || busy.value) return
+  const boxes = selectedIds.value
+    .map(key => {
+      const box = measureBoxMm(key)
+      return box ? { key, box } : null
+    })
+    .filter((entry): entry is { key: string; box: BoxMm } => entry !== null)
+  if (boxes.length < 3) return
+  if (axis === 'x') {
+    boxes.sort((a, b) => a.box.left - b.box.left)
+    const first = boxes[0].box
+    const last = boxes[boxes.length - 1].box
+    const totalW = boxes.reduce((sum, e) => sum + e.box.width, 0)
+    const gap = (last.left + last.width - first.left - totalW) / (boxes.length - 1)
+    let cursor = first.left + first.width + gap
+    for (let i = 1; i < boxes.length - 1; i += 1) {
+      const { key, box } = boxes[i]
+      const cur = draft.value.forms[active.value].fields[key] || defaultFieldAdjustment()
+      const nextX = Math.round(Math.max(-50, Math.min(50, cur.x + (cursor - box.left))) * 10) / 10
+      setFieldByKey(key, { x: nextX }, false)
+      cursor += box.width + gap
+    }
+  } else {
+    boxes.sort((a, b) => a.box.top - b.box.top)
+    const first = boxes[0].box
+    const last = boxes[boxes.length - 1].box
+    const totalH = boxes.reduce((sum, e) => sum + e.box.height, 0)
+    const gap = (last.top + last.height - first.top - totalH) / (boxes.length - 1)
+    let cursor = first.top + first.height + gap
+    for (let i = 1; i < boxes.length - 1; i += 1) {
+      const { key, box } = boxes[i]
+      const cur = draft.value.forms[active.value].fields[key] || defaultFieldAdjustment()
+      const nextY = Math.round(Math.max(-50, Math.min(50, cur.y + (cursor - box.top))) * 10) / 10
+      setFieldByKey(key, { y: nextY }, false)
+      cursor += box.height + gap
+    }
+  }
+  renderAdjustments()
+}
+
 function onKeyDown(event: KeyboardEvent) {
   if (!props.modelValue || busy.value || !selectedIds.value.length) return
   const tag = (event.target as HTMLElement | null)?.tagName
@@ -661,6 +702,8 @@ async function uploadBackground(event: Event) {
             <ElButton size="small" @click="alignSelected('width')">同宽</ElButton>
             <ElButton size="small" @click="alignSelected('height')">同高</ElButton>
             <ElButton size="small" @click="alignSelected('font')">同步字号</ElButton>
+            <ElButton v-if="selectedIds.length >= 3" size="small" @click="distributeSelected('x')">水平分布</ElButton>
+            <ElButton v-if="selectedIds.length >= 3" size="small" @click="distributeSelected('y')">垂直分布</ElButton>
             <ElButton size="small" link @click="select(selected)">取消多选</ElButton>
           </div>
 
