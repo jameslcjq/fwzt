@@ -386,18 +386,6 @@ function datePartsOf(value?: string): { y: number; m: number; d: number } | null
   return { y: Number(m[1]), m: Number(m[2]), d: Number(m[3]) }
 }
 
-/** 出差申请日期：出差开始日期的前一个工作日（遇周六/周日自动再往前顺延到周五）。 */
-function previousWorkdayParts(value?: string): { y: number; m: number; d: number } | null {
-  const p = datePartsOf(value)
-  if (!p) return null
-  const dt = new Date(p.y, p.m - 1, p.d)
-  dt.setDate(dt.getDate() - 1)
-  while (dt.getDay() === 0 || dt.getDay() === 6) {
-    dt.setDate(dt.getDate() - 1)
-  }
-  return { y: dt.getFullYear(), m: dt.getMonth() + 1, d: dt.getDate() }
-}
-
 function todayParts(): { y: number; m: number; d: number } {
   const d = new Date()
   return { y: d.getFullYear(), m: d.getMonth() + 1, d: d.getDate() }
@@ -461,7 +449,6 @@ function approvalHalfHtml(app: TravelPrintApplication, settingsSource: Record<st
   const fp = datePartsOf(first?.travel_date)
   const lp = datePartsOf(endDates.at(-1)) || fp
   const purposes = [...new Set(lines.map(l => String(l.purpose || '').trim()).filter(Boolean))]
-  const applyParts = previousWorkdayParts(first?.travel_date) || datePartsOf(app.submitted_at || app.created_at)
   const routes = approvalRouteRows(lines)
   const routeCell = (line: TravelPrintTripLine | null): string =>
     line
@@ -510,7 +497,7 @@ function approvalHalfHtml(app: TravelPrintApplication, settingsSource: Record<st
       </table>
       <div class="sp-sign">
         <span>申请人：</span>
-        <span>申请日期：${vAt(applyParts ? applyParts.y : '', 10.95)}<span class="sp-date-gap"> 年 </span>${vAt(applyParts ? applyParts.m : '', 10.95)}<span class="sp-date-gap"> 月 </span>${vAt(applyParts ? applyParts.d : '', 10.95)}<span class="sp-date-gap"> 日 </span></span>
+        <span>申请日期：　　　年　　月　　日</span>
       </div>
       <div class="sp-footnote">注：出差人员出差前需填写本单，办理差旅费报销手续时作为“差旅费报销单”附件。</div>
     </div>
