@@ -137,7 +137,7 @@
     - **桌面客户端人事主数据与增量协同通道（迁移 `046`）**：新增不可改回执表 `hr_client_event_acks`；在 `/api/client/v1/schools/:schoolUid/hr/` 下提供 `GET /roster`（在册主数据清单）、`GET /changes?sinceSeq=&limit=`（以 `hr_record_versions.rowid` 为严格单调递增整数游标 `seq`，作废记录标为 `revoked`）及 `POST /events/:eventUid/ack`（Tier B `school_hr`/`school_finance`、强制 `X-Idempotency-Key`、拦截备注中疑似 18 位身份证号）；默认脱敏身份证号，仅 Tier B `school_hr` 显式传 `?includeIdentity=1` 时返回明文，绝不返回工资金额。
   - **2026-12-16 用户确认（可选档案查验图 R2 接入与教师自助白名单像素遮罩，迁移 `047`）**：
     - 遵循 D-60 凭据规范：`platform.json` 新增 `archiveImages`（默认 `enabled: false`，非机密项 `accountId`、`bucket`、`imageBaseUrl`、`maxBytes`、`uploadTtlSeconds`、`viewTtlSeconds`、`maxMaskConcurrency`），3 项机密（`r2-access-key-id`、`r2-secret-access-key`、`r2-signing-secret`）走 systemd `LoadCredential` 独立文件读取，仅在平台级总开关开启时校验。
-    - 迁移 `047` 新增 `hr_archive_image_settings`（学校级总开关与教师自助看图开关，默认关闭）、`hr_archive_pages`、`hr_archive_page_rows`；平台关闭时所有查验图接口统一返回 `404 archive_images_disabled`。
+    - 迁移 `047` 新增 `hr_archive_image_settings`（学校级总开关与教师自助看图开关；2026-12-16 确认：平台级总开关开启后，所有学校默认开启发布与教师自助查档，学校管理员可在「本校账号」按需单独关闭）、`hr_archive_pages`、`hr_archive_page_rows`；平台关闭时所有查验图接口统一返回 `404 archive_images_disabled`。
     - 纯 Node `node:crypto` 实现 R2 S3 SigV4 预签名直传（锁对象键、`image/jpeg`、`Content-Length ≤ 1MB`、短时有效）与 Cloudflare Worker `payroll-archive-img`（`https://archive-img.yunbg.vip/archive-img?k=&exp=&sig=`）短时签名直连查看（供本校授权管理员/财务/人事，不经中台带宽）；支持哈希秒传去重、零重传坐标/绑定更新、撤销即停查并清理无引用的 R2 对象。
     - 新增依赖 `sharp@0.35.6` 实现服务端内存白名单像素级真遮罩（零落盘、限并发 ≤ 2）：对已人工复核且具备有效坐标的集体审批表，先整块涂白人员明细区再贴回表头与本人行并叠加个人核对水印（个人单页直接叠水印），挂载至教师扫码自助页（`/hr/self`）与登录后「我的」查档接口，严格按本校在册归属隔离。
   - 正式环境入口 `src/server/main.ts`：配置文件不含机密，机密经 systemd `LoadCredential` 逐个文件读取；库版本落后时必须带 `--migrate` 启动，并先写一份 `VACUUM INTO` 备份。

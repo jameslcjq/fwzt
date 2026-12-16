@@ -291,10 +291,12 @@ export function createArchiveImageService(
       FROM hr_archive_image_settings
       WHERE school_uid = ?
     `).get(schoolUid)
+    const schoolEnabled = row ? row.enabled === 1 : true
+    const teacherSelfView = row ? (row.enabled === 1 && row.teacherSelfViewEnabled === 1) : true
     return {
       platformEnabled,
-      enabled: platformEnabled && row?.enabled === 1,
-      teacherSelfViewEnabled: platformEnabled && row?.enabled === 1 && row?.teacherSelfViewEnabled === 1,
+      enabled: platformEnabled && schoolEnabled,
+      teacherSelfViewEnabled: platformEnabled && teacherSelfView,
       updatedAt: row?.updatedAt ?? null,
       updatedByName: row?.updatedByName ?? '',
     }

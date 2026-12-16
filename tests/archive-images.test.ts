@@ -373,7 +373,23 @@ test('End-to-end archive image lifecycle: two-level switches, presign upload, id
   const adminH = await f.webHeaders('admin1')
   const finH = await f.webHeaders('fin1')
 
-  // 1. Platform ON, School OFF -> client upload refused with 403 archive_images_school_disabled
+  // 1. Platform ON -> schools are enabled by default (both schoolEnabled & teacherSelfViewEnabled = true)
+  const bootDefault = await sendJson(f.app, 'GET', '/api/client/v1/bootstrap', f.clientHeaders(f.instanceToken))
+  assert.equal(bootDefault.status, 200)
+  assert.equal(bootDefault.body.data.capabilities.archiveImages.platformEnabled, true)
+  assert.equal(bootDefault.body.data.capabilities.archiveImages.schoolEnabled, true)
+  assert.equal(bootDefault.body.data.capabilities.archiveImages.teacherSelfViewEnabled, true)
+
+  // School admin can still explicitly turn OFF school archive images -> client upload refused with 403
+  const toggleOff = await sendJson(
+    f.app, 'PUT',
+    '/api/schools/s1/accounts/archive-image-settings',
+    adminH,
+    { enabled: false, teacherSelfViewEnabled: false },
+  )
+  assert.equal(toggleOff.status, 200)
+  assert.equal(toggleOff.body.enabled, false)
+
   const blockedUpload = await sendJson(
     f.app, 'POST',
     '/api/client/v1/schools/s1/archive-images/upload-url',
@@ -383,7 +399,7 @@ test('End-to-end archive image lifecycle: two-level switches, presign upload, id
   assert.equal(blockedUpload.status, 403)
   assert.equal(blockedUpload.body.error.code, 'archive_images_school_disabled')
 
-  // 2. School admin enables school archive images (keeping teacherSelfViewEnabled = false initially)
+  // 2. School admin re-enables school archive images (keeping teacherSelfViewEnabled = false initially)
   const toggleOn = await sendJson(
     f.app, 'PUT',
     '/api/schools/s1/accounts/archive-image-settings',
@@ -573,14 +589,15 @@ test('End-to-end archive image lifecycle: two-level switches, presign upload, id
   assert.ok(rowAPx[0] > rowAPx[1] + 80, `Teacher A row kept: ${rowAPx}`)
   assert.ok(rowBPx[0] > 230 && rowBPx[1] > 230 && rowBPx[2] > 230, `Teacher B row hidden from A: ${rowBPx}`)
 
-  // Cross-school teacher (S2) cannot fetch S1's page
+  // Cross-school teacher (S2) cannot fetch S1's page (returns 404 not_found without leaking cross-school existence)
   const crossSchool = await sendJson(
     f.app, 'POST',
     `/api/public/hr/archive-images/${pageUid}/image`,
     {},
     { slug: f.slugS2, name: '王强', identity: f.idS2 },
   )
-  assert.equal(crossSchool.status, 403)
+  assert.equal(crossSchool.status, 404)
+  assert.equal(crossSchool.body.error, 'not_found')
 
   // 8. Revoking page immediately blocks both admin & teacher and cleans R2 object
   const revokeRes = await sendJson(
