@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElAutocomplete, ElButton, ElInput, ElOption, ElSelect } from 'element-plus'
-import { computed, onBeforeUnmount, onMounted, reactive, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import { defaultSubjectSummary, parseInvoiceDate } from '../../shared/reimbursement'
 import { isRecord } from '../api'
 import { confirmAction } from '../dialog'
@@ -31,7 +31,19 @@ const isLedger = computed(() => props.roles.includes('school_ledger') || props.r
 const canCreateOrDelete = computed(() => !props.readOnly && isCashier.value)
 const canWrite = computed(() => !props.readOnly && (isCashier.value || isLedger.value))
 const canExecuteReimburse = computed(() => !props.readOnly && isLedger.value)
-const items = ref<ReimburseInvoiceItem[]>([])
+const loadedItems = ref<ReimburseInvoiceItem[]>([])
+const notesFilter = ref<'all' | 'with' | 'without'>('all')
+const notesKeyword = ref('')
+const items = computed(() => {
+  if (!isCashier.value) return loadedItems.value
+  const search = notesFilter.value === 'without' ? '' : notesKeyword.value.trim().toLowerCase()
+  return loadedItems.value.filter(row => {
+    const notes = row.notes?.trim() ?? ''
+    if (notesFilter.value === 'with' && !notes) return false
+    if (notesFilter.value === 'without' && notes) return false
+    return !search || notes.toLowerCase().includes(search)
+  })
+})
 const subjects = ref<SubjectItem[]>([])
 const bankAccounts = ref<BankAccountItem[]>([])
 const selectedUids = ref<string[]>([])
@@ -45,6 +57,12 @@ const dragActive = ref(false)
 const error = ref('')
 const notice = ref('')
 const uploadBanner = ref<Array<{ fileName: string; kind: string; message: string; errors?: string[] }>>([])
+
+watch(items, visibleItems => {
+  const visible = new Set(visibleItems.map(row => row.uid))
+  selectedUids.value = selectedUids.value.filter(uid => visible.has(uid))
+  if (floatingRow.value && !visible.has(floatingRow.value.uid)) floatingRow.value = null
+}, { flush: 'sync' })
 
 const fileUploadInput = ref<HTMLInputElement | null>(null)
 const singleAttachInput = ref<HTMLInputElement | null>(null)
@@ -192,9 +210,7 @@ async function loadAll() {
     reimburseRequest(props.schoolUid, 'bank-accounts'),
   ])
   if (isRecord(invRes) && Array.isArray(invRes.items)) {
-    items.value = invRes.items as ReimburseInvoiceItem[]
-    const visible = new Set(items.value.map(i => i.uid))
-    selectedUids.value = selectedUids.value.filter(u => visible.has(u))
+    loadedItems.value = invRes.items as ReimburseInvoiceItem[]
   }
   if (isRecord(subjRes) && Array.isArray(subjRes.items)) subjects.value = subjRes.items as SubjectItem[]
   if (isRecord(bankRes) && Array.isArray(bankRes.items)) bankAccounts.value = bankRes.items as BankAccountItem[]
@@ -738,11 +754,18 @@ onBeforeUnmount(() => {
         <ElInput
           v-model="keyword"
           clearable
-          placeholder="搜发票号 / 收款人 / 销方 / 科目 / 摘要"
+          placeholder="搜登记号 / 发票号 / 收款人 / 销方 / 科目 / 摘要"
           style="width: 280px"
           @keyup.enter="run(loadAll)"
         />
         <ElButton :disabled="busy" @click="run(loadAll)">查询</ElButton>
+        <ElSelect v-if="isCashier" v-model="notesFilter" aria-label="备注筛选" style="width: 125px">
+          <ElOption label="全部备注" value="all" />
+          <ElOption label="有备注" value="with" />
+          <ElOption label="无备注" value="without" />
+        </ElSelect>
+        <ElInput v-if="isCashier && notesFilter !== 'without'" v-model="notesKeyword" clearable
+          aria-label="搜索人工备注" placeholder="搜索人工备注" style="width: 170px" />
       </div>
 
       <div class="rb-batch-bar">
@@ -763,7 +786,7 @@ onBeforeUnmount(() => {
     </div>
 
     <p v-if="!items.length && !busy" class="ui-empty">
-      {{ keyword.trim() ? '没有符合查询条件的待报销发票。' : '当前没有待报销发票。可点击「新增发票」「批量录入」、上传 PDF/OFD 电子发票，或点「同步手机扫码发票」拉取小程序登记的发票；已报完的发票在「已报发票」查看。' }}
+      {{ keyword.trim() || (isCashier && (notesFilter !== 'all' || notesKeyword.trim())) ? '没有符合查询条件的待报销发票。' : '当前没有待报销发票。可点击「新增发票」「批量录入」、上传 PDF/OFD 电子发票，或点「同步手机扫码发票」拉取小程序登记的发票；已报完的发票在「已报发票」查看。' }}
     </p>
 
     <div v-else class="ui-table-wrap">
@@ -778,7 +801,7 @@ onBeforeUnmount(() => {
                 @change="toggleAll(($event.target as HTMLInputElement).checked)"
               >
             </th>
-            <th style="width: 58px">编号</th>
+            <th style="width: 92px">登记号</th>
             <th>实际收款人</th>
             <th v-if="showAllColumns" style="width: 112px">开票日期</th>
             <th style="width: 130px">记账科目</th>
@@ -1196,7 +1219,7 @@ onBeforeUnmount(() => {
             <table class="rb-table">
               <thead>
                 <tr>
-                  <th>编号</th>
+                  <th>登记号</th>
                   <th>收款人</th>
                   <th>开票日期</th>
                   <th>金额</th>

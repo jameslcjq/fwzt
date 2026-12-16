@@ -5,6 +5,7 @@ import express, { type ErrorRequestHandler, type Request, type Response } from '
 import type { PlatformDatabase } from '../database.js'
 import { activeModules, licenseGraceMs } from '../licensing/claims.js'
 import { createTravelApplications } from '../travel/applications.js'
+import { createTravelPolicySettings } from '../travel/policy-settings.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
 // Travel registration is registration-and-print only (no approval flow), exactly like the legacy service.
@@ -29,6 +30,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const travel = createTravelApplications(db, options.now)
+  const travelPolicies = createTravelPolicySettings(db, options.now)
   const hasV40 = hasPlatformMigration(db, 40)
   const staff = hasV40 ? ['school_cashier', 'school_ledger', 'school_travel'] : (hasPlatformMigration(db, 38) ? ['school_travel'] : legacyStaff)
   const writers = staff
@@ -57,10 +59,10 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   router.post('/applications', gate.requireSchool(writers, 'travel', true), (_request, response) => {
     response.status(403).json({ error: 'web_create_disabled', message: '已取消网页端新增差旅登记，请使用教师扫码登记' })
   })
-  router.put('/applications/:uid', gate.requireSchool(writers, 'travel', true), ...json, (request, response) => {
+  router.put('/applications/:uid', gate.requireSchool(cashierOnly, 'travel', true), ...json, (request, response) => {
     const body = object(request.body)
     if (!body) { response.status(400).json({ error: 'invalid_body' }); return }
-    const saved = travel.update(access(response).school.schoolUid, String(request.params.uid), body)
+    const saved = travel.update(access(response).school.schoolUid, String(request.params.uid), body, access(response).accountName)
     if (saved) response.json(saved); else notFound(response)
   })
   router.delete('/applications/:uid', gate.requireSchool(cashierOnly, 'travel', true), (request, response) => {
@@ -78,7 +80,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
 
   router.get('/settings', gate.requireSchool(staff, 'travel'), (_request, response) => {
     const { school, readOnly } = access(response)
-    response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid, false, readOnly) })
+    response.json({ settings: travel.settings(school.schoolUid), qrSlug: travel.qrSlug(school.schoolUid, false, readOnly), policies: travelPolicies.list() })
   })
   router.put('/settings', gate.requireSchool(writers, 'travel', true), ...settingsJson, (request, response) => {
     const body = object(request.body)
@@ -126,6 +128,7 @@ function limiter(now: () => number, maxKeys = 4096) {
 export function createTravelPublicRouter(db: PlatformDatabase, options: { now: () => number; licenseEnforcement?: boolean }) {
   const router = express.Router()
   const travel = createTravelApplications(db, options.now)
+  const travelPolicies = createTravelPolicySettings(db, options.now)
   const allow = limiter(options.now)
   const hasLicensing = () => Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())
   const activeSchoolName = db.prepare<[string], string>("SELECT name FROM org_schools WHERE school_uid = ? AND status = 'active'").pluck()
@@ -137,7 +140,8 @@ export function createTravelPublicRouter(db: PlatformDatabase, options: { now: (
     const name = uid ? activeSchoolName.get(uid) : undefined
     if (!uid || !name) { response.status(404).json({ error: 'school_not_found' }); return }
     if (!eligible(uid)) { response.status(403).json({ error: 'school_unavailable', message: '该学校未开通或授权已过期，暂不能提交差旅登记' }); return }
-    response.json({ school_name: name })
+    const policies = travelPolicies.list()
+    response.json({ school_name: name, ...(policies.length ? { policies } : {}) })
   })
   router.post('/applications', express.json({ limit: '256kb', inflate: false }), (request, response) => {
     response.set('Cache-Control', 'no-store')

@@ -306,7 +306,7 @@ test('annual payroll report 42-column generation, exact total balancing, inline 
   assert.deepEqual(headerValues, [...annualReportColumns])
 })
 
-test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400, ID-in-remark guard, annual report zero perf & teaching allowance, and last-6 self payroll', async t => {
+test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400, ID-in-remark guard, annual report zero perf & teaching allowance, and full-ID self payroll', async t => {
   const { app, finHeaders, hrHeaders } = await setup(t)
 
   // 1. Corrupt xlsx returns 400 instead of 500
@@ -367,12 +367,17 @@ test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400,
   assert.equal(annRow['教龄津贴'], '')
   assert.equal(annRow['奖励性绩效工资'], 0)
 
-  // 6. Self-service payroll query works with name + last-6 after publishing
+  // 6. Self-service payroll query works with name + full ID after publishing
   await request(app, 'PUT', '/api/schools/s1/payroll-ledger/periods/2026-11/status', finHeaders, JSON.stringify({ status: 'published' }))
   const linkRes = await request(app, 'GET', '/api/schools/s1/self-service/settings', hrHeaders)
   const slug = linkRes.body.slug as string
+  const shortId = await request(app, 'POST', '/api/public/hr/payroll', { 'Content-Type': 'application/json' }, JSON.stringify({
+    slug, name: '虚构甲', identity: idA.slice(-6),
+  }))
+  assert.equal(shortId.status, 400)
+  assert.equal(shortId.body.periods, undefined)
   const selfPay = await request(app, 'POST', '/api/public/hr/payroll', { 'Content-Type': 'application/json' }, JSON.stringify({
-    slug, name: '虚构甲', identity: idA.slice(-6).toLowerCase(),
+    slug, name: '虚构甲', identity: idA.toLowerCase(),
   }))
   assert.equal(selfPay.status, 200)
   assert.equal(selfPay.body.periods.length, 1)

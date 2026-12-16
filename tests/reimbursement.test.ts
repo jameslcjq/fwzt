@@ -12,6 +12,7 @@ import { startSession } from '../src/server/auth/sessions.js'
 import { latestMigrationVersion, openPlatformDatabase } from '../src/server/database.js'
 import { createPlatformApp } from '../src/server/http/app.js'
 import { initializeRegion } from '../src/server/regions.js'
+import { createReimbursementService } from '../src/server/reimbursement/service.js'
 import { registerSchool } from '../src/server/schools.js'
 import { request } from './support/http-fixture.js'
 
@@ -205,6 +206,28 @@ async function setupReimburseEnv(t: TestContext) {
   return { db, invoiceDb, app, login }
 }
 
+test('invoice registration numbers roll over at the China month boundary and deleted numbers are not reused', async t => {
+  const { db } = await setupReimburseEnv(t)
+  let current = Date.parse('2026-09-30T15:59:59Z')
+  const service = createReimbursementService(db, { now: () => current })
+  db.prepare(`
+    INSERT INTO fin_reimburse_invoices (uid, school_uid, seq_no, created_at, updated_at)
+    VALUES ('old-invoice', 's1', 13, '2026-08-01', '2026-08-01')
+  `).run()
+  const payload = { payee_name: '虚构收款人', invoice_date: '2026-08-01', pay_amount: 10 }
+  const first = service.createInvoice('s1', null, payload)
+  assert.equal(first.seq_no, 2609001)
+  assert.equal(service.deleteInvoice('s1', first.uid), true)
+  assert.equal(service.createInvoice('s1', null, payload).seq_no, 2609002)
+  assert.equal(service.createInvoice('s2', null, payload).seq_no, 2609001)
+  current += 1000
+  const next = service.createInvoice('s1', null, payload)
+  assert.equal(next.seq_no, 2610001)
+  assert.deepEqual(service.listInvoices('s1', { keyword: '#2610001', readOnly: true }).map(r => r.uid), [next.uid])
+  assert.deepEqual(service.listInvoices('s1', { keyword: '#13', readOnly: true }).map(r => r.uid), ['old-invoice'])
+  assert.deepEqual(service.getSettings('s1'), {})
+})
+
 test('subjects auto-seed 29 defaults, bank account import blocks scientific notation whole-table, and role boundaries hold', async t => {
   const { app, login } = await setupReimburseEnv(t)
   const [fin, payrollOnly, cashierOnly, s2Fin] = await Promise.all([
@@ -219,12 +242,15 @@ test('subjects auto-seed 29 defaults, bank account import blocks scientific nota
   assert.equal((await request(app, 'GET', `${base}/subjects`, payrollOnly)).status, 403)
   // Cross-school account cannot access s1
   assert.equal((await request(app, 'GET', `${base}/subjects`, s2Fin)).status, 403)
-  // Cashier-only account CAN read & maintain subjects (e.g. pin common subjects) and read pending invoices
+  // Cashier-only account can read subjects and pending invoices; ledger maintains subjects
   assert.equal((await request(app, 'GET', `${base}/subjects`, cashierOnly)).status, 200)
   assert.equal((await request(app, 'GET', `${base}/invoices?status=pending`, cashierOnly)).status, 200)
   const cashierSubj = await request(app, 'POST', `${base}/subjects`, { ...cashierOnly, ...json }, body({ name: '虚构科目', is_common: 1 }))
-  assert.equal(cashierSubj.status, 201)
-  assert.equal((await request(app, 'DELETE', `${base}/subjects/${cashierSubj.body.uid}`, { ...cashierOnly, Origin: origin })).status, 200)
+  assert.equal(cashierSubj.status, 403)
+  const ledgerSubj = await request(app, 'POST', `${base}/subjects`, { ...fin, ...json }, body({ name: '虚构科目', is_common: 1 }))
+  assert.equal(ledgerSubj.status, 201)
+  assert.equal((await request(app, 'DELETE', `${base}/subjects/${ledgerSubj.body.uid}`, { ...cashierOnly, Origin: origin })).status, 403)
+  assert.equal((await request(app, 'DELETE', `${base}/subjects/${ledgerSubj.body.uid}`, { ...fin, Origin: origin })).status, 200)
 
   const subjectsRes = await request(app, 'GET', `${base}/subjects`, fin)
   assert.equal(subjectsRes.status, 200)
@@ -350,7 +376,7 @@ test('OFD upload auto-parses and matches bank account, 4-layer dedup blocks hard
 })
 
 test('installment reimbursement, 办公设备购置 -> 办公费 fiscal xlsx export, and atomic batch revert work end-to-end', async t => {
-  const { app, login } = await setupReimburseEnv(t)
+  const { db, app, login } = await setupReimburseEnv(t)
   const fin = await login('full_fin')
   const base = '/api/schools/s1/reimbursement'
 
@@ -462,7 +488,17 @@ test('installment reimbursement, 办公设备购置 -> 办公费 fiscal xlsx exp
   assert.equal(afterSecond.body.batch_no, '20261120002')
 
   // Revert second batch -> invoice returns to 待报销 with remaining_amount = 600
-  const rev = await request(app, 'POST', `${base}/batches/20261120002/revert`, { ...fin, ...json }, body({}))
+  const now = Date.parse('2026-11-20T03:00:00Z')
+  const licensed = createPlatformApp({ db, trustedOrigin: origin, now: () => now, sessionTtlMs: day, travel: true, licenseEnforcement: true })
+  db.prepare("INSERT INTO license_claims VALUES ('fixture-claim', 's1', 1, 'fixture', '{}', 'fixture', 1)").run()
+  const grantModule = db.prepare("INSERT INTO school_modules VALUES ('s1', ?, 1, ?, 'fixture-claim')")
+  grantModule.run('travel', now + day)
+  grantModule.run('invoice', now - 31 * day)
+  const denied = await request(licensed, 'POST', `${base}/batches/20261120002/revert`, { ...fin, ...json }, body({}))
+  assert.equal(denied.status, 403)
+  assert.equal(denied.body.error, 'module_expired')
+  db.prepare("UPDATE school_modules SET valid_until = ? WHERE school_uid = 's1' AND module = 'invoice'").run(now + day)
+  const rev = await request(licensed, 'POST', `${base}/batches/20261120002/revert`, { ...fin, ...json }, body({}))
   assert.equal(rev.status, 200)
   const afterRevert = await request(app, 'GET', `${base}/invoices/${invUid}`, fin)
   assert.equal(afterRevert.body.status, '待报销')
@@ -795,6 +831,21 @@ test('migration 040 one-click finance separation splits cw (ledger) and xj (cash
   assert.equal(checkRes.status, 200)
   assert.equal(checkRes.body.updatedCount, 1)
 
+  const editedTrip = body({ applicant_name: '王虚构', lines: [{ travel_date: '2026-11-18', start_place: '本校',
+    end_place: '市局', purpose: '教研会议', days: 1, transport_fee: 120 }] })
+  const tripPath = '/api/schools/s2/travel/applications'
+  assert.equal((await request(app, 'PUT', tripPath + '/' + travelUid, { ...cw, ...json }, editedTrip)).status, 403)
+  const edited = await request(app, 'PUT', tripPath + '/' + travelUid, { ...xj, ...json }, editedTrip)
+  assert.equal(edited.status, 200)
+  assert.equal(edited.body.status, 'registered')
+  assert.equal(edited.body.approvedAt, null)
+  assert.ok(edited.body.logs.some((log: { decision: string }) => log.decision === 'uncheck'))
+  const staleApproval = await request(app, 'POST', `${base}/batches/travel/preview`, { ...cw, ...json },
+    body({ applicationUids: [travelUid], date: '2026-11-20' }))
+  assert.equal(staleApproval.status, 400)
+  assert.match(staleApproval.body.message, /初审通过/)
+  assert.equal((await request(app, 'POST', tripPath + '/preliminary-check', { ...xj, ...json },
+    body({ uids: [travelUid], checked: true }))).status, 200)
   const afterCheck = await request(
     app,
     'POST',

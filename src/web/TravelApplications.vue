@@ -6,6 +6,7 @@ import ToastNotice from './ToastNotice.vue'
 import { confirmAction } from './dialog'
 import AttachmentPanel from './AttachmentPanel.vue'
 import TravelForm, { type TravelPayload } from './TravelForm.vue'
+import type { TravelPolicy } from '../shared/travel-policy'
 import TravelPrintToolbar from './TravelPrintToolbar.vue'
 import type { TravelPrintApplication, TravelPrintTripLine } from './travel-school-forms'
 import { TRAVEL_REIMBURSEMENT_SUBJECTS, splitTravelPayee } from '../shared/reimbursement'
@@ -39,6 +40,7 @@ const filter = reactive({
 })
 const editing = ref<{ uid?: string; initial?: Partial<TravelPayload> } | null>(null)
 const settings = ref<Record<string, string>>({})
+const policies = ref<TravelPolicy[]>([])
 const busy = ref(false)
 const error = ref('')
 const notice = ref('')
@@ -172,6 +174,7 @@ async function loadSettings() {
   const data = await schoolRequest(props.schoolUid, 'travel/settings')
   if (!isRecord(data) || !isRecord(data.settings)) throw new Error('Unexpected settings response')
   settings.value = data.settings as Record<string, string>
+  policies.value = Array.isArray(data.policies) ? data.policies : []
 }
 
 function edit(item?: Record<string, unknown>) {
@@ -189,7 +192,7 @@ function save(payload: TravelPayload) {
   if (!target) return
   void run(async () => {
     await schoolRequest(props.schoolUid, 'travel/applications' + (target.uid ? '/' + encodeURIComponent(target.uid) : ''), { method: target.uid ? 'PUT' : 'POST', body: payload })
-    notice.value = target.uid ? '差旅登记已更新。' : '差旅登记已保存。'
+    notice.value = target.uid ? '差旅登记已更新，修改后的单据为待初审。' : '差旅登记已保存。'
     editing.value = null
     await load()
   })
@@ -433,7 +436,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
                     :disabled="busy"
                     @click="setTravelPreliminaryCheck([String(filteredApplications[index].uid)], false)"
                   >撤回初审</ElButton>
-                  <ElButton v-if="canWrite" size="small" :disabled="busy" :aria-label="'编辑 ' + filteredApplications[index].applicationNo" @click="edit(filteredApplications[index])">编辑</ElButton>
+                  <ElButton v-if="canCashierManage" size="small" :disabled="busy" :aria-label="'编辑 ' + filteredApplications[index].applicationNo" @click="edit(filteredApplications[index])">编辑</ElButton>
                   <ElButton v-if="canCashierManage" size="small" :disabled="busy" :aria-label="'删除 ' + filteredApplications[index].applicationNo" @click="remove(filteredApplications[index])">删除</ElButton>
                 </template>
                 <ElButton size="small" :disabled="busy" :aria-label="'附件 ' + filteredApplications[index].applicationNo" @click="attachmentsOf = filteredApplications[index]">附件</ElButton>
@@ -453,7 +456,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
     <!-- The form opens beside the list; a save error is shown inside it, next to the work, not at the top of the page. -->
     <SidePanel v-if="editing" :title="editing.uid ? '编辑差旅登记' : '新增差旅登记'" wide @close="editing = null">
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <TravelForm :busy="busy" :initial="editing.initial" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" @submit="save" @cancel="editing = null" />
+      <TravelForm :busy="busy" :initial="editing.initial" :policies="policies" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" @submit="save" @cancel="editing = null" />
     </SidePanel>
 
     <!-- Travel Batch Reimbursement Prep Dialog -->

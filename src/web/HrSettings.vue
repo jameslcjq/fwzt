@@ -21,7 +21,16 @@ interface Field {
   fieldUid: string; kind: RecordKind; name: string; type: string; options: string[]; active: boolean; notes: string | null; inUse: number
   lookupTableUid: string | null; lookupTableName: string | null; lookupKeyColumn: string | null; lookupExportColumns: string[]
 }
-interface Table { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string[]; description: string | null; rows: number }
+interface Table { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string[]; description: string | null; rows: number; versionCount?: number }
+interface LookupVersionItem {
+  versionUid: string
+  tableUid: string
+  effectiveFrom: string
+  effectiveTo: string | null
+  policyDoc: string
+  rows: Record<string, string>[]
+  updatedByName: string
+}
 const fields = ref<Field[]>([])
 const tables = ref<Table[]>([])
 const financeFieldCatalog = ref<FinanceHrFieldOption[]>([])
@@ -151,24 +160,96 @@ async function removeField(field: Field) {
 // ---- 对照表 ----
 const valueMaps = computed(() => tables.value.filter(table => table.kind === 'value_map'))
 const references = computed(() => tables.value.filter(table => table.kind === 'reference'))
-const editor = reactive({ open: false, table: null as Table | null, rows: [] as Record<string, string>[] })
+const editor = reactive({
+  open: false,
+  table: null as Table | null,
+  rows: [] as Record<string, string>[],
+  versions: [] as LookupVersionItem[],
+  mode: 'default' as 'default' | 'version',
+  selectedVersionUid: '' as string,
+  effectiveFrom: '',
+  effectiveTo: '',
+  policyDoc: '',
+})
 function openTable(table: Table) {
   void run(async () => {
-    const data = await call('lookups/' + encodeURIComponent(table.tableUid))
+    const [data, verData] = await Promise.all([
+      call('lookups/' + encodeURIComponent(table.tableUid)),
+      table.kind === 'reference'
+        ? call('lookups/' + encodeURIComponent(table.tableUid) + '/versions').catch(() => ({ versions: [] }))
+        : Promise.resolve({ versions: [] }),
+    ])
     editor.table = table
+    editor.versions = Array.isArray(verData.versions) ? (verData.versions as LookupVersionItem[]) : []
+    editor.mode = 'default'
+    editor.selectedVersionUid = ''
+    editor.effectiveFrom = ''
+    editor.effectiveTo = ''
+    editor.policyDoc = ''
     editor.rows = (data.rows as { values: Record<string, string> }[]).map(row => ({ ...row.values }))
     editor.open = true
   })
+}
+function selectEditorVersion(versionUid: string) {
+  if (!editor.table) return
+  if (!versionUid) {
+    void openTable(editor.table)
+    return
+  }
+  const found = editor.versions.find(v => v.versionUid === versionUid)
+  if (!found) return
+  editor.mode = 'version'
+  editor.selectedVersionUid = found.versionUid
+  editor.effectiveFrom = found.effectiveFrom
+  editor.effectiveTo = found.effectiveTo ?? ''
+  editor.policyDoc = found.policyDoc
+  editor.rows = found.rows.map(r => ({ ...r }))
+}
+function startNewVersionFromCurrent() {
+  editor.mode = 'version'
+  editor.selectedVersionUid = ''
+  editor.effectiveFrom = new Date().toISOString().slice(0, 10)
+  editor.effectiveTo = ''
+  editor.policyDoc = ''
 }
 const addRow = () => { if (editor.table) editor.rows.push(Object.fromEntries(editor.table.columns.map(column => [column, '']))) }
 function saveTable() {
   const table = editor.table
   if (!table) return
   void run(async () => {
+    if (table.kind === 'reference' && editor.mode === 'version') {
+      const res = await call('lookups/' + encodeURIComponent(table.tableUid) + '/versions', 'POST', {
+        effectiveFrom: editor.effectiveFrom.trim(),
+        effectiveTo: editor.effectiveTo.trim() || null,
+        policyDoc: editor.policyDoc.trim(),
+        rows: editor.rows,
+      })
+      const saved = res.version as LookupVersionItem
+      notice.value = `已保存“${table.name}”自 ${saved.effectiveFrom} 生效的政策标准版本。`
+      await load()
+      const freshTable = tables.value.find(t => t.tableUid === table.tableUid) ?? table
+      const verData = await call('lookups/' + encodeURIComponent(table.tableUid) + '/versions')
+      editor.table = freshTable
+      editor.versions = Array.isArray(verData.versions) ? (verData.versions as LookupVersionItem[]) : []
+      selectEditorVersion(saved.versionUid)
+      return
+    }
     await call('lookups/' + encodeURIComponent(table.tableUid) + '/rows', 'PUT', { rows: editor.rows })
     notice.value = '对照表“' + table.name + '”已保存，导入和导出马上按新的对照。'
     editor.open = false
     await load()
+  })
+}
+async function deleteCurrentVersion() {
+  const table = editor.table
+  if (!table || !editor.selectedVersionUid) return
+  if (!await confirmAction({ title: `删除 ${editor.effectiveFrom} 生效版本？`, message: '删除后该生效日期的历史标准将被移除，其余版本保留。', confirm: '确认删除', danger: true })) return
+  void run(async () => {
+    await call('lookups/' + encodeURIComponent(table.tableUid) + '/versions/' + encodeURIComponent(editor.selectedVersionUid), 'DELETE')
+    notice.value = '已删除该政策标准版本。'
+    await load()
+    const freshTable = tables.value.find(t => t.tableUid === table.tableUid) ?? table
+    await openTable(freshTable)
   })
 }
 async function removeTable(table: Table) {
@@ -256,11 +337,12 @@ function importSeeds(event: Event) {
         </table></div>
         <h2 class="sub">参考表（工资标准、学校对照等）</h2>
         <div class="ui-table-wrap"><table>
-          <thead><tr><th scope="col">名称</th><th scope="col">列</th><th scope="col">行数</th><th scope="col">操作</th></tr></thead>
+          <thead><tr><th scope="col">名称</th><th scope="col">列</th><th scope="col">行数</th><th scope="col">政策版本</th><th scope="col">操作</th></tr></thead>
           <tbody>
             <tr v-for="table in references" :key="table.tableUid"><th scope="row">{{ table.name }}</th><td>{{ table.columns.join('、') }}</td><td>{{ table.rows }}</td>
+              <td>{{ table.versionCount ? table.versionCount + ' 个生效版本' : '默认单版' }}</td>
               <td class="actions"><ElButton size="small" :disabled="busy" @click="openTable(table)">编辑</ElButton><ElButton size="small" :disabled="busy" @click="removeTable(table)">删除</ElButton></td></tr>
-            <tr v-if="!references.length"><td colspan="4" class="hint">还没有参考表。可以从工资报账复制，或新建。</td></tr>
+            <tr v-if="!references.length"><td colspan="5" class="hint">还没有参考表。可以从工资报账复制，或新建。</td></tr>
           </tbody>
         </table></div>
       </section>
@@ -363,6 +445,27 @@ function importSeeds(event: Event) {
       <div class="side-form">
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
         <p v-if="editor.table.kind === 'value_map'" class="hint">一个标准值可以有几种写法，每种写法一行；同一种写法只能对应一个标准值。导出时用第一行的写法。</p>
+        <div v-if="editor.table.kind === 'reference'" class="version-box">
+          <div class="version-bar">
+            <label>
+              <span>查看版本</span>
+              <select :value="editor.mode === 'version' ? editor.selectedVersionUid : ''" @change="selectEditorVersion(($event.target as HTMLSelectElement).value)">
+                <option value="">当前默认表（最新生效）</option>
+                <option v-for="v in editor.versions" :key="v.versionUid" :value="v.versionUid">
+                  {{ v.effectiveFrom }} 起{{ v.effectiveTo ? ' 至 ' + v.effectiveTo : '' }}{{ v.policyDoc ? ' · ' + v.policyDoc : '' }}
+                </option>
+              </select>
+            </label>
+            <ElButton size="small" @click="startNewVersionFromCurrent">基于当前行新增生效版本</ElButton>
+            <ElButton v-if="editor.mode === 'version' && editor.selectedVersionUid" size="small" type="danger" plain :disabled="busy" @click="deleteCurrentVersion">删除此版本</ElButton>
+          </div>
+          <div v-if="editor.mode === 'version'" class="version-meta">
+            <label class="ui-field"><span>生效起始日期（YYYY-MM-DD）</span><ElInput v-model="editor.effectiveFrom" placeholder="例如 2026-01-01" /></label>
+            <label class="ui-field"><span>生效截止日期（选填）</span><ElInput v-model="editor.effectiveTo" placeholder="留空表示长期有效" /></label>
+            <label class="ui-field"><span>政策文号/说明（选填）</span><ElInput v-model="editor.policyDoc" placeholder="例如 国办发〔2026〕号" maxlength="120" /></label>
+          </div>
+          <p v-if="editor.mode === 'version'" class="hint" style="margin:0;">保存后，若此版本为最新生效日期，将自动同步为当前默认对照标准，历史版本保留供往年核对及桌面客户端拉取。</p>
+        </div>
         <div class="ui-table-wrap"><table class="edit-table">
           <thead><tr><th v-for="column in editor.table.columns" :key="column" scope="col">{{ column }}</th><th scope="col"><span class="visually-hidden">操作</span></th></tr></thead>
           <tbody>
@@ -374,7 +477,10 @@ function importSeeds(event: Event) {
         </table></div>
         <div><ElButton size="small" @click="addRow">加一行</ElButton></div>
       </div>
-      <template #footer><ElButton type="primary" :disabled="busy" @click="saveTable">保存</ElButton><ElButton @click="editor.open = false">取消</ElButton></template>
+      <template #footer>
+        <ElButton type="primary" :disabled="busy" @click="saveTable">{{ editor.mode === 'version' ? '保存该生效版本' : '保存' }}</ElButton>
+        <ElButton @click="editor.open = false">取消</ElButton>
+      </template>
     </SidePanel>
 
     <SidePanel v-if="newTable.open" title="新建对照表" @close="newTable.open = false">
@@ -407,5 +513,9 @@ select { min-height: 36px; padding: 0.3rem 0.5rem; font: inherit; border: 1px so
 .export-col-checks { display: flex; flex-wrap: wrap; gap: 0.5rem 1rem; padding: 0.35rem 0; }
 .edit-table input { width: 100%; min-width: 6rem; padding: 0.25rem 0.4rem; font: inherit; border: 1px solid var(--ui-border-strong, #d1d5db); border-radius: 4px; }
 .link { border: 0; background: none; color: var(--ui-brand); cursor: pointer; font: inherit; }
+.version-box { display: grid; gap: 0.65rem; padding: 0.75rem; background: #f8fafc; border: 1px solid var(--ui-border, #e5e7eb); border-radius: 8px; }
+.version-bar { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.version-bar label { display: inline-flex; align-items: center; gap: 0.4rem; font-size: 0.88rem; }
+.version-meta { display: grid; grid-template-columns: repeat(auto-fit, minmax(11rem, 1fr)); gap: 0.6rem; }
 .visually-hidden { position: absolute; width: 1px; height: 1px; overflow: hidden; clip: rect(0 0 0 0); }
 </style>

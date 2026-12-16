@@ -26,7 +26,6 @@ const canWrite = computed(
   () =>
     !props.readOnly &&
     (!props.roles ||
-      props.roles.includes('school_cashier') ||
       props.roles.includes('school_ledger') ||
       props.roles.includes('school_invoice') ||
       props.roles.includes('school_travel')),

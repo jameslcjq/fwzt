@@ -76,7 +76,7 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
     if (existing) {
       if (!existing.active && !options.allowReactivate) return null
       const nextMerge = merge === undefined ? existing.merge_center : merge
-      const enabled = entry.collectEnabled !== undefined ? Number(entry.collectEnabled) : nextMerge ? 1 : existing.collect_enabled
+      const enabled = entry.collectEnabled !== undefined ? Number(entry.collectEnabled) : existing.collect_enabled
       db.prepare('UPDATE fund_schools SET school_code = COALESCE(?, school_code), stage = COALESCE(?, stage), merge_center = ?, is_center = ?, contact = ?, staff_count = COALESCE(?, staff_count), collect_enabled = ?, collect_scope = ?, school_uid = COALESCE(?, school_uid)'
         + (options.allowReactivate ? ', active = 1' : '') + ' WHERE uid = ?')
         .run(entry.schoolCode ?? null, entry.stage ?? null, nextMerge, merge === undefined ? existing.is_center : Number(Boolean(entry.isCenter)), entry.contact || null, staff, enabled, entry.collectScope ?? existing.collect_scope, resolvedSchoolUid, existing.uid)
@@ -139,13 +139,27 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
     return byUid.get(uid) ?? null
   }
 
-  // Deactivating a merged/closed school turns off collection immediately and hides it from public fill, unfilled export and desktop sync.
+  // Roster changes and submissions share one monotonic sequence, including across collection years.
+  const nextChangeId = db.prepare<[], number>(`
+    SELECT 1 + max(
+      coalesce((SELECT max(rowid) FROM fund_submissions), 0),
+      coalesce((SELECT max(json_extract(extra_json, '$.mergeChangeId')) FROM fund_schools), 0)
+    )`).pluck()
+
   function setActive(uid: string, active: boolean) {
-    const school = byUid.get(uid)
-    if (!school) return null
-    db.prepare('UPDATE fund_schools SET active = ?, collect_enabled = CASE WHEN ? = 0 THEN 0 ELSE collect_enabled END WHERE uid = ?')
-      .run(Number(active), Number(active), uid)
-    return byUid.get(uid) ?? null
+    return db.transaction(() => {
+      const school = byUid.get(uid)
+      if (!school || Boolean(school.active) === active) return school ?? null
+      if (!active && school.merge_center && school.collect_enabled) {
+        // Mark all members so the surviving group can be delivered with its corrected totals.
+        const changeId = nextChangeId.get()
+        db.prepare(`UPDATE fund_schools SET extra_json = json_set(coalesce(extra_json, '{}'), '$.mergeChangeId', ?, '$.mergeChangedAt', ?)
+          WHERE year = ? AND merge_center = ?`).run(changeId, stamp(), school.year, school.merge_center)
+      }
+      db.prepare('UPDATE fund_schools SET active = ?, collect_enabled = CASE WHEN ? = 0 THEN 0 ELSE collect_enabled END WHERE uid = ?')
+        .run(Number(active), Number(active), uid)
+      return byUid.get(uid) ?? null
+    }).immediate()
   }
 
   // Merge group maintenance (region configuration): a school joins a centre, or stands alone, or becomes a centre itself.
@@ -169,10 +183,10 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
     return db.transaction(() => {
       const version = (db.prepare<[string], { v: number }>('SELECT COALESCE(MAX(version), 0) AS v FROM fund_submissions WHERE fund_school_uid = ?').get(school.uid)?.v ?? 0) + 1
       const uid = 'fsub_' + randomUUID()
-      const info = db.prepare('INSERT INTO fund_submissions (uid, fund_school_uid, year, payload_json, filler_name, filler_phone, note, source, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
-        .run(uid, school.uid, school.year, JSON.stringify(controls), meta.filler_name || null, meta.filler_phone || null, meta.note || null, source, version, stamp())
+      const info = db.prepare('INSERT INTO fund_submissions (rowid, uid, fund_school_uid, year, payload_json, filler_name, filler_phone, note, source, version, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)')
+        .run(nextChangeId.get(), uid, school.uid, school.year, JSON.stringify(controls), meta.filler_name || null, meta.filler_phone || null, meta.note || null, source, version, stamp())
       return { uid, version, submissionId: Number(info.lastInsertRowid) }
-    })()
+    }).immediate()
   }
 
   function mapRow(row: SubmissionRow) {
@@ -222,23 +236,33 @@ export function createFundService(db: PlatformDatabase, now: () => number, secre
       if (row.merge_center) { const list = groups.get(row.merge_center) ?? []; list.push(row); groups.set(row.merge_center, list) }
       else if ((!since || row.created_at > since) && (!sinceId || row.rowid > sinceId)) out.push({ ...mapRow(row), aggregated: false })
     }
-    const counts = new Map(db.prepare<[number], { merge_center: string; n: number }>('SELECT merge_center, COUNT(*) AS n FROM fund_schools WHERE year = ? AND merge_center IS NOT NULL AND active = 1 AND collect_enabled = 1 GROUP BY merge_center').all(year).map(row => [row.merge_center, row.n]))
+    const groupMetadata = new Map(db.prepare<[number], { center: string; memberCount: number; changeId: number | null; changedAt: string | null }>(`
+      SELECT merge_center AS center, count(*) AS memberCount,
+        max(json_extract(extra_json, '$.mergeChangeId')) AS changeId,
+        max(json_extract(extra_json, '$.mergeChangedAt')) AS changedAt
+      FROM fund_schools WHERE year = ? AND active = 1 AND collect_enabled = 1 AND merge_center IS NOT NULL
+      GROUP BY merge_center`).all(year).map(group => [group.center, group]))
     for (const [center, members] of groups) {
+      const metadata = groupMetadata.get(center)
+      if (!metadata) throw new Error('经费年报合并组缺少在册成员')
       const submittedAt = members.reduce((max, row) => row.created_at > max ? row.created_at : max, '')
-      if (since && submittedAt <= since) continue
-      if (sinceId && Math.max(...members.map(row => row.rowid)) <= sinceId) continue
+      if (since && submittedAt <= since && (!metadata.changedAt || metadata.changedAt <= since)
+        && !(sinceId && metadata.changeId && metadata.changeId > sinceId)) continue
+      if (sinceId && Math.max(metadata.changeId ?? 0, ...members.map(row => row.rowid)) <= sinceId) continue
       const scopes = new Set(members.map(row => row.collect_scope === 'people' ? 'people' : 'full'))
       const latestText = (key: 'filler_name' | 'filler_phone') => [...members].sort((a, b) => b.created_at.localeCompare(a.created_at))[0]?.[key] ?? null
       out.push({ unitName: center, mergeCenter: center, isCenter: true, year, version: Math.max(...members.map(row => row.version)), submittedAt,
         filler: { name: latestText('filler_name'), phone: latestText('filler_phone') }, note: members.filter(row => row.note).map(row => `${row.unit_name}：${row.note}`).join('\n'),
         controls: mergeControls(members), collectScope: scopes.size === 1 ? [...scopes][0] : 'mixed', scopeConflict: scopes.size > 1, aggregated: true,
-        memberCount: counts.get(center) ?? members.length, submittedMemberCount: members.length, sourceUnitNames: members.map(row => row.unit_name),
+        memberCount: metadata.memberCount, submittedMemberCount: members.length, sourceUnitNames: members.map(row => row.unit_name),
         members: members.map(mapRow), centerSubmitted: members.some(row => row.unit_name === center) })
     }
     return out.sort((a, b) => String(b.submittedAt).localeCompare(String(a.submittedAt)))
   }
 
-  const cursor = (year: number) => db.prepare<[number], { m: number }>('SELECT COALESCE(MAX(rowid), 0) AS m FROM fund_submissions WHERE year = ?').get(year)?.m ?? 0
+  const cursor = (year: number) => db.prepare<[number, number], number>(`
+    SELECT max(coalesce((SELECT max(rowid) FROM fund_submissions WHERE year = ?), 0),
+      coalesce((SELECT max(json_extract(extra_json, '$.mergeChangeId')) FROM fund_schools WHERE year = ?), 0))`).pluck().get(year, year)
 
   function progress(year: number, options: { includeInactive?: boolean } = {}) {
     return listSchools(year, { includeInactive: options.includeInactive }).map(school => ({ ...school, latest: latestOf.get(school.uid) ?? null, token: issueSchoolToken(school.unit_name) }))

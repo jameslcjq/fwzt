@@ -201,7 +201,7 @@ export function createPayrollAnnualReport(db: PlatformDatabase, options: { now: 
       a.person_name.localeCompare(b.person_name, 'zh-Hans-CN'),
     )
 
-    const lookups = loadPayrollAmountLookups(db, options.now)
+    const lookups = loadPayrollAmountLookups(db, options.now, input.basePeriod)
     const peopleByDigest = new Map(
       db.prepare<[string], { person_uid: string; identity_digest: string; identity_cipher: string }>(`
         SELECT p.person_uid, p.identity_digest, p.identity_cipher

@@ -533,7 +533,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
         const dateCandidate = nullIfBlank(merged.issue_date)
         const normDate = dateCandidate ? (parseInvoiceDate(dateCandidate).ok ? (parseInvoiceDate(dateCandidate) as { ok: true; value: string }).value : dateCandidate) : null
         const softHit = findSoftDuplicate(schoolUid, { payeeName, invoiceDate: normDate, payAmount })
-        const seqNo = nextInvoiceSeqNo(schoolUid)
+        const seqNo = nextInvoiceSeqNo(schoolUid, stamp)
         const uid = randomUUID()
 
         db.prepare(`
@@ -600,11 +600,28 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
   }
 
   // ---- Internal lookups & deduplication ----
-  function nextInvoiceSeqNo(schoolUid: string): number {
-    const max = db.prepare<[string], number | null>(
-      'SELECT MAX(seq_no) FROM fin_reimburse_invoices WHERE school_uid = ?',
-    ).pluck().get(schoolUid)
-    return (max ?? 0) + 1
+  function nextInvoiceSeqNo(schoolUid: string, stamp: string): number {
+    const month = stamp.slice(0, 7)
+    const key = `invoice-registration-counter:${month}`
+    const base = Number(month.slice(2).replace('-', '')) * 1000
+    const lastUsed = db.prepare<[string, number, number], number | null>(`
+      SELECT MAX(seq_no) FROM fin_reimburse_invoices
+      WHERE school_uid = ? AND seq_no > ? AND seq_no <= ?
+    `).pluck().get(schoolUid, base, base + 999) ?? base
+    const stored = db.prepare<[string, string], string>(`
+      SELECT value FROM fin_reimburse_settings WHERE school_uid = ? AND key = ?
+    `).pluck().get(schoolUid, key)
+    const seqNo = Math.max(lastUsed, stored === undefined ? base : Number(stored)) + 1
+    if (!Number.isSafeInteger(seqNo) || seqNo > base + 999) {
+      throw new Error('无法分配本月发票登记号，请核对编号计数及当月登记数量')
+    }
+    // Store the high-water mark in the same transaction as the invoice so deletion cannot release a number.
+    db.prepare(`
+      INSERT INTO fin_reimburse_settings (uid, school_uid, key, value, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (school_uid, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(randomUUID(), schoolUid, key, String(seqNo), stamp)
+    return seqNo
   }
 
   function findSubjectByName(schoolUid: string, name: string): SubjectRow | undefined {
@@ -971,9 +988,10 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
         coalesce(reimburser_name, '') LIKE ? OR
         coalesce(reimbursement_subject, '') LIKE ? OR
         coalesce(summary, '') LIKE ? OR
-        coalesce(batch_no, '') LIKE ?
+        coalesce(batch_no, '') LIKE ? OR
+        CAST(seq_no AS TEXT) = ?
       )`)
-      params.push(kw, kw, kw, kw, kw, kw, kw)
+      params.push(kw, kw, kw, kw, kw, kw, kw, filter.keyword.trim().replace(/^#/, ''))
     }
 
     const rows = db.prepare<unknown[], InvoiceRow>(
@@ -1097,7 +1115,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     const prepared = prepareInvoicePayload(schoolUid, payload)
     const uid = randomUUID()
     db.transaction(() => {
-      const seqNo = nextInvoiceSeqNo(schoolUid)
+      const seqNo = nextInvoiceSeqNo(schoolUid, stamp)
       db.prepare(`
         INSERT INTO fin_reimburse_invoices (
           uid, school_uid, seq_no, invoice_code, invoice_no, invoice_date, check_code,
@@ -1385,8 +1403,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       notes = notes ? `${warn}\n${notes}` : warn
     }
 
-    const seqNo = nextInvoiceSeqNo(schoolUid)
     db.transaction(() => {
+      const seqNo = nextInvoiceSeqNo(schoolUid, stamp)
       db.prepare(`
         INSERT INTO fin_reimburse_invoices (
           uid, school_uid, seq_no, invoice_code, invoice_no, invoice_date, check_code,
@@ -1462,8 +1480,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       kind: 'invoice-saved',
       invoice: created,
       message: needsManual
-        ? `已保存附件（第 #${seqNo} 号），部分字段未能自动提取，请点击编辑对照预览补全`
-        : `已自动解析入库（第 #${seqNo} 号 · ${created.payee_name} · ¥${Number(created.pay_amount || 0).toFixed(2)}）`,
+        ? `已保存附件（第 #${created.seq_no} 号），部分字段未能自动提取，请点击编辑对照预览补全`
+        : `已自动解析入库（第 #${created.seq_no} 号 · ${created.payee_name} · ¥${Number(created.pay_amount || 0).toFixed(2)}）`,
     }
   }
 
@@ -2186,7 +2204,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
   // ---- Print & Layout Settings ----
   function getSettings(schoolUid: string): Record<string, string> {
     const rows = db.prepare<[string], { key: string; value: string }>(
-      'SELECT key, value FROM fin_reimburse_settings WHERE school_uid = ?',
+      "SELECT key, value FROM fin_reimburse_settings WHERE school_uid = ? AND key NOT LIKE 'invoice-registration-counter:%'",
     ).all(schoolUid)
     return Object.fromEntries(rows.map(r => [r.key, r.value]))
   }

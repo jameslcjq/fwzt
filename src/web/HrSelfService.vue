@@ -117,6 +117,7 @@ const profile = reactive({
   personUid: '',
   name: '',
   identity: '',
+  payrollOnly: false,
   records: [] as Rec[],
   requests: [] as ChangeReq[],
   assessments: [] as PersonAssessment[],
@@ -127,6 +128,7 @@ const profile = reactive({
   myTimetable: null as MyTimetableView | null,
   missingItems: [] as MissingItem[],
   completenessSummary: { applicableCount: 0, missingCount: 0, selfEditableMissingCount: 0 },
+  publishedAdjustmentCount: 0,
 })
 
 const activeTab = ref<'basic' | 'payroll' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
@@ -144,7 +146,23 @@ interface SelfPayrollPeriod {
   publishedAt: string | null
   rows: SelfPayrollRow[]
 }
+interface SelfAdjustmentItem {
+  batchUid: string
+  title: string
+  effectivePeriod: string
+  description: string
+  publishedAt: string | null
+  sheetName: string
+  changeCategory: string
+  monthlyDelta: number | null
+  retroactiveAmount: number | null
+  totalAmount: number | null
+  remark: string
+  columns: string[]
+  values: Record<string, string | number | null>
+}
 const payrollPeriods = ref<SelfPayrollPeriod[]>([])
+const payrollAdjustments = ref<SelfAdjustmentItem[]>([])
 const payrollLoading = ref(false)
 const payrollLoaded = ref(false)
 const payrollError = ref('')
@@ -163,15 +181,105 @@ async function loadSelfPayroll() {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ slug, name: queryName, identity: auth.identity }),
     })
-    const data = await res.json().catch(() => null) as { periods?: SelfPayrollPeriod[]; message?: string } | null
+    const data = await res.json().catch(() => null) as {
+      periods?: SelfPayrollPeriod[]
+      adjustments?: SelfAdjustmentItem[]
+      message?: string
+    } | null
     if (!res.ok) throw new Error(data?.message || '暂时无法查询工资明细')
     payrollPeriods.value = Array.isArray(data?.periods) ? data.periods : []
+    payrollAdjustments.value = Array.isArray(data?.adjustments) ? data.adjustments : []
     payrollLoaded.value = true
   } catch (err) {
     payrollError.value = err instanceof Error ? err.message : '暂时无法查询工资明细'
   } finally {
     payrollLoading.value = false
   }
+}
+
+function fmtSignedMoney(val: number | null | undefined): string {
+  if (val == null || !Number.isFinite(Number(val))) return '—'
+  const n = Number(val)
+  const formatted = Math.abs(n).toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+  return n > 0 ? `+${formatted}` : n < 0 ? `-${formatted}` : '0.00'
+}
+
+function fmtPlainMoney(val: unknown): string {
+  if (val == null || val === '') return '—'
+  const n = Number(val)
+  if (!Number.isFinite(n)) return String(val)
+  return n.toLocaleString('zh-CN', { minimumFractionDigits: 2, maximumFractionDigits: 2 })
+}
+
+interface AdjustmentCompareRow {
+  label: string
+  before: number | null
+  after: number | null
+  delta: number | null
+  months: number | null
+}
+
+function extractAdjustmentComparison(adj: SelfAdjustmentItem): {
+  compareRows: AdjustmentCompareRow[]
+  extraEntries: [string, string | number | null][]
+} {
+  const vals = adj.values ?? {}
+  const used = new Set<string>()
+  const take = (re: RegExp): string | undefined => {
+    const found = adj.columns.find(c => !used.has(c) && re.test(c))
+    if (found) used.add(found)
+    return found
+  }
+  const compareRows: AdjustmentCompareRow[] = []
+  const items: { label: string; beforeRe: RegExp; afterRe: RegExp; deltaRe: RegExp; monthsRe: RegExp }[] = [
+    {
+      label: '岗位工资',
+      beforeRe: /^岗位工资.*变动前/,
+      afterRe: /^岗位工资.*变动后/,
+      deltaRe: /^岗位工资(?!.*变动[前后])(?!.*月数).*变动/,
+      monthsRe: /^岗位(工资)?变动.*月数/,
+    },
+    {
+      label: '薪级工资',
+      beforeRe: /^薪级工资.*变动前/,
+      afterRe: /^薪级工资.*变动后/,
+      deltaRe: /^薪级工资(?!.*变动[前后])(?!.*月数).*变动/,
+      monthsRe: /^薪级.*月数/,
+    },
+    {
+      label: '岗位津贴',
+      beforeRe: /^岗位津贴.*变动前/,
+      afterRe: /^岗位津贴.*变动后/,
+      deltaRe: /^岗位津贴(?!.*变动[前后])(?!.*月数).*变动/,
+      monthsRe: /^岗位津贴.*月数/,
+    },
+  ]
+  for (const spec of items) {
+    const kBefore = take(spec.beforeRe)
+    const kAfter = take(spec.afterRe)
+    const kDelta = take(spec.deltaRe)
+    const kMonths = take(spec.monthsRe)
+    if (kBefore || kAfter || kDelta) {
+      const before = kBefore && vals[kBefore] != null ? Number(vals[kBefore]) : null
+      const after = kAfter && vals[kAfter] != null ? Number(vals[kAfter]) : null
+      const delta = kDelta && vals[kDelta] != null
+        ? Number(vals[kDelta])
+        : (before !== null && after !== null ? Math.round((after - before) * 100) / 100 : null)
+      compareRows.push({
+        label: spec.label,
+        before,
+        after,
+        delta,
+        months: kMonths && vals[kMonths] != null ? Number(vals[kMonths]) : null,
+      })
+    }
+  }
+  const summarySkipped = /^(变动类别|调资类别|变动类型|备注|说明)$|当月.*增减|补发|补扣|总金额|变动总额|调资总金额|合计金额/
+  const extraEntries = adj.columns
+    .filter(c => !used.has(c) && !summarySkipped.test(c))
+    .map(c => [c, vals[c]] as [string, string | number | null])
+    .filter(([, v]) => v !== null && v !== undefined && String(v).trim() !== '')
+  return { compareRows, extraEntries }
 }
 
 function visiblePayrollEntries(values: Record<string, string | number | null>) {
@@ -219,8 +327,8 @@ async function queryProfile() {
     error.value = '请输入您的姓名'
     return
   }
-  if (!identity) {
-    error.value = '请输入您的身份证号码后 6 位（或完整 18 位）'
+  if (!/^\d{17}[\dX]$/.test(identity)) {
+    error.value = '请输入您的完整 18 位身份证号码'
     return
   }
   busy.value = true
@@ -235,7 +343,7 @@ async function queryProfile() {
     })
     const data = await res.json().catch(() => ({})) as Record<string, unknown>
     if (!res.ok) {
-      error.value = String(data.message ?? '姓名与身份证号码后 6 位不匹配，请核对后重试')
+      error.value = String(data.message ?? '姓名与完整 18 位身份证号码不匹配，请核对后重试')
       return
     }
     auth.name = name
@@ -243,6 +351,7 @@ async function queryProfile() {
     profile.personUid = String(data.personUid ?? '')
     profile.name = String(data.name ?? '')
     profile.identity = String(data.identity ?? '')
+    profile.payrollOnly = Boolean(data.payrollOnly)
     profile.records = Array.isArray(data.records) ? data.records as Rec[] : []
     profile.requests = Array.isArray(data.requests) ? data.requests as ChangeReq[] : []
     profile.assessments = Array.isArray(data.assessments) ? data.assessments as PersonAssessment[] : []
@@ -260,11 +369,16 @@ async function queryProfile() {
         selfEditableMissingCount: Number(s.selfEditableMissingCount ?? 0),
       }
     }
+    profile.publishedAdjustmentCount = Number(data.publishedAdjustmentCount ?? 0)
     payrollPeriods.value = []
+    payrollAdjustments.value = []
     payrollLoaded.value = false
     payrollError.value = ''
-    activeTab.value = 'basic'
+    activeTab.value = profile.payrollOnly ? 'payroll' : 'basic'
     verified.value = true
+    if (profile.payrollOnly) {
+      void loadSelfPayroll()
+    }
   } catch {
     error.value = '网络异常，请稍后重试'
   } finally {
@@ -279,12 +393,15 @@ function logoutQuery() {
   profile.personUid = ''
   profile.name = ''
   profile.identity = ''
+  profile.payrollOnly = false
   profile.records = []
   profile.requests = []
   profile.assessments = []
   profile.myTimetable = null
   profile.missingItems = []
+  profile.publishedAdjustmentCount = 0
   payrollPeriods.value = []
+  payrollAdjustments.value = []
   payrollLoaded.value = false
   payrollError.value = ''
   activeTab.value = 'basic'
@@ -606,7 +723,7 @@ const statusText: Record<ChangeReq['status'], string> = {
       <div class="self-auth-card">
         <div class="self-school-badge">{{ schoolName || '学校人事档案' }}</div>
         <h1 class="self-auth-title">教师自助查询与填报</h1>
-        <p class="self-auth-sub">请输入本人姓名和身份证号码后 6 位，即可查询个人档案、工资明细、填报本学期任课或申请完善资料。</p>
+        <p class="self-auth-sub">请输入本人姓名和完整 18 位身份证号码，即可查询个人档案、工资明细、填报本学期任课或申请完善资料。</p>
 
         <p v-if="pageState === 'loading'" class="self-status">正在加载学校信息…</p>
         <p v-else-if="pageState === 'missing'" class="ui-error" role="alert">
@@ -619,8 +736,8 @@ const statusText: Record<ChangeReq['status'], string> = {
             <ElInput v-model="auth.name" placeholder="请输入本人姓名" maxlength="30" />
           </label>
           <label class="ui-field">
-            <span>身份证号码后 6 位</span>
-            <ElInput v-model="auth.identity" placeholder="请输入身份证后 6 位（末位 X 不分大小写；重名冲突时可输完整 18 位）" maxlength="18" />
+            <span>完整 18 位身份证号码</span>
+            <ElInput v-model="auth.identity" placeholder="请输入完整 18 位身份证号码（末位可填 X 或 x）" maxlength="18" />
           </label>
           <ElButton type="primary" native-type="submit" :loading="busy" style="width: 100%; margin-top: 0.5rem">
             核验并进入
@@ -645,22 +762,19 @@ const statusText: Record<ChangeReq['status'], string> = {
         </div>
         <div class="self-topbar-right">
           <ElButton
+            v-if="!profile.payrollOnly"
             size="small"
             :type="currentTermTeaching.length === 0 ? 'primary' : 'success'"
             @click="activeTab = 'teaching'"
           >
             {{ currentTermTeaching.length === 0 ? '填报本学期任课（直接入库）' : `本学期任课（已入库 ${currentTermTeaching.length} 条）` }}
           </ElButton>
-          <ElButton size="small" @click="activeTab = 'requests'">
+          <ElButton v-if="!profile.payrollOnly" size="small" @click="activeTab = 'requests'">
             我的提交记录{{ pendingCount ? `（${pendingCount} 条待确认）` : '' }}
           </ElButton>
           <ElButton size="small" @click="logoutQuery">退出查询</ElButton>
         </div>
       </header>
-
-      <div class="self-notice-banner">
-        提示：<strong>本学期任课信息</strong>提交后直接自动入库（如核对发现有误，请到学校人事处修改）；其余<strong>个人档案修改申请</strong>将送交学校人事确认采纳后更新入档。姓名、身份证号码、编制与在岗、岗位聘任由学校人事统一核定。
-      </div>
 
       <div v-if="profile.missingItems.length" class="self-missing-card" role="region" aria-label="待完善档案提醒">
         <div class="self-missing-head">
@@ -692,56 +806,151 @@ const statusText: Record<ChangeReq['status'], string> = {
       </div>
 
       <nav class="self-tabs">
-        <button type="button" :class="{ active: activeTab === 'basic' }" @click="activeTab = 'basic'">基本信息与编制聘任</button>
-        <button type="button" :class="{ active: activeTab === 'payroll' }" @click="activeTab = 'payroll'; void loadSelfPayroll()">工资查询</button>
-        <button type="button" :class="{ active: activeTab === 'teaching' }" @click="activeTab = 'teaching'">
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'basic' }" @click="activeTab = 'basic'">基本信息与编制聘任</button>
+        <button type="button" :class="{ active: activeTab === 'payroll' }" @click="activeTab = 'payroll'; void loadSelfPayroll()">
+          工资查询
+          <span v-if="profile.publishedAdjustmentCount > 0" class="self-badge">有变动</span>
+        </button>
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'teaching' }" @click="activeTab = 'teaching'">
           {{ profile.smartTimetableEnabled ? '本学期任课与课表' : '本学期任课填报' }}
           <span v-if="profile.smartTimetableEnabled" class="self-badge is-ok">智能排课生成</span>
           <span v-else-if="currentTermTeaching.length === 0" class="self-badge">待填报</span>
           <span v-else class="self-badge is-ok">已入库</span>
         </button>
-        <button type="button" :class="{ active: activeTab === 'edu' }" @click="activeTab = 'edu'">学历与职称</button>
-        <button type="button" :class="{ active: activeTab === 'cert' }" @click="activeTab = 'cert'">教师资格与注册</button>
-        <button type="button" :class="{ active: activeTab === 'career' }" @click="activeTab = 'career'">工作履历</button>
-        <button type="button" :class="{ active: activeTab === 'requests' }" @click="activeTab = 'requests'">
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'edu' }" @click="activeTab = 'edu'">学历与职称</button>
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'cert' }" @click="activeTab = 'cert'">教师资格与注册</button>
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'career' }" @click="activeTab = 'career'">工作履历</button>
+        <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'requests' }" @click="activeTab = 'requests'">
           我的提交记录
           <span v-if="pendingCount" class="self-badge">{{ pendingCount }}</span>
         </button>
       </nav>
 
-      <!-- Tab: Self-Service Payroll Slips -->
+      <!-- Tab: Self-Service Payroll Slips & Salary Adjustments -->
       <div v-if="activeTab === 'payroll'" class="self-tab-body">
-        <div class="self-section-card">
-          <div class="self-section-head">
-            <div>
-              <h3>我的工资明细</h3>
-              <span class="self-section-hint">仅显示学校财务已发布的月份；默认折叠金额为 0 的项目</span>
+        <p v-if="payrollError" class="ui-error" role="alert">{{ payrollError }}</p>
+        <p v-else-if="payrollLoading" class="ui-muted">正在加载工资与变动明细…</p>
+        <template v-else>
+          <!-- Salary Adjustments Section -->
+          <div v-if="payrollAdjustments.length" class="self-section-card">
+            <div class="self-section-head">
+              <div>
+                <h3>工资变动明细</h3>
+                <span class="self-section-hint">由学校财务核定发布，展示个人调资前后标准与补发/补扣明细</span>
+              </div>
             </div>
-            <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.86rem;cursor:pointer;">
-              <input v-model="showZeroPayrollItems" type="checkbox">
-              <span>显示全部项目（含 0 元项）</span>
-            </label>
-          </div>
-          <p v-if="payrollError" class="ui-error" role="alert">{{ payrollError }}</p>
-          <p v-else-if="payrollLoading" class="ui-muted">正在加载工资明细…</p>
-          <p v-else-if="payrollLoaded && !payrollPeriods.length" class="ui-muted">暂无已发布的个人工资记录，请联系学校财务确认本月工资条是否已发布。</p>
-          <div v-else style="display:grid;gap:0.9rem;">
-            <div v-for="period in payrollPeriods" :key="period.period" style="border:1px solid #e5e7eb;border-radius:8px;padding:0.85rem;background:#fff;">
-              <div v-for="(row, rIdx) in period.rows" :key="rIdx" :style="rIdx > 0 ? 'margin-top:0.85rem;padding-top:0.85rem;border-top:1px dashed #e5e7eb;' : ''">
-                <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.6rem;">
-                  <strong>{{ period.period }} · {{ row.category }}{{ row.batch ? '（' + row.batch + '）' : '' }}</strong>
-                  <span style="font-size:1.05rem;font-weight:700;color:#1d4ed8;">实发合计：{{ Number(row.netPay ?? 0).toFixed(2) }} 元</span>
+            <div style="display:grid;gap:1rem;">
+              <article
+                v-for="(adj, aIdx) in payrollAdjustments"
+                :key="adj.batchUid + '-' + adj.sheetName + '-' + aIdx"
+                class="self-adj-card"
+              >
+                <div class="self-adj-head">
+                  <div>
+                    <strong class="self-adj-title">{{ adj.title }}</strong>
+                    <div class="self-adj-meta">
+                      <span v-if="adj.effectivePeriod" class="self-readonly-pill is-open">{{ adj.effectivePeriod }}</span>
+                      <span v-if="adj.changeCategory" class="self-readonly-pill is-saved">{{ adj.changeCategory }}</span>
+                    </div>
+                  </div>
                 </div>
-                <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:0.45rem 0.75rem;font-size:0.88rem;">
-                  <div v-for="[k, v] in visiblePayrollEntries(row.values)" :key="k" style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.25rem 0.4rem;background:#f8fafc;border-radius:4px;">
-                    <span style="color:#475569;">{{ k }}</span>
-                    <strong>{{ typeof v === 'number' ? v.toFixed(2) : v }}</strong>
+
+                <div class="self-adj-kpis">
+                  <div v-if="adj.monthlyDelta !== null" class="self-adj-kpi">
+                    <span>当月月增减额</span>
+                    <strong :class="adj.monthlyDelta > 0 ? 'is-pos' : adj.monthlyDelta < 0 ? 'is-neg' : ''">
+                      {{ fmtSignedMoney(adj.monthlyDelta) }} 元/月
+                    </strong>
+                  </div>
+                  <div v-if="adj.retroactiveAmount !== null" class="self-adj-kpi">
+                    <span>以前月份补发/补扣额</span>
+                    <strong :class="adj.retroactiveAmount > 0 ? 'is-pos' : adj.retroactiveAmount < 0 ? 'is-neg' : ''">
+                      {{ fmtSignedMoney(adj.retroactiveAmount) }} 元
+                    </strong>
+                  </div>
+                  <div v-if="adj.totalAmount !== null" class="self-adj-kpi is-total">
+                    <span>本次变动总金额</span>
+                    <strong :class="adj.totalAmount > 0 ? 'is-pos' : adj.totalAmount < 0 ? 'is-neg' : ''">
+                      {{ fmtSignedMoney(adj.totalAmount) }} 元
+                    </strong>
+                  </div>
+                </div>
+
+                <div v-if="extractAdjustmentComparison(adj).compareRows.length" class="self-adj-table-wrap">
+                  <table class="self-adj-table">
+                    <thead>
+                      <tr>
+                        <th>项目</th>
+                        <th class="num">变动前</th>
+                        <th class="num">变动后</th>
+                        <th class="num">月变动</th>
+                        <th class="num">变动月数</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      <tr v-for="item in extractAdjustmentComparison(adj).compareRows" :key="item.label">
+                        <td><strong>{{ item.label }}</strong></td>
+                        <td class="num">{{ fmtPlainMoney(item.before) }}</td>
+                        <td class="num">{{ fmtPlainMoney(item.after) }}</td>
+                        <td :class="['num', (item.delta ?? 0) > 0 ? 'is-pos' : (item.delta ?? 0) < 0 ? 'is-neg' : 'ui-muted']">
+                          {{ fmtSignedMoney(item.delta) }}
+                        </td>
+                        <td class="num">{{ item.months != null ? `${item.months} 个月` : '—' }}</td>
+                      </tr>
+                    </tbody>
+                  </table>
+                </div>
+
+                <div v-if="extractAdjustmentComparison(adj).extraEntries.length" class="self-adj-extras">
+                  <div v-for="[k, v] in extractAdjustmentComparison(adj).extraEntries" :key="k" class="self-adj-extra-item">
+                    <span>{{ k }}</span>
+                    <strong>{{ typeof v === 'number' ? fmtPlainMoney(v) : v }}</strong>
+                  </div>
+                </div>
+
+                <p v-if="adj.remark" class="self-adj-remark">
+                  <strong>备注：</strong>{{ adj.remark }}
+                </p>
+              </article>
+            </div>
+          </div>
+
+          <!-- Monthly Payroll Slips Section -->
+          <div class="self-section-card">
+            <div class="self-section-head">
+              <div>
+                <h3>月度工资明细</h3>
+                <span class="self-section-hint">仅显示学校财务已发布的月份；默认折叠金额为 0 的项目</span>
+              </div>
+              <label style="display:inline-flex;align-items:center;gap:0.35rem;font-size:0.86rem;cursor:pointer;">
+                <input v-model="showZeroPayrollItems" type="checkbox">
+                <span>显示全部项目（含 0 元项）</span>
+              </label>
+            </div>
+            <p v-if="payrollLoaded && !payrollPeriods.length && !payrollAdjustments.length" class="ui-muted">
+              暂无已发布的个人工资或变动记录，请联系学校财务确认是否已发布。
+            </p>
+            <p v-else-if="payrollLoaded && !payrollPeriods.length" class="ui-muted">
+              暂无已发布的月度工资条（上方已显示本校发布的工资变动明细）。
+            </p>
+            <div v-else style="display:grid;gap:0.9rem;">
+              <div v-for="period in payrollPeriods" :key="period.period" style="border:1px solid #e5e7eb;border-radius:8px;padding:0.85rem;background:#fff;">
+                <div v-for="(row, rIdx) in period.rows" :key="rIdx" :style="rIdx > 0 ? 'margin-top:0.85rem;padding-top:0.85rem;border-top:1px dashed #e5e7eb;' : ''">
+                  <div style="display:flex;justify-content:space-between;align-items:baseline;flex-wrap:wrap;gap:0.5rem;margin-bottom:0.6rem;">
+                    <strong>{{ period.period }} · {{ row.category }}{{ row.batch ? '（' + row.batch + '）' : '' }}</strong>
+                    <span style="font-size:1.05rem;font-weight:700;color:#1d4ed8;">实发合计：{{ Number(row.netPay ?? 0).toFixed(2) }} 元</span>
+                  </div>
+                  <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:0.45rem 0.75rem;font-size:0.88rem;">
+                    <div v-for="[k, v] in visiblePayrollEntries(row.values)" :key="k" style="display:flex;justify-content:space-between;gap:0.5rem;padding:0.25rem 0.4rem;background:#f8fafc;border-radius:4px;">
+                      <span style="color:#475569;">{{ k }}</span>
+                      <strong>{{ typeof v === 'number' ? v.toFixed(2) : v }}</strong>
+                    </div>
                   </div>
                 </div>
               </div>
             </div>
           </div>
-        </div>
+        </template>
       </div>
 
       <!-- Tab 1: Basic Info + Read-Only Employment & Appointment -->
@@ -1811,5 +2020,126 @@ const statusText: Record<ChangeReq['status'], string> = {
 }
 .ui-actions .el-button {
   margin-left: 0;
+}
+.self-adj-card {
+  border: 1px solid #bfdbfe;
+  border-radius: 10px;
+  padding: 0.95rem 1rem;
+  background: linear-gradient(180deg, #f8fbff 0%, #ffffff 36%);
+  display: grid;
+  gap: 0.75rem;
+}
+.self-adj-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: flex-start;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+}
+.self-adj-title {
+  font-size: 0.98rem;
+  color: #1e3a8a;
+  display: block;
+}
+.self-adj-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem;
+  margin-top: 0.35rem;
+}
+.self-adj-desc {
+  margin: 0;
+  font-size: 0.84rem;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 0.45rem 0.65rem;
+  border-radius: 6px;
+  line-height: 1.5;
+}
+.self-adj-kpis {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(145px, 1fr));
+  gap: 0.6rem;
+}
+.self-adj-kpi {
+  background: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 0.55rem 0.75rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.2rem;
+}
+.self-adj-kpi.is-total {
+  background: #eff6ff;
+  border-color: #93c5fd;
+}
+.self-adj-kpi span {
+  font-size: 0.78rem;
+  color: #64748b;
+}
+.self-adj-kpi strong {
+  font-size: 1.05rem;
+  font-variant-numeric: tabular-nums;
+}
+.self-adj-table-wrap {
+  overflow-x: auto;
+}
+.self-adj-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.86rem;
+  white-space: nowrap;
+}
+.self-adj-table th,
+.self-adj-table td {
+  border: 1px solid #e2e8f0;
+  padding: 0.42rem 0.55rem;
+  text-align: left;
+}
+.self-adj-table th {
+  background: #f8fafc;
+  color: #475569;
+  font-weight: 600;
+}
+.self-adj-table th.num,
+.self-adj-table td.num {
+  text-align: right;
+  font-variant-numeric: tabular-nums;
+}
+.self-adj-card .is-pos {
+  color: #047857;
+  font-weight: 700;
+}
+.self-adj-card .is-neg {
+  color: #b91c1c;
+  font-weight: 700;
+}
+.self-adj-extras {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.45rem 0.75rem;
+  font-size: 0.86rem;
+}
+.self-adj-extra-item {
+  display: flex;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.28rem 0.48rem;
+  background: #f8fafc;
+  border-radius: 4px;
+}
+.self-adj-extra-item span {
+  color: #475569;
+}
+.self-adj-remark {
+  margin: 0;
+  font-size: 0.85rem;
+  color: #334155;
+  background: #fffbeb;
+  border: 1px solid #fde68a;
+  border-radius: 6px;
+  padding: 0.45rem 0.65rem;
+  line-height: 1.5;
 }
 </style>

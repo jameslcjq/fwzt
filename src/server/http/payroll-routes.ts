@@ -2,6 +2,7 @@ import express, { type ErrorRequestHandler, type Request, type RequestHandler, t
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createPayrollLedger, PayrollLedgerError } from '../people/payroll-ledger.js'
+import { createPayrollAdjustments } from '../people/payroll-adjustments.js'
 import { createPayrollAnnualReport } from '../people/payroll-annual-report.js'
 import { buildGradePromotionReminders, createPayrollSettings, cstYear, cstYearMonth } from '../people/payroll-settings.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
@@ -15,6 +16,9 @@ export function createPayrollLedgerRouter(
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const ledger = createPayrollLedger(db, { now: options.now, identityKeys: options.identityKeys })
+  const adjustments = hasPlatformMigration(db, 43)
+    ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys })
+    : null
   const annual = createPayrollAnnualReport(db, { now: options.now, identityKeys: options.identityKeys })
   const settings = createPayrollSettings(db, options.now)
   const access = (response: Response) => response.locals.access as SchoolAccess
@@ -104,6 +108,56 @@ export function createPayrollLedgerRouter(
     if (status !== 'draft' && status !== 'published') throw new PayrollLedgerError('invalid', '发布状态无效')
     return ledger.setPeriodStatus(access(res).school.schoolUid, String(req.params.period), status, actorOf(res))
   }))
+
+  // ---- Finance-only salary adjustment batches (migration 043) ----
+  if (adjustments) {
+    router.get('/adjustments', gate.requireSchool(['school_finance'], 'hr'), handle((_req, res) => ({
+      batches: adjustments.listBatches(access(res).school.schoolUid),
+    })))
+
+    router.get('/adjustments/:batchUid', gate.requireSchool(['school_finance'], 'hr'), handle((req, res) => {
+      const detail = adjustments.getBatchDetail(access(res).school.schoolUid, String(req.params.batchUid))
+      if (!detail) throw new PayrollLedgerError('not_found', '未找到该工资变动批次')
+      return detail
+    }))
+
+    router.post('/adjustments/import/preview', gate.requireSchool(['school_finance'], 'hr', true), jsonLarge, handle(async (req, res) => {
+      const { fileName, buffer } = decodeUpload((req.body ?? {}) as Record<string, unknown>)
+      return adjustments.previewImport(access(res).school.schoolUid, fileName, buffer)
+    }))
+
+    router.post('/adjustments/import/commit', gate.requireSchool(['school_finance'], 'hr', true), jsonLarge, handle(async (req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      const { fileName, buffer } = decodeUpload(body)
+      return adjustments.commitImport(access(res).school.schoolUid, actorOf(res), {
+        fileName,
+        buffer,
+        title: typeof body.title === 'string' ? body.title : undefined,
+        effectivePeriod: typeof body.effectivePeriod === 'string' ? body.effectivePeriod : undefined,
+        description: typeof body.description === 'string' ? body.description : undefined,
+        includeSupplemental: typeof body.includeSupplemental === 'boolean' ? body.includeSupplemental : true,
+      })
+    }))
+
+    router.put('/adjustments/:batchUid', gate.requireSchool(['school_finance'], 'hr', true), jsonSmall, handle((req, res) => {
+      const body = (req.body ?? {}) as Record<string, unknown>
+      return adjustments.updateBatchMeta(access(res).school.schoolUid, String(req.params.batchUid), actorOf(res), {
+        title: body.title,
+        description: body.description,
+        effectivePeriod: body.effectivePeriod,
+      })
+    }))
+
+    router.put('/adjustments/:batchUid/status', gate.requireSchool(['school_finance'], 'hr', true), jsonSmall, handle((req, res) => {
+      const status = (req.body as { status?: unknown } | null)?.status
+      if (status !== 'draft' && status !== 'published') throw new PayrollLedgerError('invalid', '发布状态无效')
+      return adjustments.setBatchStatus(access(res).school.schoolUid, String(req.params.batchUid), status, actorOf(res))
+    }))
+
+    router.delete('/adjustments/:batchUid', gate.requireSchool(['school_finance'], 'hr', true), handle((req, res) => {
+      return adjustments.deleteBatch(access(res).school.schoolUid, String(req.params.batchUid), actorOf(res))
+    }))
+  }
 
   // ---- Finance read-only HR roster (fields configured by bureau admin) ----
   router.get('/hr-roster', gate.requireSchool(['school_finance'], 'hr'), handle((_req, res) => {

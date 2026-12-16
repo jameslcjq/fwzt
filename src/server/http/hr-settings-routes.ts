@@ -8,6 +8,7 @@ import { createCustomFields, CustomFieldError } from '../people/custom-fields.js
 import { createPayrollSettings, PayrollSettingError } from '../people/payroll-settings.js'
 import { financeHrFieldCatalog } from '../../shared/payroll.js'
 import { readSessionCookie } from './auth-routes.js'
+import { createTravelPolicySettings, TravelPolicyError } from '../travel/policy-settings.js'
 
 // 人事设置 for the platform and bureau administrators (2026-11-18): the region's custom HR fields (A9), the 对照表 (Q7),
 // and the region's 学期, created for every school at once so imports can file 任教安排 under a term (Q6).
@@ -16,6 +17,7 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   const fields = createCustomFields(db, now)
   const lookups = createLookups(db, now)
   const payrollSettings = createPayrollSettings(db, now)
+  const travelPolicies = createTravelPolicySettings(db, now)
   const gate: RequestHandler = (request, response, next) => {
     response.set('Cache-Control', 'no-store')
     const cookie = readSessionCookie(request.headers.cookie)
@@ -32,11 +34,17 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
   const status = { invalid: 400, conflict: 409, not_found: 404, in_use: 409 } as const
   const handle = (work: (request: Request, response: Response) => unknown): RequestHandler => (request, response, next) => {
     try { response.json(work(request, response) ?? { ok: true }) } catch (error) {
-      if (error instanceof CustomFieldError || error instanceof LookupError || error instanceof PayrollSettingError) response.status(status[error.code]).json({ error: error.code, message: error.message })
+      if (error instanceof TravelPolicyError) response.status(400).json({ error: 'invalid', message: error.message })
+      else if (error instanceof CustomFieldError || error instanceof LookupError || error instanceof PayrollSettingError) response.status(status[error.code]).json({ error: error.code, message: error.message })
       else next(error)
     }
   }
   const body = (request: Request) => (request.body ?? {}) as Record<string, unknown>
+
+  router.get('/travel-policies', handle(() => ({ policies: travelPolicies.list() })))
+  router.post('/travel-policies', json, handle((request, response) => ({ policies: travelPolicies.add(body(request), {
+    uid: String(response.locals.accountUid), name: actor(response),
+  }) })))
 
   const logSettingEvent = (target: string, action: string, detail: Record<string, unknown>, actorName: string) => {
     if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'core_lookup_events'").get()) return
@@ -80,6 +88,22 @@ export function createHrSettingsRouter(db: PlatformDatabase, trustedOrigin: stri
     return { tableUid: lookups.create({ name: input.name, kind: input.kind, columns: input.columns, description: input.description }, actor(response)) }
   }))
   router.put('/lookups/:uid/rows', json, handle((request, response) => ({ rows: lookups.replaceRows(String(request.params.uid), body(request).rows, actor(response)) })))
+  router.get('/lookups/:uid/versions', handle(request => ({ versions: lookups.listVersions(String(request.params.uid)) })))
+  router.post('/lookups/:uid/versions', json, handle((request, response) => {
+    const input = body(request)
+    return {
+      version: lookups.saveVersion(String(request.params.uid), {
+        effectiveFrom: input.effectiveFrom,
+        effectiveTo: input.effectiveTo,
+        policyDoc: input.policyDoc,
+        rows: input.rows,
+      }, actor(response)),
+    }
+  }))
+  router.delete('/lookups/:uid/versions/:versionUid', handle((request, response) => {
+    lookups.deleteVersion(String(request.params.uid), String(request.params.versionUid), actor(response))
+    return { ok: true }
+  }))
   router.delete('/lookups/:uid', handle((request, response) => lookups.remove(String(request.params.uid), actor(response))))
   router.post('/lookups-import-desktop', json, handle((request, response) => ({ imported: lookups.importDesktopSeeds(request.body, actor(response)) })))
 

@@ -7,22 +7,45 @@ import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 export class LookupError extends Error {
   constructor(readonly code: 'invalid' | 'conflict' | 'not_found', message: string) { super(message) }
 }
-export interface LookupTable { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string[]; description: string | null; rows: number }
+export interface LookupTable { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string[]; description: string | null; rows: number; versionCount?: number }
 export interface LookupRow { rowUid: string; values: Record<string, string> }
+export interface LookupVersion {
+  versionUid: string
+  tableUid: string
+  effectiveFrom: string
+  effectiveTo: string | null
+  policyDoc: string
+  rows: Record<string, string>[]
+  updatedByName: string
+  createdAt: number
+  updatedAt: number
+}
+
+const isoDatePattern = /^\d{4}-\d{2}-\d{2}$/
+const isoMonthPattern = /^\d{4}-(0[1-9]|1[0-2])$/
+function isValidCalendarDate(text: string): boolean {
+  if (!isoDatePattern.test(text)) return false
+  const parsed = new Date(text + 'T00:00:00Z')
+  return Number.isFinite(parsed.getTime()) && parsed.toISOString().slice(0, 10) === text
+}
 
 const desktopMetaColumns = new Set(['md_created_at', 'md_updated_at', 'id', 'rowid'])
 
 export function createLookups(db: PlatformDatabase, now: () => number) {
   const available = () => hasPlatformMigration(db, 28)
+  const hasVersions = () => hasPlatformMigration(db, 44)
   const log = (tableUid: string, action: string, detail: object, actor: string) => db.prepare(
     'INSERT INTO core_lookup_events (table_uid, action, detail_json, actor_name, occurred_at) VALUES (?, ?, ?, ?, ?)').run(tableUid, action, JSON.stringify(detail), actor, now())
   const cell = (value: unknown) => value === null || value === undefined ? '' : String(value).trim()
 
   function tables(): LookupTable[] {
     if (!available()) return []
-    return db.prepare<[], { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string; description: string | null; rows: number }>(`
+    const versionSub = hasVersions()
+      ? ', (SELECT count(*) FROM core_lookup_versions v WHERE v.table_uid = t.table_uid) AS versionCount'
+      : ''
+    return db.prepare<[], { tableUid: string; name: string; kind: 'value_map' | 'reference'; columns: string; description: string | null; rows: number; versionCount?: number }>(`
       SELECT t.table_uid AS tableUid, t.name, t.kind, t.columns_json AS columns, t.description,
-        (SELECT count(*) FROM core_lookup_rows r WHERE r.table_uid = t.table_uid) AS rows
+        (SELECT count(*) FROM core_lookup_rows r WHERE r.table_uid = t.table_uid) AS rows${versionSub}
       FROM core_lookup_tables t ORDER BY t.kind DESC, t.name`).all().map(row => ({ ...row, columns: JSON.parse(row.columns) as string[] }))
   }
   function rows(tableUid: string): LookupRow[] {
@@ -155,5 +178,162 @@ export function createLookups(db: PlatformDatabase, now: () => number) {
       standard: (written: string) => toStandard.get(written),
     }
   }
-  return { tables, rows, create, replaceRows, importDesktopSeeds, remove, valueMap }
+  function listVersions(tableUid: string): LookupVersion[] {
+    table(tableUid)
+    if (!hasVersions()) return []
+    return db.prepare<[string], {
+      versionUid: string; tableUid: string; effectiveFrom: string; effectiveTo: string | null
+      policyDoc: string; rowsJson: string; updatedByName: string; createdAt: number; updatedAt: number
+    }>(`
+      SELECT version_uid AS versionUid, table_uid AS tableUid, effective_from AS effectiveFrom,
+             effective_to AS effectiveTo, policy_doc AS policyDoc, rows_json AS rowsJson,
+             updated_by_name AS updatedByName, created_at AS createdAt, updated_at AS updatedAt
+      FROM core_lookup_versions
+      WHERE table_uid = ?
+      ORDER BY effective_from DESC
+    `).all(tableUid).map(r => ({
+      versionUid: r.versionUid,
+      tableUid: r.tableUid,
+      effectiveFrom: r.effectiveFrom,
+      effectiveTo: r.effectiveTo,
+      policyDoc: r.policyDoc,
+      rows: JSON.parse(r.rowsJson) as Record<string, string>[],
+      updatedByName: r.updatedByName,
+      createdAt: r.createdAt,
+      updatedAt: r.updatedAt,
+    }))
+  }
+
+  function syncCurrentRowsFromLatestVersion(tableUid: string) {
+    const latest = db.prepare<[string], { rows_json: string }>(
+      'SELECT rows_json FROM core_lookup_versions WHERE table_uid = ? ORDER BY effective_from DESC LIMIT 1',
+    ).get(tableUid)
+    if (!latest) return
+    const latestRows = JSON.parse(latest.rows_json) as Record<string, string>[]
+    db.prepare('DELETE FROM core_lookup_rows WHERE table_uid = ?').run(tableUid)
+    const insert = db.prepare('INSERT INTO core_lookup_rows (row_uid, table_uid, sort_order, values_json) VALUES (?, ?, ?, ?)')
+    latestRows.forEach((row, index) => insert.run('row-' + randomUUID(), tableUid, index + 1, JSON.stringify(row)))
+    db.prepare('UPDATE core_lookup_tables SET updated_at = ? WHERE table_uid = ?').run(now(), tableUid)
+  }
+
+  function saveVersion(
+    tableUid: string,
+    input: { effectiveFrom: unknown; effectiveTo?: unknown; policyDoc?: unknown; rows: unknown },
+    actor: string,
+  ): LookupVersion {
+    if (!hasVersions()) throw new LookupError('invalid', '当前数据库尚未升级到政策标准版本（迁移 044）')
+    const target = table(tableUid)
+    if (target.kind !== 'reference') throw new LookupError('invalid', '仅参考标准表支持按生效日期分版本管理')
+    const effectiveFrom = cell(input.effectiveFrom)
+    if (!isValidCalendarDate(effectiveFrom)) throw new LookupError('invalid', '生效起始日期须为有效的 YYYY-MM-DD 格式')
+    const rawTo = cell(input.effectiveTo)
+    const effectiveTo = rawTo ? rawTo : null
+    if (effectiveTo !== null) {
+      if (!isValidCalendarDate(effectiveTo)) throw new LookupError('invalid', '生效截止日期须为有效的 YYYY-MM-DD 格式，或留空')
+      if (effectiveTo < effectiveFrom) throw new LookupError('invalid', '生效截止日期不能早于生效起始日期')
+    }
+    const policyDoc = cell(input.policyDoc).slice(0, 120)
+    if (!Array.isArray(input.rows) || input.rows.length > 5000) throw new LookupError('invalid', '行数据格式不正确')
+    const cleaned = input.rows.map(row => {
+      if (!row || typeof row !== 'object') throw new LookupError('invalid', '行数据格式不正确')
+      return Object.fromEntries(target.columns.map(column => [column, cell((row as Record<string, unknown>)[column])]))
+    }).filter(row => Object.values(row).some(Boolean))
+    if (!cleaned.length) throw new LookupError('invalid', '版本内容至少需要一行有效数据')
+
+    const ts = now()
+    let savedUid = ''
+    db.transaction(() => {
+      const existing = db.prepare<[string, string], { version_uid: string }>(
+        'SELECT version_uid FROM core_lookup_versions WHERE table_uid = ? AND effective_from = ?',
+      ).get(tableUid, effectiveFrom)
+      if (existing) {
+        savedUid = existing.version_uid
+        db.prepare(`
+          UPDATE core_lookup_versions
+          SET effective_to = ?, policy_doc = ?, rows_json = ?, updated_by_name = ?, updated_at = ?
+          WHERE version_uid = ?
+        `).run(effectiveTo, policyDoc, JSON.stringify(cleaned), actor, ts, savedUid)
+      } else {
+        savedUid = 'lver-' + randomUUID()
+        db.prepare(`
+          INSERT INTO core_lookup_versions (version_uid, table_uid, effective_from, effective_to, policy_doc, rows_json, updated_by_name, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(savedUid, tableUid, effectiveFrom, effectiveTo, policyDoc, JSON.stringify(cleaned), actor, ts, ts)
+      }
+      syncCurrentRowsFromLatestVersion(tableUid)
+      log(tableUid, existing ? 'update_version' : 'create_version', {
+        versionUid: savedUid, effectiveFrom, effectiveTo, policyDoc, rows: cleaned.length,
+      }, actor)
+    }).immediate()
+
+    return listVersions(tableUid).find(v => v.versionUid === savedUid)!
+  }
+
+  function deleteVersion(tableUid: string, versionUid: string, actor: string) {
+    if (!hasVersions()) throw new LookupError('not_found', '对照表版本不存在')
+    table(tableUid)
+    const existing = db.prepare<[string, string], { version_uid: string; effective_from: string; policy_doc: string }>(
+      'SELECT version_uid, effective_from, policy_doc FROM core_lookup_versions WHERE table_uid = ? AND version_uid = ?',
+    ).get(tableUid, versionUid)
+    if (!existing) throw new LookupError('not_found', '对照表版本不存在')
+    db.transaction(() => {
+      db.prepare('DELETE FROM core_lookup_versions WHERE version_uid = ?').run(versionUid)
+      syncCurrentRowsFromLatestVersion(tableUid)
+      log(tableUid, 'delete_version', {
+        versionUid, effectiveFrom: existing.effective_from, policyDoc: existing.policy_doc,
+      }, actor)
+    }).immediate()
+  }
+
+  // Resolves the version effective on asOf (YYYY-MM-DD or YYYY-MM). Falls back to current core_lookup_rows
+  // when no explicit versions have been configured for this table.
+  function resolveVersion(tableUid: string, asOf?: string): {
+    version: Omit<LookupVersion, 'rows'> | null
+    rows: LookupRow[]
+    fallback: boolean
+  } {
+    table(tableUid)
+    if (!hasVersions()) return { version: null, rows: rows(tableUid), fallback: true }
+    const versions = listVersions(tableUid)
+    if (!versions.length) return { version: null, rows: rows(tableUid), fallback: true }
+
+    const clean = (asOf ?? '').trim()
+    let matched: LookupVersion | undefined
+    if (!clean) {
+      matched = versions[0]
+    } else if (isoDatePattern.test(clean)) {
+      matched = versions.find(v => v.effectiveFrom <= clean && (v.effectiveTo === null || v.effectiveTo >= clean))
+    } else if (isoMonthPattern.test(clean)) {
+      const monthStart = `${clean}-01`
+      const monthEnd = `${clean}-31`
+      matched = versions.find(v => v.effectiveFrom <= monthEnd && (v.effectiveTo === null || v.effectiveTo >= monthStart))
+    } else {
+      throw new LookupError('invalid', '查询日期格式须为 YYYY-MM-DD 或 YYYY-MM')
+    }
+
+    if (!matched) {
+      return { version: null, rows: [], fallback: false }
+    }
+    const { rows: versionRows, ...meta } = matched
+    return {
+      version: meta,
+      rows: versionRows.map((values, idx) => ({ rowUid: `${matched.versionUid}-${idx + 1}`, values })),
+      fallback: false,
+    }
+  }
+
+  function rowsAsOf(tableUid: string, asOf?: string): LookupRow[] {
+    const resolved = resolveVersion(tableUid, asOf)
+    if (resolved.rows.length > 0 || resolved.fallback) return resolved.rows
+    // For payroll amount lookup compatibility when querying dates earlier than the first versioned record,
+    // fall back to the earliest stored version or default rows.
+    const versions = listVersions(tableUid)
+    const earliest = versions.at(-1)
+    if (earliest) {
+      return earliest.rows.map((values, idx) => ({ rowUid: `${earliest.versionUid}-${idx + 1}`, values }))
+    }
+    return rows(tableUid)
+  }
+
+  return { tables, rows, create, replaceRows, importDesktopSeeds, remove, valueMap, listVersions, saveVersion, deleteVersion, resolveVersion, rowsAsOf }
 }

@@ -2,16 +2,16 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, reactive, watch } from 'vue'
 import DateField from './DateField.vue'
-import { calculateTravelPolicy } from './travel-policy'
+import { calculateTravelPolicy, travelPolicyAt, type ScopeCode, type TravelPolicy } from './travel-policy'
 
 // The travel registration form, shared by the school staff page and the public QR page.
-// Auto-fills 伙食补助 and 市内交通费 per 沭财字〔2016〕44号 (unless manually edited; 「按标准重填」 resets).
+// The public and staff forms use the county policy effective on the travel date.
 export interface TravelPayload {
   applicant_name: string; department: string; transport: string; traveler_count: number; remark: string
   lines: Record<string, string | number>[]
 }
 
-const props = defineProps<{ busy: boolean; submitLabel: string; initial?: Partial<TravelPayload>; defaultTransport?: string }>()
+const props = defineProps<{ busy: boolean; submitLabel: string; initial?: Partial<TravelPayload>; defaultTransport?: string; policies: readonly TravelPolicy[] }>()
 const emit = defineEmits<{ submit: [payload: TravelPayload]; cancel: [] }>()
 
 const feeFields = [
@@ -37,6 +37,14 @@ const form = reactive({
 const touched = reactive<LineTouched[]>(
   props.initial?.lines?.length ? props.initial.lines.map(line => makeTouched(line)) : [makeTouched()],
 )
+type ManualScope = Exclude<ScopeCode, 'UNKNOWN'>
+const scopes = reactive<Array<ManualScope | ''>>(form.lines.map(() => ''))
+const choices: Array<[ManualScope, string]> = [
+  ['LOCAL_STATION', '常驻地范围内'], ['COUNTY_OUTSIDE', '县内、常驻地外'], ['CITY_OUTSIDE', '市内、县外'],
+  ['PROVINCE_OUTSIDE', '省内、市外'], ['OUTSIDE_PROVINCE', '省外'],
+]
+const today = new Date(Date.now() + 8 * 3600_000).toISOString().slice(0, 10)
+const currentPolicy = computed(() => travelPolicyAt(props.policies, today))
 
 const money = (value: unknown) => Math.round((Number(value) || 0) * 100) / 100
 const fmtMoney = (value: number) => money(value).toFixed(2)
@@ -44,15 +52,16 @@ const fmtMoney = (value: number) => money(value).toFixed(2)
 function policyOf(index: number) {
   const line = form.lines[index]
   const rawNights = line.hotel_nights.trim()
+  const travelDate = line.travel_date || today
   return calculateTravelPolicy({
-    travelDate: line.travel_date,
+    travelDate,
     startPlace: line.start_place,
     endPlace: line.end_place,
     days: Number(line.days) || 0,
     hotelNights: rawNights === '' ? null : Number(rawNights),
     hotelActual: Number(line.hotel_fee) || 0,
     travelerCount: Number(form.traveler_count) || 1,
-  })
+  }, travelPolicyAt(props.policies, travelDate), scopes[index] || undefined)
 }
 
 function applyAutoLine(index: number, force = false) {
@@ -66,7 +75,11 @@ function applyAutoLine(index: number, force = false) {
   }
   const result = policyOf(index)
   if (!flags.hotel_nights && result.days > 0) line.hotel_nights = String(Math.max(0, Math.floor(result.days) - 1))
-  if (result.scope.code === 'UNKNOWN') return
+  if (result.scope.code === 'UNKNOWN') {
+    if (!flags.meal_allowance) line.meal_allowance = ''
+    if (!flags.city_transport_fee) line.city_transport_fee = ''
+    return
+  }
   if (!flags.meal_allowance) line.meal_allowance = fmtMoney(result.mealTotal)
   if (!flags.city_transport_fee) line.city_transport_fee = fmtMoney(result.cityTransportTotal)
 }
@@ -85,11 +98,13 @@ function onNightsInput(index: number) {
 function addLine() {
   form.lines.push(blankLine())
   touched.push(makeTouched())
+  scopes.push('')
 }
 
 function removeLine(index: number) {
   form.lines.splice(index, 1)
   touched.splice(index, 1)
+  scopes.splice(index, 1)
 }
 
 function lineWarnings(index: number): string[] {
@@ -116,7 +131,7 @@ const allWarnings = computed(() =>
 )
 
 watch(
-  () => [form.traveler_count, form.lines.map(l => `${l.start_place}|${l.end_place}|${l.days}|${l.travel_date}`)],
+  () => [props.policies, form.traveler_count, form.lines.map(l => `${l.start_place}|${l.end_place}|${l.days}|${l.travel_date}`), scopes.slice()],
   () => {
     for (let i = 0; i < form.lines.length; i += 1) applyAutoLine(i, false)
   },
@@ -124,10 +139,12 @@ watch(
 
 const total = computed(() => money(form.lines.reduce((sum, line) => sum + feeFields.reduce((inner, [key]) => inner + money(line[key]), 0), 0)))
 const days = computed(() => money(form.lines.reduce((sum, line) => sum + (Number(line.days) || 0), 0)))
-const ready = computed(() => form.applicant_name.trim() !== '' && form.lines.length > 0 && form.lines.every(line => line.start_place.trim() && line.end_place.trim() && line.purpose.trim() && Number(line.days) > 0))
+const ready = computed(() => form.applicant_name.trim() !== '' && form.lines.length > 0 && form.lines.every((line, index) =>
+  line.start_place.trim() && line.end_place.trim() && line.purpose.trim() && Number(line.days) > 0 &&
+  (!travelPolicyAt(props.policies, line.travel_date || today) || policyOf(index).scope.code !== 'UNKNOWN')))
 
 function submit() {
-  if (allWarnings.value.length > 0) return
+  if (!ready.value || allWarnings.value.length > 0) return
   emit('submit', { applicant_name: form.applicant_name, department: form.department, transport: form.transport, traveler_count: Number(form.traveler_count) || 1, remark: form.remark,
     lines: form.lines.map(line => Object.fromEntries(Object.entries(line).filter(([, value]) => value !== '').map(([key, value]) => [key, key === 'travel_date' || key.endsWith('_place') || key === 'purpose' ? value : Number(value)]))) })
 }
@@ -142,8 +159,15 @@ function submit() {
     <fieldset v-for="(line, index) in form.lines" :key="index" class="travel-line">
       <legend>第 {{ index + 1 }} 条明细</legend>
       <div class="ui-field"><label :for="'tl-date-' + index">日期</label><DateField :id="'tl-date-' + index" v-model="line.travel_date" placeholder="留空为今天" :disabled="busy" /></div>
-      <div class="ui-field"><label :for="'tl-start-' + index">起点<small>（必填）</small></label><ElInput :id="'tl-start-' + index" v-model="line.start_place" placeholder="如：沭阳县扎下镇" :disabled="busy" /></div>
-      <div class="ui-field"><label :for="'tl-end-' + index">讫点<small>（必填）</small></label><ElInput :id="'tl-end-' + index" v-model="line.end_place" placeholder="如：宿迁市 / 南京市" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-start-' + index">起点<small>（必填）</small></label><ElInput :id="'tl-start-' + index" v-model="line.start_place" :placeholder="currentPolicy?.county || '填写出发地点'" :disabled="busy" /></div>
+      <div class="ui-field"><label :for="'tl-end-' + index">讫点<small>（必填）</small></label><ElInput :id="'tl-end-' + index" v-model="line.end_place" :placeholder="currentPolicy?.city || '填写到达地点'" :disabled="busy" /></div>
+      <div v-if="line.end_place && travelPolicyAt(policies, line.travel_date || today) && (scopes[index] || policyOf(index).scope.code === 'UNKNOWN')" class="ui-field">
+        <label :for="'tl-scope-' + index">出差范围</label>
+        <select :id="'tl-scope-' + index" v-model="scopes[index]" :disabled="busy">
+          <option value="">无法识别地点，请选择范围</option>
+          <option v-for="[value, label] in choices" :key="value" :value="value">{{ label }}</option>
+        </select>
+      </div>
       <div class="ui-field"><label :for="'tl-purpose-' + index">事由<small>（必填）</small></label><ElInput :id="'tl-purpose-' + index" v-model="line.purpose" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-days-' + index">天数</label><ElInput :id="'tl-days-' + index" v-model="line.days" type="number" min="0" step="0.5" :disabled="busy" /></div>
       <div class="ui-field"><label :for="'tl-nights-' + index">住宿晚数<small>（默认天数减一）</small></label><ElInput :id="'tl-nights-' + index" v-model="line.hotel_nights" type="number" min="0" :disabled="busy" @input="onNightsInput(index)" /></div>
@@ -151,7 +175,7 @@ function submit() {
         <ElInput :id="'tl-' + key + '-' + index" v-model="line[key]" type="number" min="0" step="0.01" :disabled="busy" @input="onFeeInput(index, key)" /></div>
       <p v-if="lineWarnings(index).length" class="line-warn" role="alert">{{ lineWarnings(index).join('；') }}</p>
       <div class="line-actions">
-        <ElButton size="small" :disabled="busy" @click="applyAutoLine(index, true)">按标准重填补助</ElButton>
+        <ElButton size="small" :disabled="busy || policyOf(index).scope.code === 'UNKNOWN'" @click="applyAutoLine(index, true)">按标准重填补助</ElButton>
         <ElButton v-if="form.lines.length > 1" size="small" :disabled="busy" @click="removeLine(index)">删除这一条</ElButton>
       </div>
     </fieldset>

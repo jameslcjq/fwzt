@@ -120,7 +120,7 @@ export function createReimbursementRouter(
   const invoiceEditRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice'] as const)
   const invoiceBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice'] as const)
   const travelBatchRoles = hasV40 ? (['school_ledger'] as const) : (['school_travel'] as const)
-  const subjectWriteRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
+  const subjectWriteRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const batchManageRoles = hasV40 ? (['school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const sharedRoles = hasV40 ? (['school_cashier', 'school_ledger'] as const) : (['school_invoice', 'school_travel'] as const)
   const sharedModules = ['invoice', 'travel'] as const
@@ -532,8 +532,8 @@ export function createReimbursementRouter(
     response.json({ configured: false })
   })
 
-  router.post('/batches/:batchNo/revert', gate.requireSchool(batchManageRoles, sharedModules, true), (request, response) => {
-    const { school, accountName, roles } = access(response)
+  router.post('/batches/:batchNo/revert', gate.requireSchool(batchManageRoles, sharedModules, true), (request, response, next) => {
+    const { school, roles } = access(response)
     const batchNo = String(request.params.batchNo)
     const report = service.getBatchReport(school.schoolUid, batchNo)
     if (!report) { response.status(404).json({ error: 'not_found', message: '未找到该报账批次' }); return }
@@ -547,7 +547,10 @@ export function createReimbursementRouter(
         return
       }
     }
-    const result = service.revertBatch(school.schoolUid, batchNo, accountName)
+    gate.requireSchool(batchManageRoles, report.sourceKind, true)(request, response, next)
+  }, (request, response) => {
+    const { school, accountName } = access(response)
+    const result = service.revertBatch(school.schoolUid, String(request.params.batchNo), accountName)
     response.json({ ok: true, ...result })
   })
 

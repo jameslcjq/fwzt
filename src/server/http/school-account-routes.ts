@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { createDirectory, DirectoryError, type Authority } from '../admin/directory.js'
+import { ClientGatewayError, createClientGateway } from '../client/gateway.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 import { mountStatRoutes } from './stats-routes.js'
@@ -11,6 +12,8 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const directory = createDirectory(db, options.now)
+  const clientInstancesEnabled = hasPlatformMigration(db, 45)
+  const clientGateway = clientInstancesEnabled ? createClientGateway(db, options.now) : null
   const phoneBindingsEnabled = Boolean(invoiceDb && hasPlatformMigration(db, 42))
   const phoneFor = phoneBindingsEnabled
     ? db.prepare<[string, string], { phone: string }>('SELECT phone FROM auth_invoice_mobile_phones WHERE account_uid = ? AND school_uid = ?')
@@ -22,8 +25,9 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
   const actor = (response: Response) => ({ accountUid: access(response).accountUid, name: access(response).accountName })
   const handle = (work: (request: Request, response: Response) => unknown): RequestHandler => async (request, response, next) => {
     try { response.json(await work(request, response) ?? { ok: true }) } catch (error) {
-      if (error instanceof DirectoryError) response.status(status[error.code]).json({ error: error.code, message: error.message })
-      else next(error)
+      if (error instanceof DirectoryError || error instanceof ClientGatewayError) {
+        response.status(status[error.code]).json({ error: error.code, message: error.message })
+      } else next(error)
     }
   }
   const body = (request: Request) => (request.body ?? {}) as Record<string, unknown>
@@ -56,8 +60,34 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
       roleSplits: directory.roleSplitsStatus(schoolUid),
       financeSeparation: directory.financeSeparationStatus(schoolUid),
       phoneBindingsEnabled,
+      clientInstancesEnabled,
     }
   }))
+  if (clientGateway) {
+    router.get('/client-instances', admin, handle((_request, response) => ({
+      instances: clientGateway.listInstances(access(response).school.schoolUid),
+    })))
+    router.post('/client-instances', adminWrite, json, handle((request, response) => {
+      const input = body(request)
+      return clientGateway.issueInstance(
+        access(response).school.schoolUid,
+        { appCode: input.appCode, label: input.label },
+        actor(response),
+      )
+    }))
+    router.post('/client-instances/:instanceUid/rotate-token', adminWrite, handle((request, response) =>
+      clientGateway.rotateInstanceToken(
+        access(response).school.schoolUid,
+        String(request.params.instanceUid),
+        actor(response),
+      )))
+    router.post('/client-instances/:instanceUid/revoke', adminWrite, handle((request, response) =>
+      clientGateway.revokeInstance(
+        access(response).school.schoolUid,
+        String(request.params.instanceUid),
+        actor(response),
+      )))
+  }
   router.put('/:accountUid/invoice-mobile-phone', adminWrite, json, handle((request, response) => {
     if (!phoneBindingsEnabled || !invoiceDb) throw new DirectoryError('not_found', '扫码手机号绑定未启用')
     const accountUid = inSchool(request, response)

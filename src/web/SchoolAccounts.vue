@@ -28,9 +28,32 @@ interface RoleSplitItem {
   splitDisabled: boolean | null
   suggestedSplitLoginName: string | null
 }
+interface ClientInstance {
+  instanceUid: string
+  schoolUid: string
+  appCode: 'payroll' | 'canteen' | 'fund'
+  label: string
+  status: 'active' | 'revoked'
+  lastSeenAt: number | null
+  lastClientVersion: string | null
+  createdByName: string
+  createdAt: number
+  revokedAt: number | null
+  revokedByName: string | null
+  activeTokenCount: number
+}
+const clientAppLabels: Record<ClientInstance['appCode'], string> = {
+  payroll: '工资及档案 (payroll)',
+  canteen: '食堂财务 (canteen)',
+  fund: '经费年报 (fund)',
+}
 const roles = ['school_admin', 'school_hr', 'school_academic', 'school_finance', 'school_cashier', 'school_ledger'] as const
 const accounts = ref<Account[]>([])
 const phoneBindingsEnabled = ref(false)
+const clientInstancesEnabled = ref(false)
+const clientInstances = ref<ClientInstance[]>([])
+const newClient = reactive<{ appCode: ClientInstance['appCode']; label: string }>({ appCode: 'payroll', label: '' })
+const issuedClientToken = ref<{ instanceUid: string; appCode: ClientInstance['appCode']; label: string; token: string } | null>(null)
 const invoiceMobilePhone = ref('')
 const roleSplits = ref<RoleSplitItem[]>([])
 const availableSplits = computed(() => roleSplits.value.filter(item => item.available && item.primaryLoginName))
@@ -56,9 +79,103 @@ async function load() {
   if (!isRecord(data) || !Array.isArray(data.accounts)) throw new Error('Unexpected accounts response')
   accounts.value = data.accounts as Account[]
   phoneBindingsEnabled.value = data.phoneBindingsEnabled === true
+  clientInstancesEnabled.value = data.clientInstancesEnabled === true
   if (Array.isArray(data.roleSplits)) {
     roleSplits.value = data.roleSplits as RoleSplitItem[]
   }
+  if (clientInstancesEnabled.value) {
+    const instData = await schoolRequest(props.schoolUid, 'accounts/client-instances')
+    if (isRecord(instData) && Array.isArray(instData.instances)) {
+      clientInstances.value = instData.instances as ClientInstance[]
+    }
+  }
+}
+
+function formatDateTime(ts: number | null): string {
+  if (!ts) return '尚未连接'
+  const d = new Date(ts)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+async function copyText(text: string, label: string) {
+  try {
+    await navigator.clipboard.writeText(text)
+    notice.value = `已复制${label}。`
+  } catch {
+    error.value = `浏览器未允许自动复制，请手动选中复制${label}。`
+  }
+}
+
+function issueClientInstance() {
+  const label = newClient.label.trim()
+  if (!label) {
+    error.value = '请填写终端备注名称（如“财务室1号电脑”）。'
+    return
+  }
+  void run(async () => {
+    const data = await schoolRequest(props.schoolUid, 'accounts/client-instances', {
+      method: 'POST',
+      body: { appCode: newClient.appCode, label },
+    })
+    if (!isRecord(data) || !isRecord(data.instance) || typeof data.token !== 'string') {
+      throw new Error('签发客户端接入令牌失败，请重试')
+    }
+    const inst = data.instance as unknown as ClientInstance
+    issuedClientToken.value = {
+      instanceUid: inst.instanceUid,
+      appCode: inst.appCode,
+      label: inst.label,
+      token: data.token,
+    }
+    newClient.label = ''
+    notice.value = `已签发「${inst.label}」的接入令牌，请立即保存。`
+    await load()
+  })
+}
+
+async function rotateClientToken(inst: ClientInstance) {
+  const ok = await confirmAction({
+    title: `换发「${inst.label}」的接入令牌？`,
+    message: '换发后，该终端原有的实例令牌将立即失效，须在桌面软件中填入新令牌后重新连接。',
+    confirm: '确认换发',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    const data = await schoolRequest(props.schoolUid, `accounts/client-instances/${encodeURIComponent(inst.instanceUid)}/rotate-token`, {
+      method: 'POST',
+      body: {},
+    })
+    if (!isRecord(data) || typeof data.token !== 'string') throw new Error('换发令牌失败，请重试')
+    issuedClientToken.value = {
+      instanceUid: inst.instanceUid,
+      appCode: inst.appCode,
+      label: inst.label,
+      token: data.token,
+    }
+    notice.value = `已换发「${inst.label}」的接入令牌，请立即保存。`
+    await load()
+  })
+}
+
+async function revokeClientInstance(inst: ClientInstance) {
+  const ok = await confirmAction({
+    title: `吊销「${inst.label}」的桌面接入？`,
+    message: '吊销后该终端的实例令牌及所有已登录用户令牌立即失效，且不可恢复；如需再用请重新签发新实例。',
+    confirm: '确认吊销',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, `accounts/client-instances/${encodeURIComponent(inst.instanceUid)}/revoke`, {
+      method: 'POST',
+      body: {},
+    })
+    if (issuedClientToken.value?.instanceUid === inst.instanceUid) issuedClientToken.value = null
+    notice.value = `已吊销「${inst.label}」。`
+    await load()
+  })
 }
 
 async function toggleRoleSplit(item: RoleSplitItem, nextSeparated: boolean) {
@@ -211,6 +328,78 @@ onMounted(() => { void run(load) })
       </tbody>
     </table></div>
 
+    <section v-if="clientInstancesEnabled" class="client-board" aria-label="桌面客户端接入">
+      <div class="board-head">
+        <strong>桌面客户端接入</strong>
+        <span class="hint">为本校桌面软件（工资及档案、食堂财务、经费年报）签发独立实例编号与接入令牌（Bearer Token），支持随时换发或吊销。</span>
+      </div>
+      <div v-if="issuedClientToken" class="issued" role="status">
+        <p><strong>{{ clientAppLabels[issuedClientToken.appCode] }} · {{ issuedClientToken.label }}</strong> 接入凭证已生成（令牌仅显示这一次，请立即保存）：</p>
+        <p class="cred-line">
+          <span>实例编号（X-Client-Instance）：<code>{{ issuedClientToken.instanceUid }}</code></span>
+          <ElButton size="small" @click="copyText(issuedClientToken.instanceUid, '实例编号')">复制编号</ElButton>
+        </p>
+        <p class="cred-line">
+          <span>接入令牌（Bearer Token）：<code>{{ issuedClientToken.token }}</code></span>
+          <ElButton size="small" type="primary" @click="copyText(issuedClientToken.token, '接入令牌')">复制令牌</ElButton>
+        </p>
+        <ElButton size="small" @click="issuedClientToken = null">我已保存，关闭</ElButton>
+      </div>
+      <form class="filter-bar" @submit.prevent="issueClientInstance">
+        <div class="ui-field">
+          <label for="sa-client-app">客户端类型</label>
+          <select id="sa-client-app" v-model="newClient.appCode" class="ui-select" :disabled="busy">
+            <option value="payroll">工资及档案 (payroll)</option>
+            <option value="canteen">食堂财务 (canteen)</option>
+            <option value="fund">经费年报 (fund)</option>
+          </select>
+        </div>
+        <div class="ui-field">
+          <label for="sa-client-label">终端备注名称</label>
+          <ElInput id="sa-client-label" v-model="newClient.label" maxlength="80" placeholder="例如：财务室1号电脑" :disabled="busy" />
+        </div>
+        <ElButton type="primary" native-type="submit" :disabled="busy || !newClient.label.trim()">签发接入令牌</ElButton>
+      </form>
+      <div class="ui-table-wrap"><table>
+        <thead>
+          <tr>
+            <th scope="col">客户端</th>
+            <th scope="col">终端备注</th>
+            <th scope="col">实例编号</th>
+            <th scope="col">状态</th>
+            <th scope="col">最近连接</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="inst in clientInstances" :key="inst.instanceUid">
+            <td>{{ clientAppLabels[inst.appCode] }}</td>
+            <th scope="row">{{ inst.label }}</th>
+            <td><code class="mono-id">{{ inst.instanceUid }}</code></td>
+            <td>
+              <span class="mode-badge" :class="{ separated: inst.status === 'active' }">
+                {{ inst.status === 'active' ? '启用' : '已吊销' }}
+              </span>
+            </td>
+            <td>
+              {{ formatDateTime(inst.lastSeenAt) }}
+              <span v-if="inst.lastClientVersion" class="hint">（v{{ inst.lastClientVersion }}）</span>
+            </td>
+            <td class="row-actions">
+              <template v-if="inst.status === 'active'">
+                <ElButton size="small" text type="primary" :disabled="busy" @click="rotateClientToken(inst)">换发令牌</ElButton>
+                <ElButton size="small" text type="danger" :disabled="busy" @click="revokeClientInstance(inst)">吊销</ElButton>
+              </template>
+              <span v-else class="hint">已于 {{ formatDateTime(inst.revokedAt) }} 吊销</span>
+            </td>
+          </tr>
+          <tr v-if="!clientInstances.length">
+            <td colspan="6">暂未签发桌面客户端接入实例；在上方选择客户端并填好终端备注后点“签发接入令牌”。</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
     <SidePanel v-if="editing.open" :title="editing.account ? '管理账号 · ' + editing.account.loginName : '新增本校账号'" @close="editing.open = false">
       <form id="sa-form" class="side-form" @submit.prevent="save">
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
@@ -311,4 +500,24 @@ onMounted(() => { void run(load) })
   font-weight: 600;
 }
 .seg-btn:disabled { opacity: 0.6; cursor: not-allowed; }
+.client-board {
+  display: grid;
+  gap: 0.75rem;
+  margin-top: 0.5rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  background: #f8fafc;
+}
+.ui-select {
+  height: 32px;
+  padding: 0 8px;
+  border: 1px solid var(--ui-border, #dcdfe6);
+  border-radius: 4px;
+  background: #fff;
+  color: inherit;
+  font: inherit;
+}
+.cred-line { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; }
+.mono-id { font-size: 0.82rem; color: #334155; }
 </style>

@@ -11,6 +11,7 @@ import { buildBasicInfoRegister } from '../people/basic-info-register.js'
 import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { createPayrollLedger } from '../people/payroll-ledger.js'
+import { createPayrollAdjustments } from '../people/payroll-adjustments.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
 import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
@@ -164,7 +165,10 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
             ...ledgerItems,
             ...own.items.filter(item => !covered.has(item.period)),
           ].sort((a, b) => b.period.localeCompare(a.period))
-          response.json({ name: own.name, items: merged })
+          const adjustments = hasPlatformMigration(db, 43)
+            ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedAdjustments(school.schoolUid, bound.identity_digest)
+            : []
+          response.json({ name: own.name, items: merged, adjustments })
           return
         }
       }
@@ -391,7 +395,7 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
   }
   if (hasPlatformMigration(db, 31)) {
     const selfService = createHrSelfService(db, { now: options.now, keys: options.identityKeys })
-    router.get('/self-service/settings', gate.requireSchool(writers, 'hr'), (_request, response) => {
+    router.get('/self-service/settings', gate.requireSchool(readers, 'hr'), (_request, response) => {
       response.json(selfService.getSettings(access(response).school.schoolUid))
     })
     router.put('/self-service/settings', gate.requireSchool(hrWriters, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), (request, response) => {
@@ -779,7 +783,7 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
     }
   })
 
-  // Teacher self-service payroll query: requires BOTH non-empty name and ID last 6 (or full 18) matching an active school member.
+  // Teacher self-service payroll query: requires BOTH non-empty name and full 18-character identity number matching an active school member.
   router.post('/payroll', express.json({ limit: '16kb', inflate: false }), (request, response) => {
     response.set('Cache-Control', 'no-store')
     if (!checkClientRate(request, response)) return
@@ -808,7 +812,10 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
     const periods = hasPlatformMigration(db, 37)
       ? createPayrollLedger(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedPayroll(school.schoolUid, verified.identityDigest)
       : []
-    response.json({ schoolName: verified.schoolName, personName: verified.personName, periods })
+    const adjustments = hasPlatformMigration(db, 43)
+      ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedAdjustments(school.schoolUid, verified.identityDigest)
+      : []
+    response.json({ schoolName: verified.schoolName, personName: verified.personName, periods, adjustments })
   })
 
   router.use(handleError)

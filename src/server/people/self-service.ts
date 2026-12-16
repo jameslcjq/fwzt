@@ -1,14 +1,14 @@
-import { randomBytes, randomUUID, timingSafeEqual } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { definitions, type DatePrecision, type RecordKind } from '../../shared/profile-fields.js'
 import { createAcademicTerms, currentActiveTerm } from './academic-terms.js'
 import { createAssessments } from './assessments.js'
 import { createCustomFields } from './custom-fields.js'
-import { decryptIdentityNumber } from './identity-cipher.js'
 import { identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import { createProfileRecords, type Actor, type ProfileRecord } from './profile-records.js'
 import { createCompletenessService } from './completeness.js'
+import { createPayrollAdjustments } from './payroll-adjustments.js'
 import { validateRecord } from './profile-rules.js'
 import { getPublishedTeacherTimetable, isSmartTimetableEnabled } from '../timetable/service.js'
 
@@ -177,22 +177,17 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     if (!options.keys) throw new Error('本实例未加载地区密钥，暂不支持身份证核验')
     const inputName = typeof rawName === 'string' ? rawName.trim() : ''
     if (!inputName) throw new Error('请输入本人姓名')
-    const rawIdText = typeof rawIdentity === 'string' ? rawIdentity.trim().toUpperCase() : ''
-    const isLast6 = /^\d{5}[\dX]$/.test(rawIdText)
-    const normalizedFull = isLast6 ? null : normalizeIdentityNumber(rawIdentity)
-    if (!isLast6 && !normalizedFull?.ok) {
-      throw new Error('请输入本人身份证号码后 6 位（或完整 18 位）')
-    }
-
-    if (normalizedFull?.ok) {
-      const digest = identityNumberDigest(normalizedFull.value, options.keys.digestKey)
-      const person = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
-        SELECT p.person_uid, p.name, p.identity_digest
-        FROM people_persons p
-        JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
-        WHERE p.identity_digest = ?
-      `).get(school.schoolUid, digest)
-      if (!person || person.name !== inputName) {
+    const normalizedFull = normalizeIdentityNumber(rawIdentity)
+    if (!normalizedFull.ok) throw new Error('请输入本人完整 18 位身份证号码')
+    const digest = identityNumberDigest(normalizedFull.value, options.keys.digestKey)
+    const person = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string }>(`
+      SELECT p.person_uid, p.name, p.identity_digest
+      FROM people_persons p
+      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
+      WHERE p.identity_digest = ?
+    `).get(school.schoolUid, digest)
+    if (person) {
+      if (person.name !== inputName) {
         throw new Error('姓名与身份证号码不匹配，请核对后重试')
       }
       return {
@@ -203,57 +198,89 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
         identity: normalizedFull.value,
         maskedIdentity: maskIdentity(normalizedFull.value),
         identityDigest: person.identity_digest,
+        payrollOnly: false,
       }
     }
 
-    // Match by school + exact name, then verify last 6 characters of decrypted 18-digit identity number.
-    const candidates = db.prepare<[string, string], { person_uid: string; name: string; identity_digest: string; identity_cipher: string }>(`
-      SELECT p.person_uid, p.name, p.identity_digest, p.identity_cipher
+    // Departed staff (valid_until IS NOT NULL) remain blocked from the former school's self-service page.
+    const departed = db.prepare<[string, string], { found: number }>(`
+      SELECT 1 AS found
       FROM people_persons p
-      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
-      WHERE p.name = ?
-    `).all(school.schoolUid, inputName)
+      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NOT NULL
+      WHERE p.identity_digest = ?
+      LIMIT 1
+    `).get(school.schoolUid, digest)
+    if (departed) {
+      throw new Error('姓名与身份证号码不匹配，请核对后重试')
+    }
 
-    const inputBuf = Buffer.from(rawIdText, 'ascii')
-    const matched: { personUid: string; personName: string; identity: string; identityDigest: string }[] = []
-    for (const candidate of candidates) {
-      let full: string
-      try {
-        full = decryptIdentityNumber(candidate.identity_cipher, options.keys.encryptionKey)
-      } catch {
-        continue
-      }
-      if (full.length !== 18) continue
-      const suffixBuf = Buffer.from(full.slice(-6).toUpperCase(), 'ascii')
-      if (suffixBuf.length === inputBuf.length && timingSafeEqual(suffixBuf, inputBuf)) {
-        matched.push({
-          personUid: candidate.person_uid,
-          personName: candidate.name,
-          identity: full,
-          identityDigest: candidate.identity_digest,
-        })
-      }
+    // Fallback: if HR has not initialized this person yet, allow read-only payroll/adjustment lookup when both
+    // name and full 18-digit ID digest match a PUBLISHED payroll or salary adjustment row of this school.
+    let publishedName: string | null = null
+    if (hasPlatformMigration(db, 43)) {
+      const adjRow = db.prepare<[string, string, string], { person_name: string }>(`
+        SELECT r.person_name
+        FROM fin_payroll_adjustment_rows r
+        JOIN fin_payroll_adjustment_batches b ON b.batch_uid = r.batch_uid
+        WHERE r.school_uid = ? AND r.identity_hmac = ? AND r.person_name = ? AND b.status = 'published'
+        LIMIT 1
+      `).get(school.schoolUid, digest, inputName)
+      if (adjRow) publishedName = adjRow.person_name
     }
-    if (matched.length === 0) {
-      throw new Error('姓名与身份证号码后 6 位不匹配，请核对后重试')
+    if (!publishedName && hasPlatformMigration(db, 37)) {
+      const payRow = db.prepare<[string, string, string], { person_name: string }>(`
+        SELECT r.person_name
+        FROM fin_payroll_rows r
+        JOIN fin_payroll_periods p ON p.period_uid = r.period_uid
+        WHERE r.school_uid = ? AND r.identity_hmac = ? AND r.person_name = ? AND p.status = 'published'
+        LIMIT 1
+      `).get(school.schoolUid, digest, inputName)
+      if (payRow) publishedName = payRow.person_name
     }
-    if (matched.length > 1) {
-      throw new Error('本校存在同名且身份证号码后 6 位相同的人员，请输入完整 18 位身份证号码验证')
+    if (!publishedName) {
+      throw new Error('姓名与身份证号码不匹配，请核对后重试')
     }
-    const found = matched[0]
     return {
       schoolUid: school.schoolUid,
       schoolName: school.schoolName,
-      personUid: found.personUid,
-      personName: found.personName,
-      identity: found.identity,
-      maskedIdentity: maskIdentity(found.identity),
-      identityDigest: found.identityDigest,
+      personUid: '',
+      personName: publishedName,
+      identity: normalizedFull.value,
+      maskedIdentity: maskIdentity(normalizedFull.value),
+      identityDigest: digest,
+      payrollOnly: true,
     }
   }
 
   function queryOwnProfile(slug: string, rawName: unknown, rawIdentity: unknown) {
     const verified = verifyTeacher(slug, rawName, rawIdentity)
+    const publishedAdjustmentCount = hasPlatformMigration(db, 43)
+      ? createPayrollAdjustments(db, { now, identityKeys: options.keys }).countPublishedAdjustments(verified.schoolUid, verified.identityDigest)
+      : 0
+    if (verified.payrollOnly) {
+      return {
+        schoolName: verified.schoolName,
+        personUid: '',
+        name: verified.personName,
+        identity: verified.maskedIdentity,
+        payrollOnly: true,
+        records: [],
+        requests: [],
+        assessments: [],
+        activeTerm: null,
+        terms: [],
+        customFields: [],
+        smartTimetableEnabled: false,
+        myTimetable: null,
+        missingItems: [],
+        completenessSummary: {
+          applicableCount: 0,
+          missingCount: 0,
+          selfEditableMissingCount: 0,
+        },
+        publishedAdjustmentCount,
+      }
+    }
     const records = (profileRecords.list(verified.schoolUid, verified.personUid) ?? [])
       .filter(r => r.status !== 'voided')
     const requests = db.prepare<[string, string], RequestRow>(
@@ -296,6 +323,7 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
       personUid: verified.personUid,
       name: verified.personName,
       identity: verified.maskedIdentity,
+      payrollOnly: false,
       records: maskedRecords,
       requests: maskedRequests,
       assessments,
@@ -310,6 +338,7 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
         missingCount: completenessEval.missingCount,
         selfEditableMissingCount: completenessEval.selfEditableMissingCount,
       },
+      publishedAdjustmentCount,
     }
   }
 
@@ -326,6 +355,9 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     },
   ): ChangeRequest {
     const verified = verifyTeacher(slug, rawName, rawIdentity)
+    if (verified.payrollOnly) {
+      throw new Error('您的人事档案尚未由学校人事建档，当前仅支持查询已发布的工资与变动明细')
+    }
     const kind = typeof input.kind === 'string' ? input.kind : ''
     if (!selfServiceEditableKinds.includes(kind as SelfServiceEditableKind)) {
       throw new Error('该类别由学校人事或教务统一核定，不支持自助修改')
@@ -688,6 +720,9 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     input: { termUid?: unknown; items?: unknown },
   ) {
     const verified = verifyTeacher(slug, rawName, rawIdentity)
+    if (verified.payrollOnly) {
+      throw new Error('您的人事档案尚未由学校人事建档，当前仅支持查询已发布的工资与变动明细')
+    }
     const activeTerm = currentActiveTerm(db, verified.schoolUid, now())
     if (!activeTerm) throw new Error('本校尚未启用当前教务学期')
     const termService = createAcademicTerms(db, now)

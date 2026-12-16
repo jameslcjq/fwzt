@@ -1,4 +1,4 @@
-// System-wide default travel print offsets & field templates calibrated from 沭阳塘沟高级中学 (2026-12-09).
+// Default travel print offsets and field templates.
 // Effective printed offset = BASE_TRAVEL_OFFSET[type] + userOffset (so UI starts cleanly at 0, 0).
 import type { TravelTemplates, TravelTemplateType } from './travel-template-layout'
 

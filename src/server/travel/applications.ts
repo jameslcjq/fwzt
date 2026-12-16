@@ -90,7 +90,7 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
     }).immediate()
   }
 
-  function update(schoolUid: string, uid: string, payload: Record<string, unknown>) {
+  function update(schoolUid: string, uid: string, payload: Record<string, unknown>, actorName: string) {
     const stamp = localText(now())
     const { app, lines } = validateApplication(payload, settings(schoolUid), stamp.slice(0, 10))
     return db.transaction(() => {
@@ -98,6 +98,11 @@ export function createTravelApplications(db: PlatformDatabase, now: () => number
       if (!existing) return null
       if (existing.status === 'reimbursed' || existing.batch_no) {
         throw new Error(`该差旅登记已归入报账批次 ${existing.batch_no || ''}，如需修改请先在「已报发票」页面撤销该批次`)
+      }
+      if (existing.status === 'checked' || existing.status === 'approved') {
+        db.prepare("UPDATE travel_applications SET status = 'registered', approved_at = NULL WHERE uid = ?").run(uid)
+        db.prepare(`INSERT INTO travel_approval_logs (uid, application_uid, step_name, approver_name, decision, comment, created_at)
+          VALUES (?, ?, '撤回初审', ?, 'uncheck', '修改差旅登记，需重新初审', ?)`).run(randomUUID(), uid, actorName, stamp)
       }
       db.prepare(`UPDATE travel_applications SET unit_name = ?, applicant_name = ?, department = ?, transport = ?, traveler_count = ?, total_days = ?, total_amount = ?,
         remark = ?, updated_at = ? WHERE uid = ?`).run(app.unit_name, app.applicant_name, app.department, app.transport, app.traveler_count, app.total_days, app.total_amount, app.remark, stamp, uid)

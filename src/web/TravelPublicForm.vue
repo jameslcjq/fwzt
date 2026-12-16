@@ -1,11 +1,13 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import TravelForm, { type TravelPayload } from './TravelForm.vue'
+import type { TravelPolicy } from '../shared/travel-policy'
 
 // Public registration page opened from a school's QR code: /travel/register?s=<slug>. No sign-in; the server forces the
 // school from the slug, limits how often a client may submit, and stops registrations when the licence has expired.
 const slug = new URLSearchParams(window.location.search).get('s') ?? ''
 const schoolName = ref('')
+const policies = ref<TravelPolicy[]>([])
 const state = ref<'loading' | 'ready' | 'missing' | 'done'>('loading')
 const busy = ref(false)
 const error = ref('')
@@ -18,7 +20,11 @@ onMounted(async () => {
   try {
     const response = await fetch('/api/public/travel/school?s=' + encodeURIComponent(slug), { cache: 'no-store', credentials: 'omit' })
     const data: unknown = response.ok ? await response.json() : undefined
-    if (data && typeof data === 'object' && 'school_name' in data && typeof data.school_name === 'string') { schoolName.value = data.school_name; state.value = 'ready' } else state.value = 'missing'
+    if (data && typeof data === 'object' && 'school_name' in data && typeof data.school_name === 'string') {
+      schoolName.value = data.school_name
+      policies.value = 'policies' in data && Array.isArray(data.policies) ? data.policies : []
+      state.value = 'ready'
+    } else state.value = 'missing'
   } catch { state.value = 'missing' }
 })
 
@@ -50,7 +56,7 @@ async function submit(payload: TravelPayload) {
       <p v-else-if="state === 'done'" class="ui-success" role="status">登记已提交，登记编号 {{ number }}。可以关闭本页。</p>
       <template v-else>
         <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-        <TravelForm :busy="busy" submit-label="提交登记" @submit="submit" @cancel="state = 'ready'" />
+        <TravelForm :busy="busy" :policies="policies" submit-label="提交登记" @submit="submit" @cancel="state = 'ready'" />
       </template>
     </section>
   </main>

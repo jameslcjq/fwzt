@@ -1,6 +1,7 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
+import QrCodeBox from './QrCodeBox.vue'
 import SidePanel from './SidePanel.vue'
 import ToastNotice from './ToastNotice.vue'
 import { isRecord } from './api'
@@ -18,7 +19,7 @@ import {
 const props = defineProps<{ schoolUid: string; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
-type Tab = 'ledger' | 'reconcile' | 'hrRoster' | 'annual'
+type Tab = 'ledger' | 'adjustments' | 'reconcile' | 'hrRoster' | 'annual'
 const tab = ref<Tab>('ledger')
 const busy = ref(false)
 const error = ref('')
@@ -105,9 +106,128 @@ const carryState = reactive({
   targetPeriod: '',
 })
 
+// ---- Teacher Self-Service QR & Link (read-only for finance) ----
+const selfLink = reactive({
+  open: false,
+  slug: '',
+  enabled: true,
+})
+const selfServiceUrl = computed(() =>
+  selfLink.slug ? `${window.location.origin}/hr/self?s=${encodeURIComponent(selfLink.slug)}` : '',
+)
+
+async function openSelfLinkPanel() {
+  await run(async () => {
+    const res = await schoolRequest(props.schoolUid, 'self-service/settings')
+    if (isRecord(res) && typeof res.slug === 'string') {
+      selfLink.slug = res.slug
+      selfLink.enabled = Boolean(res.enabled)
+      selfLink.open = true
+    } else {
+      throw new Error('暂未获取到本校自助查询链接')
+    }
+  })
+}
+
+async function copySelfServiceUrl() {
+  if (!selfServiceUrl.value) return
+  try {
+    await navigator.clipboard.writeText(selfServiceUrl.value)
+    notice.value = '已复制教师自助查询链接，可直接发送到学校教师群。'
+  } catch {
+    error.value = '浏览器不支持自动复制，请手动全选上方地址复制。'
+  }
+}
+
 // ---- Row editor ----
 const editingRow = ref<PayrollRow | null>(null)
 const editValues = reactive<Record<string, string | number>>({})
+
+// ---- Salary Adjustments (migration 043) ----
+interface AdjustmentBatchSummary {
+  batchUid: string
+  title: string
+  effectivePeriod: string
+  description: string
+  status: 'draft' | 'published'
+  sourceFileName: string
+  publishedAt: string | null
+  publishedByName: string | null
+  updatedAt: string
+  updatedByName: string
+  rowCount: number
+  totalAmount: number
+  totalMonthlyDelta: number
+}
+interface AdjustmentRow {
+  rowUid: string
+  personUid: string | null
+  personName: string
+  sheetName: string
+  changeCategory: string
+  monthlyDelta: number | null
+  retroactiveAmount: number | null
+  totalAmount: number | null
+  remark: string
+  values: Record<string, string | number | null>
+  rowOrder: number
+  updatedAt: string
+}
+interface AdjustmentBatchDetail extends AdjustmentBatchSummary {
+  columns: string[]
+  rows: AdjustmentRow[]
+}
+interface AdjustmentPreview {
+  suggestedTitle: string
+  suggestedPeriod: string
+  suggestedDescription: string
+  columns: string[]
+  primaryRowCount: number
+  skippedSummaryRows: number
+  matchedHr: number
+  unmatchedHr: number
+  totalAmount: number
+  totalMonthlyDelta: number
+  categories: { name: string; count: number }[]
+  supplemental: {
+    sheetName: string
+    personName: string
+    matchStatus: 'matched_active' | 'matched_inactive' | 'ambiguous' | 'unmatched'
+    monthlyDelta: number | null
+    totalAmount: number | null
+    remark: string
+  }[]
+}
+const adjBatches = ref<AdjustmentBatchSummary[]>([])
+const activeAdjUid = ref('')
+const adjDetail = ref<AdjustmentBatchDetail | null>(null)
+const adjKeyword = ref('')
+const adjFileInput = ref<HTMLInputElement>()
+const adjImport = reactive({
+  open: false,
+  fileName: '',
+  dataBase64: '',
+  title: '',
+  effectivePeriod: '',
+  description: '',
+  includeSupplemental: true,
+  preview: null as AdjustmentPreview | null,
+})
+const filteredAdjRows = computed(() => {
+  const rows = adjDetail.value?.rows ?? []
+  const q = adjKeyword.value.trim()
+  if (!q) return rows
+  return rows.filter(r => r.personName.includes(q) || r.changeCategory.includes(q) || r.remark.includes(q) || r.sheetName.includes(q))
+})
+const adjSupplementalMatchedCount = computed(() =>
+  (adjImport.preview?.supplemental ?? []).filter(s => s.matchStatus === 'matched_active' || s.matchStatus === 'matched_inactive').length,
+)
+const adjSupplementalStatusText: Record<AdjustmentPreview['supplemental'][number]['matchStatus'], string> = {
+  matched_active: '在册唯一匹配（可导入）',
+  matched_inactive: '历史在册匹配（可导入，已离校不开放原校自助）',
+  ambiguous: '重名冲突（跳过，需补身份证号）',
+  unmatched: '人事未建档（跳过，需补身份证号）',
+}
 
 // ---- Reconcile & promotions ----
 interface ReconcileData {
@@ -438,15 +558,132 @@ async function exportAnnualExcel() {
 
 function switchTab(next: Tab) {
   tab.value = next
-  if (next === 'reconcile') void loadReconcile()
+  if (next === 'adjustments') void loadAdjustments()
+  else if (next === 'reconcile') void loadReconcile()
   else if (next === 'hrRoster') void loadHrRoster()
   else if (next === 'annual') void loadAnnualReport()
+}
+
+async function loadAdjustments(selectUid?: string) {
+  await run(async () => {
+    const res = await schoolRequest(props.schoolUid, 'payroll-ledger/adjustments')
+    const list = isRecord(res) && Array.isArray(res.batches) ? (res.batches as AdjustmentBatchSummary[]) : []
+    adjBatches.value = list
+    const next = selectUid && list.some(b => b.batchUid === selectUid)
+      ? selectUid
+      : (activeAdjUid.value && list.some(b => b.batchUid === activeAdjUid.value) ? activeAdjUid.value : (list[0]?.batchUid ?? ''))
+    activeAdjUid.value = next
+    if (next) {
+      const d = await schoolRequest(props.schoolUid, 'payroll-ledger/adjustments/' + encodeURIComponent(next))
+      adjDetail.value = isRecord(d) ? (d as unknown as AdjustmentBatchDetail) : null
+    } else {
+      adjDetail.value = null
+    }
+  })
+}
+
+async function onAdjBatchChange() {
+  if (!activeAdjUid.value) { adjDetail.value = null; return }
+  await run(async () => {
+    const d = await schoolRequest(props.schoolUid, 'payroll-ledger/adjustments/' + encodeURIComponent(activeAdjUid.value))
+    adjDetail.value = isRecord(d) ? (d as unknown as AdjustmentBatchDetail) : null
+  })
+}
+
+async function onAdjFileSelected(event: Event) {
+  const file = (event.target as HTMLInputElement).files?.[0]
+  if (!file) return
+  if (adjFileInput.value) adjFileInput.value.value = ''
+  await run(async () => {
+    const dataBase64 = arrayBufferToBase64(await file.arrayBuffer())
+    const preview = await schoolRequest(props.schoolUid, 'payroll-ledger/adjustments/import/preview', {
+      method: 'POST',
+      body: { fileName: file.name, dataBase64 },
+    }) as AdjustmentPreview
+    adjImport.fileName = file.name
+    adjImport.dataBase64 = dataBase64
+    adjImport.preview = preview
+    adjImport.title = preview.suggestedTitle
+    adjImport.effectivePeriod = preview.suggestedPeriod
+    adjImport.description = preview.suggestedDescription
+    adjImport.includeSupplemental = true
+    adjImport.open = true
+  })
+}
+
+async function commitAdjImport() {
+  if (!adjImport.dataBase64) return
+  await run(async () => {
+    const res = await schoolRequest(props.schoolUid, 'payroll-ledger/adjustments/import/commit', {
+      method: 'POST',
+      body: {
+        fileName: adjImport.fileName,
+        dataBase64: adjImport.dataBase64,
+        title: adjImport.title,
+        effectivePeriod: adjImport.effectivePeriod,
+        description: adjImport.description,
+        includeSupplemental: adjImport.includeSupplemental,
+      },
+    }) as { batchUid: string; rowCount: number }
+    adjImport.open = false
+    adjImport.preview = null
+    adjImport.dataBase64 = ''
+    notice.value = `已导入工资变动明细（共 ${res.rowCount} 条，当前为草稿，核对无误后请发布）。`
+    await loadAdjustments(res.batchUid)
+  })
+}
+
+async function toggleAdjPublish(nextStatus: 'draft' | 'published') {
+  if (!adjDetail.value) return
+  const b = adjDetail.value
+  const ok = await confirmAction({
+    title: nextStatus === 'published' ? `发布「${b.title}」` : `撤回「${b.title}」为草稿`,
+    message: nextStatus === 'published'
+      ? '发布后，本校教师可在扫码自助查询页的“工资查询”及“我的工资”中查看本人本次工资变动明细。'
+      : '撤回后，教师将暂时看不到该批次的工资变动明细。',
+    confirm: nextStatus === 'published' ? '确认发布' : '撤回为草稿',
+    danger: nextStatus === 'draft',
+  })
+  if (!ok) return
+  await run(async () => {
+    await schoolRequest(props.schoolUid, `payroll-ledger/adjustments/${encodeURIComponent(b.batchUid)}/status`, {
+      method: 'PUT',
+      body: { status: nextStatus },
+    })
+    notice.value = nextStatus === 'published' ? '工资变动明细已发布，教师现在可以查询。' : '已撤回为草稿。'
+    await loadAdjustments(b.batchUid)
+  })
+}
+
+async function deleteAdjBatch() {
+  if (!adjDetail.value) return
+  const b = adjDetail.value
+  const ok = await confirmAction({
+    title: `删除草稿「${b.title}」`,
+    message: '确定彻底删除该未发布的工资变动草稿批次吗？删除后需重新上传导入。',
+    confirm: '确认删除',
+    danger: true,
+  })
+  if (!ok) return
+  await run(async () => {
+    await schoolRequest(props.schoolUid, `payroll-ledger/adjustments/${encodeURIComponent(b.batchUid)}`, {
+      method: 'DELETE',
+    })
+    notice.value = '已删除该草稿批次。'
+    activeAdjUid.value = ''
+    await loadAdjustments()
+  })
 }
 
 watch(() => props.schoolUid, () => {
   periods.value = []
   activePeriod.value = ''
   detail.value = null
+  adjBatches.value = []
+  activeAdjUid.value = ''
+  adjDetail.value = null
+  selfLink.open = false
+  selfLink.slug = ''
   reconcileData.value = null
   promotionItems.value = []
   hrRosterFields.value = []
@@ -468,6 +705,7 @@ onMounted(() => {
 
     <div class="pl-tabs" role="tablist">
       <button type="button" role="tab" :class="['pl-tab', tab === 'ledger' ? 'is-active' : '']" @click="switchTab('ledger')">月度工资台账</button>
+      <button type="button" role="tab" :class="['pl-tab', tab === 'adjustments' ? 'is-active' : '']" @click="switchTab('adjustments')">工资变动明细</button>
       <button type="button" role="tab" :class="['pl-tab', tab === 'reconcile' ? 'is-active' : '']" @click="switchTab('reconcile')">人薪核对与晋档提醒</button>
       <button type="button" role="tab" :class="['pl-tab', tab === 'hrRoster' ? 'is-active' : '']" @click="switchTab('hrRoster')">人事信息（只读）</button>
       <button type="button" role="tab" :class="['pl-tab', tab === 'annual' ? 'is-active' : '']" @click="switchTab('annual')">工资年报</button>
@@ -491,6 +729,7 @@ onMounted(() => {
         </div>
         <div class="pl-toolbar-right">
           <input ref="fileInput" type="file" accept=".xlsx,.xls,.csv" hidden @change="onFileSelected">
+          <ElButton :disabled="busy" @click="openSelfLinkPanel">教师查询二维码</ElButton>
           <ElButton v-if="!readOnly" type="primary" :disabled="busy" @click="fileInput?.click()">导入工资表</ElButton>
           <ElButton v-if="!readOnly && periods.length" :disabled="busy" @click="openCarryForward">沿用上月生成本月</ElButton>
           <ElButton v-if="!readOnly && detail && detail.status === 'draft'" type="success" :disabled="busy" @click="togglePublish('published')">发布工资条</ElButton>
@@ -553,6 +792,68 @@ onMounted(() => {
       <div v-else class="pl-empty">
         <p>还没有建立月度工资台账。</p>
         <p class="ui-muted">点击右上角“导入工资表”，直接上传财政导出的工资明细表（.xlsx / .xls / .csv）即可建账；以后没变化的月份点“沿用上月生成本月”即可。</p>
+      </div>
+    </div>
+
+    <!-- Tab 1.5: Salary Adjustments -->
+    <div v-else-if="tab === 'adjustments'" class="pl-section">
+      <div class="pl-toolbar">
+        <div class="pl-toolbar-left">
+          <label for="pl-adj-batch">变动批次</label>
+          <select id="pl-adj-batch" v-model="activeAdjUid" class="pl-select" style="max-width:26rem;" @change="onAdjBatchChange">
+            <option v-if="!adjBatches.length" value="">暂无变动批次</option>
+            <option v-for="b in adjBatches" :key="b.batchUid" :value="b.batchUid">
+              {{ b.effectivePeriod ? b.effectivePeriod + ' · ' : '' }}{{ b.title }}（{{ b.status === 'published' ? '已发布' : '草稿' }} · {{ b.rowCount }}人）
+            </option>
+          </select>
+          <span v-if="adjDetail" :class="['pl-badge', adjDetail.status === 'published' ? 'is-ok' : 'is-draft']">
+            {{ adjDetail.status === 'published' ? '已发布（教师可查）' : '草稿（仅财务可见）' }}
+          </span>
+          <span v-if="adjDetail" class="ui-muted">
+            月增减合计：<strong>{{ fmtMoney(adjDetail.totalMonthlyDelta) }}</strong> 元 · 本次变动总额：<strong>{{ fmtMoney(adjDetail.totalAmount) }}</strong> 元
+          </span>
+        </div>
+        <div class="pl-toolbar-right">
+          <input ref="adjFileInput" type="file" accept=".xlsx,.xls,.csv" hidden @change="onAdjFileSelected">
+          <ElButton :disabled="busy" @click="openSelfLinkPanel">教师查询二维码</ElButton>
+          <ElButton v-if="!readOnly" type="primary" :disabled="busy" @click="adjFileInput?.click()">导入工资变动表</ElButton>
+          <ElButton v-if="!readOnly && adjDetail && adjDetail.status === 'draft'" type="success" :disabled="busy" @click="toggleAdjPublish('published')">发布给教师</ElButton>
+          <ElButton v-if="!readOnly && adjDetail && adjDetail.status === 'published'" :disabled="busy" @click="toggleAdjPublish('draft')">撤回为草稿</ElButton>
+          <ElButton v-if="!readOnly && adjDetail && adjDetail.status === 'draft'" type="danger" plain :disabled="busy" @click="deleteAdjBatch">删除草稿</ElButton>
+        </div>
+      </div>
+
+      <p v-if="adjDetail?.description" class="ui-muted" style="margin:0.25rem 0 0.75rem;font-size:0.86rem;">{{ adjDetail.description }}</p>
+
+      <div v-if="adjDetail" style="margin-bottom:0.75rem;max-width:280px;">
+        <ElInput v-model="adjKeyword" placeholder="按姓名/变动类别/备注搜索…" clearable size="small" />
+      </div>
+
+      <div v-if="adjDetail" class="ui-table-wrap">
+        <table class="pl-table">
+          <thead>
+            <tr>
+              <th>序号</th>
+              <th>姓名</th>
+              <th>变动类别</th>
+              <th v-for="col in adjDetail.columns.filter(c => c !== '变动类别')" :key="col">{{ col }}</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="(row, idx) in filteredAdjRows" :key="row.rowUid">
+              <td>{{ idx + 1 }}</td>
+              <td><strong>{{ row.personName }}</strong></td>
+              <td>{{ row.changeCategory || row.sheetName || '—' }}</td>
+              <td v-for="col in adjDetail.columns.filter(c => c !== '变动类别')" :key="col" :class="typeof row.values[col] === 'number' ? 'num' : ''">
+                {{ typeof row.values[col] === 'number' ? fmtMoney(row.values[col]) : (row.values[col] ?? '—') }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <div v-else class="pl-empty">
+        <p>还没有导入工资变动（调资）明细。</p>
+        <p class="ui-muted">点击右上角“导入工资变动表”，上传含姓名与 18 位身份证号码的 Excel 调资明细表；核对无误后点击“发布给教师”，本校教师即可在扫码自助查询页查看本人变动明细。</p>
       </div>
     </div>
 
@@ -690,6 +991,84 @@ onMounted(() => {
       </div>
       <p v-else class="ui-muted" style="margin-top:1rem;">选择基准月份并填写年度总额后，点击“生成工资年报”即可一键生成 42 列标准年报。</p>
     </div>
+
+    <!-- SidePanel: Teacher Self-Service QR & Link -->
+    <SidePanel v-if="selfLink.open" title="教师自助查询二维码与链接" @close="selfLink.open = false">
+      <div class="pl-preview" style="display:grid;gap:0.85rem;">
+        <p class="ui-muted" style="margin:0;">
+          将下方二维码或链接发到学校教师群，教师输入<strong>本人姓名 + 完整 18 位身份证号码</strong>即可查询已发布的月度工资条与工资变动明细。
+        </p>
+        <p style="margin:0;">
+          <strong>自助链接状态：</strong>
+          <span :class="['pl-badge', selfLink.enabled ? 'is-ok' : 'is-draft']">
+            {{ selfLink.enabled ? '已开启' : '已暂停（如需开启请联系学校人事）' }}
+          </span>
+        </p>
+        <QrCodeBox
+          :url="selfServiceUrl"
+          caption="微信扫码即可自助查询本人月度工资与工资变动明细"
+          download-name="教师工资自助查询二维码"
+        />
+        <div class="ui-field">
+          <label>本校专属自助查询地址</label>
+          <ElInput :model-value="selfServiceUrl" readonly />
+        </div>
+        <div style="display:flex;gap:0.5rem;">
+          <ElButton type="primary" :disabled="!selfServiceUrl" @click="copySelfServiceUrl">复制链接</ElButton>
+          <ElButton @click="selfLink.open = false">关闭</ElButton>
+        </div>
+      </div>
+    </SidePanel>
+
+    <!-- SidePanel: Adjustment Import Preview -->
+    <SidePanel v-if="adjImport.open && adjImport.preview" title="导入工资变动表预览" @close="adjImport.open = false">
+      <div class="pl-preview">
+        <p><strong>文件：</strong>{{ adjImport.fileName }}</p>
+        <p>
+          <strong>主表解析：</strong>共 {{ adjImport.preview.primaryRowCount }} 人（自动跳过 {{ adjImport.preview.skippedSummaryRows }} 行合计），
+          已匹配本校在册人事 {{ adjImport.preview.matchedHr }} 人，未匹配 {{ adjImport.preview.unmatchedHr }} 人
+        </p>
+        <p>
+          <strong>金额汇总：</strong>当月月增减合计 {{ fmtMoney(adjImport.preview.totalMonthlyDelta) }} 元，本次变动总金额 {{ fmtMoney(adjImport.preview.totalAmount) }} 元
+        </p>
+        <p v-if="adjImport.preview.categories.length" class="ui-muted">
+          变动类别：{{ adjImport.preview.categories.map(c => `${c.name} ${c.count}人`).join('、') }}
+        </p>
+
+        <div class="ui-field" style="margin-top:0.75rem;">
+          <label>展示标题（教师端可见）</label>
+          <ElInput v-model="adjImport.title" placeholder="例如 2026年12月在编人员工资变动明细表" />
+        </div>
+        <div class="ui-field" style="margin-top:0.65rem;">
+          <label>生效月份（YYYY-MM，选填）</label>
+          <ElInput v-model="adjImport.effectivePeriod" placeholder="例如 2026-12" />
+        </div>
+        <div class="ui-field" style="margin-top:0.65rem;">
+          <label>说明文字（教师端可见，选填）</label>
+          <ElInput v-model="adjImport.description" type="textarea" :rows="3" placeholder="例如：变动月数均含12月当月……" />
+        </div>
+
+        <div v-if="adjImport.preview.supplemental.length" class="pl-diff">
+          <h3>补充工作表（不含身份证号列，共 {{ adjImport.preview.supplemental.length }} 人）</h3>
+          <label v-if="adjSupplementalMatchedCount > 0" style="display:flex;align-items:center;gap:0.4rem;margin-bottom:0.5rem;font-size:0.86rem;cursor:pointer;">
+            <input v-model="adjImport.includeSupplemental" type="checkbox">
+            <span>同时导入其中按本校人事唯一匹配到身份证号的 {{ adjSupplementalMatchedCount }} 人</span>
+          </label>
+          <ul>
+            <li v-for="(s, idx) in adjImport.preview.supplemental" :key="idx">
+              <strong>{{ s.personName }}</strong>（{{ adjSupplementalStatusText[s.matchStatus] }}）
+              <span v-if="s.totalAmount != null"> · 总金额 {{ fmtMoney(s.totalAmount) }} 元</span>
+              <span v-if="s.remark" class="ui-muted"> · {{ s.remark }}</span>
+            </li>
+          </ul>
+        </div>
+
+        <div style="margin-top:1rem;display:flex;gap:0.5rem;">
+          <ElButton type="primary" :disabled="busy" @click="commitAdjImport">确认导入为草稿</ElButton>
+          <ElButton @click="adjImport.open = false">取消</ElButton>
+        </div>
+      </div>
+    </SidePanel>
 
     <!-- SidePanel: Import Preview -->
     <SidePanel v-if="importState.open && importState.preview" title="导入工资表预览" @close="importState.open = false">

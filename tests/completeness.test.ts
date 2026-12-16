@@ -195,7 +195,7 @@ test('conditional completeness rules, scope filtering, privacy masking, school c
   const linkRes = await request(app, 'GET', '/api/schools/s1/self-service/settings', hrHeaders)
   const slug = linkRes.body.slug as string
   const selfQuery = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' },
-    JSON.stringify({ slug, name: '张党员', identity: id1.slice(-6) }))
+    JSON.stringify({ slug, name: '张党员', identity: id1 }))
   assert.equal(selfQuery.status, 200)
   const selfBody = selfQuery.body
   assert.equal(selfBody.missingItems.length, 2)
@@ -207,11 +207,11 @@ test('conditional completeness rules, scope filtering, privacy masking, school c
 
   // Teacher submits basic change request -> pendingApproval flips to true in both self-service & school completeness
   const submitReq = await request(app, 'POST', '/api/public/hr/requests', { 'Content-Type': 'application/json' },
-    JSON.stringify({ slug, name: '张党员', identity: id1.slice(-6), kind: 'basic', values: { 普通话等级: '二级甲等' } }))
+    JSON.stringify({ slug, name: '张党员', identity: id1, kind: 'basic', values: { 普通话等级: '二级甲等' } }))
   assert.equal(submitReq.status, 201)
 
   const selfQuery2 = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' },
-    JSON.stringify({ slug, name: '张党员', identity: id1.slice(-6) }))
+    JSON.stringify({ slug, name: '张党员', identity: id1 }))
   const putonghua2 = selfQuery2.body.missingItems.find((i: { key: string }) => i.key === 'basic.普通话等级')
   assert.equal(putonghua2.pendingApproval, true)
 

@@ -120,14 +120,14 @@ test('teacher self-service link management, identity query, pending modification
   assert.equal(wrongNameRes.status, 400)
   assert.match((wrongNameRes.body as { message: string }).message, /姓名与身份证号码不匹配/)
 
-  // 4. Query rejects missing name, and succeeds with name + last 6 digits (lowercase 'x' normalized, identity masked in response)
+  // 4. Query rejects missing name, and succeeds with name + full ID (lowercase 'x' normalized, identity masked in response)
   const noNameRes = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
     slug: settings.slug, identity: aliceId.toLowerCase(),
   }))
   assert.equal(noNameRes.status, 400)
 
   const queryRes = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
-    slug: settings.slug, name: '虚构甲', identity: aliceId.slice(-6).toLowerCase(),
+    slug: settings.slug, name: '虚构甲', identity: aliceId.toLowerCase(),
   }))
   assert.equal(queryRes.status, 200)
   const queried = queryRes.body as { personUid: string; name: string; identity: string; records: { kind: string; values: Record<string, unknown> }[] }
@@ -497,7 +497,7 @@ test('P2-10: approving a request targeting a voided record fails without resurre
   assert.equal(bAfter.联系电话, '13900001234')
 })
 
-test('self-service name + last-6 verification: lockout after 5 failures and disambiguation on rare collision', async t => {
+test('self-service name + full ID verification: lockout after 5 failures and disambiguation on rare collision', async t => {
   const { db, app, hrHeaders, keys, regionUid } = await setup(t)
   const settingsRes = await request(app, 'GET', '/api/schools/s1/self-service/settings', hrHeaders)
   const slug = (settingsRes.body as { slug: string }).slug
@@ -510,7 +510,7 @@ test('self-service name + last-6 verification: lockout after 5 failures and disa
     assert.equal(res.status, 400)
   }
   const locked = await request(app, 'POST', '/api/public/hr/query', { 'Content-Type': 'application/json' }, JSON.stringify({
-    slug, name: '虚构甲', identity: aliceId.slice(-6),
+    slug, name: '虚构甲', identity: aliceId,
   }))
   assert.equal(locked.status, 429)
   assert.match(String((locked.body as { message?: string }).message), /15 分钟/)

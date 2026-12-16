@@ -94,6 +94,8 @@ test('the region administrator maintains the roster, collection flags and merge 
   // scope is per merge group, the on/off flag is per school
   const scope = await request(app, 'PUT', `/api/platform/fund/schools/${uid('虚构成员园')}/collect`, { ...bureau, ...json }, body({ enabled: false, scope: 'people' }))
   assert.equal(scope.status, 200)
+  const sync = await request(app, 'POST', '/api/v1/schools/sync', jsonAuth, body({ schools: [{ unitName: '虚构成员园' }] }))
+  assert.equal(sync.status, 200)
   const after = (await request(app, 'GET', '/api/platform/fund/schools', bureau)).body.schools
   assert.deepEqual(after.filter((school: { mergeCenter: string | null }) => school.mergeCenter).map((school: { collectScope: string; collectEnabled: boolean }) => [school.collectScope, school.collectEnabled]).sort(), [['people', false], ['people', true]])
   assert.equal((await request(app, 'PUT', `/api/platform/fund/schools/${uid('虚构公办校')}/collect`, { ...bureau, ...json }, body({ enabled: 'yes' }))).status, 400)
@@ -317,4 +319,26 @@ test('2026-11-22: region administrator can deactivate and reactivate a merged/cl
   assert.equal(reCollect.status, 200)
   const publicFormAfter = await request(app, 'GET', '/api/public/fund/form')
   assert.equal(publicFormAfter.body.schools.some((s: { schoolId: string }) => s.schoolId === schoolUid), true)
+})
+
+test('deactivating a member advances the desktop cursor and delivers the corrected group exactly once', async t => {
+  const { app, uid, bureau } = await seeded(t)
+  for (const name of ['虚构中心园', '虚构成员园']) {
+    const result = await request(app, 'POST', '/api/public/fund/submissions', { 'Content-Type': 'application/json' },
+      body({ school_id: uid(name), ...kindergarten(), ...meta }))
+    assert.equal(result.status, 201)
+  }
+  const pull = async (cursor: number) => (await request(app, 'GET', '/api/v1/submissions?sinceId=' + cursor, auth)).body
+  const before = await pull(0)
+  assert.equal(before.submissions[0].controls.staffCount, 24)
+  assert.equal((await request(app, 'PUT', `/api/platform/fund/schools/${uid('虚构成员园')}/active`,
+    { ...bureau, ...json }, body({ active: false }))).status, 200)
+  const after = await pull(before.cursor)
+  assert.ok(after.cursor > before.cursor)
+  assert.equal(after.submissions[0].controls.staffCount, 12)
+  assert.equal((await pull(after.cursor)).count, 0)
+  const later = await request(app, 'POST', '/api/public/fund/submissions', { 'Content-Type': 'application/json' },
+    body({ school_id: uid('虚构独立园'), ...kindergarten(), ...meta }))
+  assert.equal(later.status, 201)
+  assert.equal((await pull(after.cursor)).submissions[0].unitName, '虚构独立园')
 })

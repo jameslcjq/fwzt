@@ -16,6 +16,8 @@ import { createFormFieldRouter } from './form-field-routes.js'
 import { createAccountRouter } from './account-routes.js'
 import { createBureauAccountRouter } from './bureau-account-routes.js'
 import { createSchoolAccountRouter, createSchoolStatsRouter } from './school-account-routes.js'
+import { createClientV1Router } from './client-v1-routes.js'
+import type { ClientAppCode } from '../client/gateway.js'
 import { createViewerRouter } from './viewer-routes.js'
 import { createHrSettingsRouter } from './hr-settings-routes.js'
 import { createRegisterRouter } from './register-routes.js'
@@ -56,6 +58,8 @@ interface PlatformAppOptions {
   bureauDesktopReportBindings?: readonly DesktopReportBinding[]
   bureauPublicFormPreview?: readonly PublicFormPreviewBinding[]
   bureauSupervision?: BureauSupervisionOptions
+  clientMinVersions?: Partial<Record<ClientAppCode, string>>
+  clientUserTokenTtlMs?: number
 }
 
 export function createPlatformApp(options: PlatformAppOptions) {
@@ -173,6 +177,17 @@ export function createPlatformApp(options: PlatformAppOptions) {
   app.use('/api/platform/view', createViewerRouter(db, now))
   // 人事设置: custom HR fields, 对照表 and region-wide terms (migration 028).
   if (!db.readonly && hasMigration.get(28)) app.use('/api/platform/hr-settings', createHrSettingsRouter(db, trustedOrigin, now))
+  // Desktop Client Gateway v1 (migration 045): unified /api/client/v1/* endpoints for payroll / canteen / fund apps.
+  if (!db.readonly && hasMigration.get(45)) {
+    app.use('/api/client/v1', createClientV1Router({
+      db,
+      now,
+      licenseEnforcement: options.licenseEnforcement === true,
+      minClientVersions: options.clientMinVersions,
+      userTokenTtlMs: options.clientUserTokenTtlMs,
+      identityKeys: options.identityKeys,
+    }))
+  }
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))
   if (desktopBindings !== undefined || registryAuth) {
     app.use('/api/school-report', createDesktopReportRouter(db, desktopBindings ?? [], now, registryAuth))

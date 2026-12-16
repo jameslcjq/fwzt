@@ -366,7 +366,7 @@ export interface PayrollAmountLookup {
   townshipByAmount: Map<number, { years: string }>
 }
 
-export function loadPayrollAmountLookups(db: PlatformDatabase, now: () => number): PayrollAmountLookup {
+export function loadPayrollAmountLookups(db: PlatformDatabase, now: () => number, asOfPeriod?: string): PayrollAmountLookup {
   const lookups = createLookups(db, now)
   const postByAmount = new Map<number, { level: string; rawLabel: string }>()
   const gradeByAmount = new Map<number, { grade: string }>()
@@ -375,7 +375,7 @@ export function loadPayrollAmountLookups(db: PlatformDatabase, now: () => number
   const tables = lookups.tables()
   const findRows = (uid: string, name: string) => {
     const found = tables.find(t => t.tableUid === uid || t.name === name)
-    return found ? lookups.rows(found.tableUid) : []
+    return found ? lookups.rowsAsOf(found.tableUid, asOfPeriod) : []
   }
 
   for (const row of findRows('ref-post-wage', '岗位工资对照')) {
@@ -477,7 +477,7 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
       ORDER BY coalesce(department_order, 999999), person_name, category_code, batch_code
     `).all(header.periodUid)
 
-    const lookups = loadPayrollAmountLookups(db, options.now)
+    const lookups = loadPayrollAmountLookups(db, options.now, period)
     const rows = rawRows.map(r => {
       const values = JSON.parse(r.valuesJson) as Record<string, string | number | null>
       const postWage = round2(toNum(values['岗位工资']))
@@ -840,7 +840,7 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
       }
     }
 
-    const lookups = loadPayrollAmountLookups(db, options.now)
+    const lookups = loadPayrollAmountLookups(db, options.now, period)
     const payrollRows = db.prepare<[string, string], {
       row_uid: string; person_uid: string | null; identity_hmac: string; person_name: string
       category_code: string; category_name: string; batch_code: string; values_json: string; net_pay: number
