@@ -577,6 +577,127 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     `).run(schoolUid, appCode, key, requestHash, statusCode, JSON.stringify(responseBody), now())
   }
 
+  function issueLicenseSession(
+    input: {
+      schoolUid: string
+      appCode: ClientAppCode
+      deviceLabel: string
+    },
+    ttlMs = 12 * 3_600_000,
+  ): {
+    instanceUid: string
+    token: string
+    expiresAt: number
+    account: { accountUid: string; loginName: string; displayName: string; roles: string[] }
+  } {
+    const school = readSchool.get(input.schoolUid)
+    if (!school || school.status === 'inactive') {
+      throw new ClientGatewayError('not_found', '学校不存在或已停用')
+    }
+    const label = ('授权终端:' + (input.deviceLabel || 'desktop').trim()).slice(0, 80)
+    const ts = now()
+
+    const candidate = db.prepare<[string], {
+      accountUid: string
+      loginName: string
+      displayName: string
+      credentialVersion: number
+    }>(`
+      SELECT a.account_uid AS accountUid, a.login_name AS loginName,
+             a.display_name AS displayName, a.credential_version AS credentialVersion
+      FROM auth_accounts a
+      JOIN auth_memberships m ON m.account_uid = a.account_uid
+      WHERE m.scope = 'school'
+        AND m.school_uid = ?
+        AND m.valid_until IS NULL
+        AND m.role IN ('school_finance', 'school_hr', 'school_admin')
+        AND a.disabled = 0
+        AND a.must_change_password = 0
+      ORDER BY CASE m.role
+        WHEN 'school_finance' THEN 0
+        WHEN 'school_hr' THEN 1
+        WHEN 'school_admin' THEN 2
+        ELSE 3
+      END, a.rowid ASC
+      LIMIT 1
+    `).get(input.schoolUid)
+
+    if (!candidate) {
+      throw new ClientGatewayError(
+        'forbidden',
+        '本校尚无已激活并修改过初始密码的财务/人事/管理员账号，请先在服务中台启用本校账号',
+      )
+    }
+
+    const roles = readAccountGrants(db, candidate.accountUid, ts)
+      .filter(grant => grant.scope === 'school' && grant.schoolUid === input.schoolUid)
+      .map(grant => grant.role)
+    if (roles.length === 0) {
+      throw new ClientGatewayError('forbidden', '本校授权代理账号缺少有效岗位权限')
+    }
+
+    const { raw, hash } = generateClientToken()
+    const expiresAt = ts + ttlMs
+
+    const instanceUid = db.transaction((): string => {
+      const existingInst = db.prepare<[string, string, string], { instanceUid: string }>(`
+        SELECT instance_uid AS instanceUid
+        FROM auth_client_instances
+        WHERE school_uid = ? AND app_code = ? AND label = ? AND status = 'active'
+        ORDER BY created_at DESC LIMIT 1
+      `).get(input.schoolUid, input.appCode, label)
+
+      let activeInstanceUid = existingInst?.instanceUid
+      if (!activeInstanceUid) {
+        activeInstanceUid = 'ci-' + randomUUID()
+        db.prepare(`
+          INSERT INTO auth_client_instances
+            (instance_uid, school_uid, app_code, label, status, created_by_account_uid, created_by_name, created_at)
+          VALUES (?, ?, ?, ?, 'active', ?, ?, ?)
+        `).run(activeInstanceUid, input.schoolUid, input.appCode, label, candidate.accountUid, '软件授权自动绑定', ts)
+      }
+
+      const tokenUid = 'ct-' + randomUUID()
+      db.prepare(`
+        INSERT INTO auth_client_tokens
+          (token_uid, instance_uid, school_uid, app_code, tier, account_uid, credential_version, token_hash, expires_at, created_at)
+        VALUES (?, ?, ?, ?, 'user', ?, ?, ?, ?, ?)
+      `).run(
+        tokenUid,
+        activeInstanceUid,
+        input.schoolUid,
+        input.appCode,
+        candidate.accountUid,
+        candidate.credentialVersion,
+        hash,
+        expiresAt,
+        ts,
+      )
+
+      writeAudit.run(
+        input.schoolUid,
+        'client_license_session_issued',
+        JSON.stringify({ instanceUid: activeInstanceUid, appCode: input.appCode, label }),
+        candidate.accountUid,
+        candidate.displayName,
+        ts,
+      )
+      return activeInstanceUid
+    }).immediate()
+
+    return {
+      instanceUid,
+      token: raw,
+      expiresAt,
+      account: {
+        accountUid: candidate.accountUid,
+        loginName: candidate.loginName,
+        displayName: candidate.displayName,
+        roles,
+      },
+    }
+  }
+
   return {
     listInstances,
     issueInstance,
@@ -585,6 +706,7 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     verifyBearerToken,
     touchInstanceUsage,
     loginUserToken,
+    issueLicenseSession,
     revokeTokenByHash,
     checkIdempotency,
     saveIdempotency,

@@ -7,7 +7,7 @@ import {
   type RegisterArchivePageInput,
   type UpdateArchivePageInput,
 } from '../archive-images/service.js'
-import { clientAppModule } from '../client/gateway.js'
+import { clientAppModule, ClientGatewayError, compareSemver, isClientAppCode } from '../client/gateway.js'
 import { hasPlatformMigration } from '../database.js'
 import { decryptIdentityNumber } from '../people/identity-cipher.js'
 import type { PersonKeys } from '../people/person-import.js'
@@ -34,6 +34,8 @@ export interface ClientV1RouterOptions extends ClientGateOptions {
   userTokenTtlMs?: number
   identityKeys?: PersonKeys
   archiveImages?: ArchiveImageService
+  licenseVerifyUrl?: string
+  fetchImpl?: typeof fetch
 }
 
 const asOfPattern = /^\d{4}-\d{2}(?:-\d{2})?$/
@@ -74,6 +76,8 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
   const archiveJson = express.json({ limit: '256kb', inflate: false })
   const userTokenTtlMs = options.userTokenTtlMs ?? 12 * 3_600_000
   const archiveImages = options.archiveImages
+  const licenseVerifyUrl = (options.licenseVerifyUrl ?? process.env.STCW_LICENSE_VERIFY_URL ?? 'http://127.0.0.1:13800/api/license/v2/verify').trim()
+  const fetchFn = options.fetchImpl ?? fetch
 
   // Per-principal sliding-window rate limiter for R2 presign & Worker view URL issuance (spec §6.2).
   const rateBuckets = new Map<string, number[]>()
@@ -188,6 +192,148 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
           : { platformEnabled: false, schoolEnabled: false, teacherSelfViewEnabled: false, maxBytes: 0 },
       },
     }, now)
+  })
+
+  router.post('/auth/license-session', json, async (request, response, next) => {
+    try {
+      const protocolHeader = (request.get('X-Protocol-Version') ?? '').trim()
+      if (protocolHeader !== '1') {
+        sendClientError(response, now, 400, 'protocol_version_unsupported', '不支持的客户端协议版本，请使用 X-Protocol-Version: 1')
+        return
+      }
+      const appHeader = (request.get('X-Client-App') ?? '').trim()
+      if (!isClientAppCode(appHeader) || appHeader !== 'payroll') {
+        sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）支持授权码直连')
+        return
+      }
+      const versionHeader = (request.get('X-Client-Version') ?? '').trim()
+      const minVer = gate.minVersions[appHeader]
+      const cmp = compareSemver(versionHeader, minVer)
+      if (cmp === null) {
+        sendClientError(response, now, 400, 'invalid_client_version', '请提供标准语义化版本号')
+        return
+      }
+      if (cmp < 0) {
+        sendClientError(response, now, 426, 'client_upgrade_required', `当前客户端版本过低，请升级至 ${minVer} 及以上`)
+        return
+      }
+
+      const body = (request.body ?? {}) as Record<string, unknown>
+      const financeCode = typeof body.financeCode === 'string' ? body.financeCode.trim() : ''
+      const licenseKey = typeof body.licenseKey === 'string' ? body.licenseKey.trim() : ''
+      const deviceId = typeof body.deviceId === 'string' ? body.deviceId.trim() : ''
+      const deviceName = typeof body.deviceName === 'string' ? body.deviceName.trim() : ''
+      const hardware = typeof body.hardware === 'string' ? body.hardware.trim() : ''
+
+      if (!/^\d{6}$/.test(financeCode)) {
+        sendClientError(response, now, 400, 'invalid_finance_code', '请先在本机「单位设置」中配置 6 位财政编码')
+        return
+      }
+      if (!licenseKey || !deviceId) {
+        sendClientError(response, now, 401, 'license_required', '当前客户端未激活有效软件授权，无法连接服务中台')
+        return
+      }
+      if (!checkArchiveRate(`lic-sess:${financeCode}:${deviceId.slice(0, 24)}`, 30, 60_000, response)) return
+
+      const school = db.prepare<[string], { schoolUid: string; name: string; status: string }>(`
+        SELECT s.school_uid AS schoolUid, s.name, s.status
+        FROM org_schools s
+        JOIN org_school_identifiers i ON i.school_uid = s.school_uid
+        WHERE i.scheme = 'finance_code' AND i.value = ?
+        LIMIT 1
+      `).get(financeCode)
+
+      if (!school || school.status === 'inactive') {
+        sendClientError(response, now, 404, 'school_not_found', `服务中台未找到财政编码 ${financeCode} 对应的启用学校`)
+        return
+      }
+
+      let verifyRes: Response
+      try {
+        verifyRes = await fetchFn(licenseVerifyUrl, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json; charset=utf-8' },
+          body: JSON.stringify({
+            product_key: 'payroll',
+            license_key: licenseKey,
+            device_id: deviceId,
+            device_name: deviceName || undefined,
+            hardware: hardware || undefined,
+          }),
+          signal: AbortSignal.timeout(10_000),
+        })
+      } catch {
+        sendClientError(response, now, 503, 'license_service_unavailable', '授权校验服务暂不可达，请稍后重试', true)
+        return
+      }
+
+      const verifyData = (await verifyRes.json().catch(() => null)) as Record<string, unknown> | null
+      if (!verifyRes.ok || !verifyData || verifyData.valid !== true) {
+        const msg = typeof verifyData?.message === 'string' && verifyData.message.trim()
+          ? verifyData.message.trim()
+          : '软件授权无效、已到期或已停用，禁止连接服务中台'
+        sendClientError(response, now, 403, 'license_invalid', msg)
+        return
+      }
+
+      const normalizeName = (v: unknown) => String(v ?? '').replace(/\s+/g, '').toLowerCase()
+      const licCode = typeof verifyData.customer_code === 'string' ? verifyData.customer_code.trim() : ''
+      if (licCode && licCode !== financeCode) {
+        sendClientError(response, now, 403, 'license_school_mismatch', `当前软件授权归属财政编码 ${licCode}，与所填 ${financeCode} 不一致`)
+        return
+      }
+      const licName = normalizeName(verifyData.customer_name)
+      const schName = normalizeName(school.name)
+      if (!licCode && licName && schName && licName !== schName && !schName.endsWith(licName) && !licName.endsWith(schName)) {
+        sendClientError(response, now, 403, 'license_school_mismatch', `当前软件授权归属「${String(verifyData.customer_name)}」，与「${school.name}」不一致`)
+        return
+      }
+
+      let session: ReturnType<typeof gate.gateway.issueLicenseSession>
+      try {
+        session = gate.gateway.issueLicenseSession({
+          schoolUid: school.schoolUid,
+          appCode: 'payroll',
+          deviceLabel: `${deviceName || 'PC'}-${deviceId.slice(0, 8)}`,
+        }, userTokenTtlMs)
+      } catch (err) {
+        if (err instanceof ClientGatewayError) {
+          sendClientError(response, now, err.code === 'not_found' ? 404 : 403, err.code, err.message)
+          return
+        }
+        throw err
+      }
+
+      const archiveCap = archiveImages
+        ? (() => {
+          const settings = archiveImages.getSchoolSettings(school.schoolUid)
+          return {
+            platformEnabled: settings.platformEnabled,
+            schoolEnabled: settings.enabled,
+            teacherSelfViewEnabled: settings.teacherSelfViewEnabled,
+            maxBytes: archiveImages.maxBytes,
+          }
+        })()
+        : { platformEnabled: false, schoolEnabled: false, teacherSelfViewEnabled: false, maxBytes: 0 }
+
+      sendClientOk(response, {
+        instanceUid: session.instanceUid,
+        token: session.token,
+        tokenType: 'Bearer',
+        expiresAt: session.expiresAt,
+        school: {
+          schoolUid: school.schoolUid,
+          name: school.name,
+          financeCode,
+        },
+        account: session.account,
+        capabilities: {
+          archiveImages: archiveCap,
+        },
+      }, now)
+    } catch (error) {
+      next(error)
+    }
   })
 
   router.post('/auth/login', json, gate.requireClient({ tier: 'instance', write: false }), async (request, response, next) => {
