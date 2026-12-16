@@ -1,5 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { identityNumberDigest, normalizeIdentityNumber } from '../people/identity-number.js'
+import type { PersonKeys } from '../people/person-import.js'
 import { readRegion } from '../regions.js'
 import {
   createMaskRenderer,
@@ -37,6 +39,7 @@ export interface ArchiveImagesRuntimeOptions {
   verifyR2OnRegister?: boolean
   store?: ArchiveObjectStore
   renderer?: MaskRenderer
+  identityKeys?: PersonKeys
 }
 
 export interface ArchiveActor {
@@ -54,7 +57,10 @@ export interface SchoolArchiveImageSettings {
 }
 
 export interface ArchivePageRowInput {
-  personUid: string
+  personUid?: string | null
+  personName?: string | null
+  identity?: string | null
+  identityNumber?: string | null
   rowIndex?: number
   bands: RowBand[]
   summary?: string
@@ -88,7 +94,7 @@ export interface UpdateArchivePageInput {
 
 export interface ArchivePageRowInfo {
   rowUid: string
-  personUid: string
+  personUid: string | null
   personName: string
   rowIndex: number
   bands: RowBand[]
@@ -251,7 +257,9 @@ export function createArchiveImageService(
   options: ArchiveImagesRuntimeOptions,
 ) {
   const hasMigration = hasPlatformMigration(db, 47)
+  const hasIdentityBinding = hasPlatformMigration(db, 48)
   const platformEnabled = Boolean(options.enabled && hasMigration && (options.store || options.config))
+  const identityKeys = options.identityKeys
   const maxBytes = options.maxBytes ?? options.config?.maxBytes ?? 1_048_576
   const uploadTtlSeconds = options.uploadTtlSeconds ?? options.config?.uploadTtlSeconds ?? 300
   const viewTtlSeconds = options.viewTtlSeconds ?? options.config?.viewTtlSeconds ?? 180
@@ -355,30 +363,139 @@ export function createArchiveImageService(
     return getSchoolSettings(schoolUid)
   }
 
-  function validateSchoolPersons(schoolUid: string, personUids: readonly string[]): void {
-    const unique = [...new Set(personUids)]
-    if (unique.length === 0) return
-    const checkStmt = db.prepare<[string, string], { ok: number }>(
-      'SELECT 1 AS ok FROM people_school_affiliations WHERE school_uid = ? AND person_uid = ? LIMIT 1',
-    )
-    for (const pid of unique) {
-      if (!pid || typeof pid !== 'string' || !checkStmt.get(schoolUid, pid)) {
-        throw new ArchiveImageError('invalid_request', `人员标识 ${pid} 不属于本校`, 400)
-      }
-    }
+  interface NormalizedArchiveRow {
+    personUid: string | null
+    personName: string
+    identityHmac: string | null
+    rowIndex: number
+    bands: RowBand[]
+    summary: string
   }
 
-  function loadPageRows(pageUid: string): ArchivePageRowInfo[] {
+  function resolveRowBindings(
+    schoolUid: string,
+    rawRows: ArchivePageRowInput[],
+    pageKind: 'collective' | 'personal',
+    width: number,
+    height: number,
+    maskLayout: MaskLayout | null,
+  ): NormalizedArchiveRow[] {
+    const findSchoolPerson = db.prepare<[string, string], { personUid: string; name: string; identityDigest: string }>(`
+      SELECT p.person_uid AS personUid, p.name, p.identity_digest AS identityDigest
+      FROM people_persons p
+      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
+      WHERE p.person_uid = ?
+      LIMIT 1
+    `)
+    const findSchoolPersonByDigest = db.prepare<[string, string], { personUid: string; name: string }>(`
+      SELECT p.person_uid AS personUid, p.name
+      FROM people_persons p
+      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
+      WHERE p.identity_digest = ?
+      ORDER BY CASE WHEN a.valid_until IS NULL THEN 0 ELSE 1 END
+      LIMIT 1
+    `)
+
+    return rawRows.map((row, idx) => {
+      const rawPersonUid = typeof row.personUid === 'string' ? row.personUid.trim() : ''
+      let personUid: string | null = null
+      let personName = ''
+      let identityHmac: string | null = null
+
+      if (rawPersonUid) {
+        const found = findSchoolPerson.get(schoolUid, rawPersonUid)
+        if (!found) {
+          throw new ArchiveImageError('invalid_request', `人员标识 ${rawPersonUid} 不属于本校`, 400)
+        }
+        personUid = found.personUid
+        personName = found.name
+        identityHmac = found.identityDigest
+      } else {
+        if (!hasIdentityBinding) {
+          throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定缺少 personUid`, 400)
+        }
+        const rawName = typeof row.personName === 'string' ? row.personName.trim() : ''
+        if (!rawName || rawName.length > 80) {
+          throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条未关联人事档案的绑定须提供 1 到 80 个字的姓名（personName）`, 400)
+        }
+        assertNoSuspectedIdentity(rawName, `第 ${idx + 1} 条绑定姓名`)
+        const rawId = row.identity ?? row.identityNumber
+        const normalizedId = normalizeIdentityNumber(rawId)
+        if (!normalizedId.ok) {
+          throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条未关联人事档案的绑定须提供有效 18 位身份证号码（identityNumber）`, 400)
+        }
+        if (!identityKeys) {
+          throw new ArchiveImageError('storage_unavailable', '本实例未加载地区密钥，暂不支持按身份证号绑定档案页', 503)
+        }
+        const digest = identityNumberDigest(normalizedId.value, identityKeys.digestKey)
+        const existingPerson = findSchoolPersonByDigest.get(schoolUid, digest)
+        personUid = existingPerson?.personUid ?? null
+        personName = existingPerson?.name ?? rawName
+        identityHmac = digest
+      }
+
+      const rowIndex = row.rowIndex ?? idx + 1
+      if (!Number.isSafeInteger(rowIndex) || rowIndex < 0) {
+        throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的 rowIndex 无效`, 400)
+      }
+      const bands = validateBands(row.bands, pageKind, width, height, maskLayout)
+      const summary = typeof row.summary === 'string' ? row.summary.trim() : ''
+      if (summary.length > 200) {
+        throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的摘要不能超过 200 个字符`, 400)
+      }
+      assertNoSuspectedIdentity(summary, `第 ${idx + 1} 条绑定摘要`)
+      return { personUid, personName, identityHmac, rowIndex, bands, summary }
+    })
+  }
+
+  interface InternalArchiveRow extends ArchivePageRowInfo {
+    identityHmac: string | null
+  }
+
+  function loadPageRowsInternal(pageUid: string): InternalArchiveRow[] {
+    if (hasIdentityBinding) {
+      const rows = db.prepare<[string], {
+        rowUid: string
+        personUid: string | null
+        personName: string
+        identityHmac: string | null
+        rowIndex: number
+        bandsJson: string
+        summary: string
+        status: 'active' | 'revoked'
+      }>(`
+        SELECT r.row_uid AS rowUid, r.person_uid AS personUid,
+               coalesce(p.name, r.person_name) AS personName,
+               coalesce(r.identity_hmac, p.identity_digest) AS identityHmac,
+               r.row_index AS rowIndex, r.bands_json AS bandsJson, r.summary, r.status
+        FROM hr_archive_page_rows r
+        LEFT JOIN people_persons p ON p.person_uid = r.person_uid
+        WHERE r.page_uid = ?
+        ORDER BY r.row_index ASC, r.rowid ASC
+      `).all(pageUid)
+      return rows.map(r => ({
+        rowUid: r.rowUid,
+        personUid: r.personUid,
+        personName: r.personName,
+        identityHmac: r.identityHmac,
+        rowIndex: r.rowIndex,
+        bands: JSON.parse(r.bandsJson) as RowBand[],
+        summary: r.summary,
+        status: r.status,
+      }))
+    }
     const rows = db.prepare<[string], {
       rowUid: string
       personUid: string
       personName: string
+      identityHmac: string | null
       rowIndex: number
       bandsJson: string
       summary: string
       status: 'active' | 'revoked'
     }>(`
       SELECT r.row_uid AS rowUid, r.person_uid AS personUid, p.name AS personName,
+             p.identity_digest AS identityHmac,
              r.row_index AS rowIndex, r.bands_json AS bandsJson, r.summary, r.status
       FROM hr_archive_page_rows r
       JOIN people_persons p ON p.person_uid = r.person_uid
@@ -389,11 +506,16 @@ export function createArchiveImageService(
       rowUid: r.rowUid,
       personUid: r.personUid,
       personName: r.personName,
+      identityHmac: r.identityHmac,
       rowIndex: r.rowIndex,
       bands: JSON.parse(r.bandsJson) as RowBand[],
       summary: r.summary,
       status: r.status,
     }))
+  }
+
+  function loadPageRows(pageUid: string): ArchivePageRowInfo[] {
+    return loadPageRowsInternal(pageUid).map(({ identityHmac: _omit, ...rest }) => rest)
   }
 
   function loadPage(schoolUid: string, pageUid: string): ArchivePageInfo | null {
@@ -618,25 +740,7 @@ export function createArchiveImageService(
       throw new ArchiveImageError('invalid_request', '单页最多绑定 200 条人员行记录', 400)
     }
 
-    const normalizedRows = input.rows.map((row, idx) => {
-      const personUid = typeof row.personUid === 'string' ? row.personUid.trim() : ''
-      if (!personUid) {
-        throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定缺少 personUid`, 400)
-      }
-      const rowIndex = row.rowIndex ?? idx + 1
-      if (!Number.isSafeInteger(rowIndex) || rowIndex < 0) {
-        throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的 rowIndex 无效`, 400)
-      }
-      const bands = validateBands(row.bands, input.pageKind, input.width, input.height, maskLayout)
-      const summary = typeof row.summary === 'string' ? row.summary.trim() : ''
-      if (summary.length > 200) {
-        throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的摘要不能超过 200 个字符`, 400)
-      }
-      assertNoSuspectedIdentity(summary, `第 ${idx + 1} 条绑定摘要`)
-      return { personUid, rowIndex, bands, summary }
-    })
-
-    validateSchoolPersons(schoolUid, normalizedRows.map(r => r.personUid))
+    const normalizedRows = resolveRowBindings(schoolUid, input.rows, input.pageKind, input.width, input.height, maskLayout)
 
     const regionUid = getRegionUid()
     const objectKey = buildArchiveObjectKey(regionUid, schoolUid, cloudSha256)
@@ -676,16 +780,30 @@ export function createArchiveImageService(
         actor.instanceUid ?? null, actor.accountUid ?? null, actor.name, ts, ts,
       )
 
-      const insertRow = db.prepare(`
-        INSERT INTO hr_archive_page_rows
-          (row_uid, page_uid, school_uid, person_uid, row_index, bands_json, summary, status, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-      `)
-      for (const row of normalizedRows) {
-        insertRow.run(
-          'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.rowIndex,
-          JSON.stringify(row.bands), row.summary, ts, ts,
-        )
+      if (hasIdentityBinding) {
+        const insertRow = db.prepare(`
+          INSERT INTO hr_archive_page_rows
+            (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, row_index, bands_json, summary, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        `)
+        for (const row of normalizedRows) {
+          insertRow.run(
+            'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.personName, row.identityHmac,
+            row.rowIndex, JSON.stringify(row.bands), row.summary, ts, ts,
+          )
+        }
+      } else {
+        const insertRow = db.prepare(`
+          INSERT INTO hr_archive_page_rows
+            (row_uid, page_uid, school_uid, person_uid, row_index, bands_json, summary, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        `)
+        for (const row of normalizedRows) {
+          insertRow.run(
+            'apr-' + randomUUID(), pageUid, schoolUid, row.personUid!, row.rowIndex,
+            JSON.stringify(row.bands), row.summary, ts, ts,
+          )
+        }
       }
     })()
 
@@ -737,7 +855,7 @@ export function createArchiveImageService(
       throw new ArchiveImageError('invalid_request', '已复核的集体审批表必须配置有效的 maskLayout 坐标', 400)
     }
 
-    let normalizedRows: { personUid: string; rowIndex: number; bands: RowBand[]; summary: string }[] | null = null
+    let normalizedRows: NormalizedArchiveRow[] | null = null
     if (input.rows !== undefined) {
       if (!Array.isArray(input.rows)) {
         throw new ArchiveImageError('invalid_request', 'rows 必须为数组', 400)
@@ -748,22 +866,7 @@ export function createArchiveImageService(
       if (input.rows.length > 200) {
         throw new ArchiveImageError('invalid_request', '单页最多绑定 200 条人员行记录', 400)
       }
-      normalizedRows = input.rows.map((row, idx) => {
-        const personUid = typeof row.personUid === 'string' ? row.personUid.trim() : ''
-        if (!personUid) throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定缺少 personUid`, 400)
-        const rowIndex = row.rowIndex ?? idx + 1
-        if (!Number.isSafeInteger(rowIndex) || rowIndex < 0) {
-          throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的 rowIndex 无效`, 400)
-        }
-        const bands = validateBands(row.bands, existing.pageKind, existing.width, existing.height, nextMaskLayout)
-        const summary = typeof row.summary === 'string' ? row.summary.trim() : ''
-        if (summary.length > 200) {
-          throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的摘要不能超过 200 个字符`, 400)
-        }
-        assertNoSuspectedIdentity(summary, `第 ${idx + 1} 条绑定摘要`)
-        return { personUid, rowIndex, bands, summary }
-      })
-      validateSchoolPersons(schoolUid, normalizedRows.map(r => r.personUid))
+      normalizedRows = resolveRowBindings(schoolUid, input.rows, existing.pageKind, existing.width, existing.height, nextMaskLayout)
     }
 
     const ts = now()
@@ -786,16 +889,30 @@ export function createArchiveImageService(
       if (normalizedRows !== null) {
         db.prepare(`UPDATE hr_archive_page_rows SET status = 'revoked', updated_at = ? WHERE page_uid = ? AND status = 'active'`)
           .run(ts, pageUid)
-        const insertRow = db.prepare(`
-          INSERT INTO hr_archive_page_rows
-            (row_uid, page_uid, school_uid, person_uid, row_index, bands_json, summary, status, created_at, updated_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
-        `)
-        for (const row of normalizedRows) {
-          insertRow.run(
-            'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.rowIndex,
-            JSON.stringify(row.bands), row.summary, ts, ts,
-          )
+        if (hasIdentityBinding) {
+          const insertRow = db.prepare(`
+            INSERT INTO hr_archive_page_rows
+              (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, row_index, bands_json, summary, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+          `)
+          for (const row of normalizedRows) {
+            insertRow.run(
+              'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.personName, row.identityHmac,
+              row.rowIndex, JSON.stringify(row.bands), row.summary, ts, ts,
+            )
+          }
+        } else {
+          const insertRow = db.prepare(`
+            INSERT INTO hr_archive_page_rows
+              (row_uid, page_uid, school_uid, person_uid, row_index, bands_json, summary, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+          `)
+          for (const row of normalizedRows) {
+            insertRow.run(
+              'apr-' + randomUUID(), pageUid, schoolUid, row.personUid!, row.rowIndex,
+              JSON.stringify(row.bands), row.summary, ts, ts,
+            )
+          }
         }
       }
     })()
@@ -903,9 +1020,47 @@ export function createArchiveImageService(
     return { pageUid: page.pageUid, ...signed }
   }
 
-  function isTeacherViewablePage(page: ArchivePageInfo, personUid: string): { ok: true; bands: RowBand[]; summary: string } | { ok: false } {
+  interface TeacherMatcher {
+    personUid?: string | null
+    identityDigest?: string | null
+  }
+
+  function isTeacherEligibleForSchool(schoolUid: string, matcher: TeacherMatcher): boolean {
+    const pid = matcher.personUid?.trim() || ''
+    const digest = matcher.identityDigest?.trim() || ''
+    if (pid) {
+      return Boolean(db.prepare<[string, string], { ok: number }>(
+        'SELECT 1 AS ok FROM people_school_affiliations WHERE school_uid = ? AND person_uid = ? AND valid_until IS NULL LIMIT 1',
+      ).get(schoolUid, pid))
+    }
+    if (!digest || !hasIdentityBinding) return false
+    // Departed staff of this school remain blocked from viewing former school's archive images.
+    const departed = db.prepare<[string, string, string], { ok: number }>(`
+      SELECT 1 AS ok
+      FROM people_persons p
+      JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NOT NULL
+      WHERE p.identity_digest = ?
+        AND NOT EXISTS (
+          SELECT 1 FROM people_school_affiliations a2
+          WHERE a2.person_uid = p.person_uid AND a2.school_uid = ? AND a2.valid_until IS NULL
+        )
+      LIMIT 1
+    `).get(schoolUid, digest, schoolUid)
+    return !departed
+  }
+
+  function isTeacherViewablePage(
+    page: ArchivePageInfo,
+    internalRows: InternalArchiveRow[],
+    matcher: TeacherMatcher,
+  ): { ok: true; bands: RowBand[]; summary: string } | { ok: false } {
     if (page.status !== 'active') return { ok: false }
-    const matchingRows = page.rows.filter(r => r.status === 'active' && r.personUid === personUid)
+    const pid = matcher.personUid?.trim() || ''
+    const digest = matcher.identityDigest?.trim() || ''
+    const matchingRows = internalRows.filter(r =>
+      r.status === 'active'
+      && ((pid && r.personUid === pid) || (digest && r.identityHmac === digest)),
+    )
     if (matchingRows.length === 0) return { ok: false }
     if (page.pageKind === 'personal') {
       return { ok: true, bands: [], summary: matchingRows[0]!.summary }
@@ -917,33 +1072,52 @@ export function createArchiveImageService(
     return { ok: true, bands, summary: matchingRows.map(r => r.summary).filter(Boolean).join('；') }
   }
 
-  function listTeacherPages(schoolUid: string, personUid: string): { enabled: boolean; items: TeacherArchivePageItem[] } {
+  function listTeacherPages(
+    schoolUid: string,
+    matcherOrPersonUid: string | TeacherMatcher,
+  ): { enabled: boolean; items: TeacherArchivePageItem[] } {
+    const matcher: TeacherMatcher = typeof matcherOrPersonUid === 'string'
+      ? { personUid: matcherOrPersonUid }
+      : matcherOrPersonUid
     const settings = getSchoolSettings(schoolUid)
     if (!settings.teacherSelfViewEnabled) {
       return { enabled: false, items: [] }
     }
-    // Strict cross-school transfer isolation: person must have an active affiliation in this school,
-    // and only pages belonging to this school are queried.
-    const affiliated = db.prepare<[string, string], { ok: number }>(
-      'SELECT 1 AS ok FROM people_school_affiliations WHERE school_uid = ? AND person_uid = ? AND valid_until IS NULL LIMIT 1',
-    ).get(schoolUid, personUid)
-    if (!affiliated) {
+    if (!isTeacherEligibleForSchool(schoolUid, matcher)) {
       return { enabled: true, items: [] }
     }
-    const pageUids = db.prepare<[string, string, string], { pageUid: string }>(`
-      SELECT DISTINCT p.page_uid AS pageUid
-      FROM hr_archive_pages p
-      JOIN hr_archive_page_rows r ON r.page_uid = p.page_uid
-      WHERE p.school_uid = ? AND p.status = 'active'
-        AND r.school_uid = ? AND r.person_uid = ? AND r.status = 'active'
-      ORDER BY coalesce(p.effective_date, '') DESC, p.created_at DESC
-    `).all(schoolUid, schoolUid, personUid).map(r => r.pageUid)
+    const pid = matcher.personUid?.trim() || ''
+    const digest = matcher.identityDigest?.trim() || ''
+    if (!pid && !digest) return { enabled: true, items: [] }
+
+    let pageUids: string[]
+    if (hasIdentityBinding) {
+      pageUids = db.prepare<[string, string, string, string, string, string], { pageUid: string }>(`
+        SELECT DISTINCT p.page_uid AS pageUid
+        FROM hr_archive_pages p
+        JOIN hr_archive_page_rows r ON r.page_uid = p.page_uid
+        WHERE p.school_uid = ? AND p.status = 'active'
+          AND r.school_uid = ? AND r.status = 'active'
+          AND ((? <> '' AND r.person_uid = ?) OR (? <> '' AND r.identity_hmac = ?))
+        ORDER BY coalesce(p.effective_date, '') DESC, p.created_at DESC
+      `).all(schoolUid, schoolUid, pid, pid, digest, digest).map(r => r.pageUid)
+    } else {
+      if (!pid) return { enabled: true, items: [] }
+      pageUids = db.prepare<[string, string, string], { pageUid: string }>(`
+        SELECT DISTINCT p.page_uid AS pageUid
+        FROM hr_archive_pages p
+        JOIN hr_archive_page_rows r ON r.page_uid = p.page_uid
+        WHERE p.school_uid = ? AND p.status = 'active'
+          AND r.school_uid = ? AND r.person_uid = ? AND r.status = 'active'
+        ORDER BY coalesce(p.effective_date, '') DESC, p.created_at DESC
+      `).all(schoolUid, schoolUid, pid).map(r => r.pageUid)
+    }
 
     const items: TeacherArchivePageItem[] = []
     for (const uid of pageUids) {
       const page = loadPage(schoolUid, uid)
       if (!page) continue
-      const check = isTeacherViewablePage(page, personUid)
+      const check = isTeacherViewablePage(page, loadPageRowsInternal(uid), matcher)
       if (!check.ok) continue
       items.push({
         pageUid: page.pageUid,
@@ -961,7 +1135,8 @@ export function createArchiveImageService(
 
   async function renderTeacherMaskedImage(params: {
     schoolUid: string
-    personUid: string
+    personUid?: string | null
+    identityDigest?: string | null
     pageUid: string
     schoolName: string
     personName: string
@@ -974,10 +1149,8 @@ export function createArchiveImageService(
     if (!settings.teacherSelfViewEnabled) {
       throw new ArchiveImageError('teacher_self_view_disabled', '本校尚未开放教师自助查档看图', 403)
     }
-    const affiliated = db.prepare<[string, string], { ok: number }>(
-      'SELECT 1 AS ok FROM people_school_affiliations WHERE school_uid = ? AND person_uid = ? AND valid_until IS NULL LIMIT 1',
-    ).get(params.schoolUid, params.personUid)
-    if (!affiliated) {
+    const matcher: TeacherMatcher = { personUid: params.personUid, identityDigest: params.identityDigest }
+    if (!isTeacherEligibleForSchool(params.schoolUid, matcher)) {
       throw new ArchiveImageError('forbidden', '当前仅限本校在册人员查看本校档案查验图', 403)
     }
 
@@ -985,7 +1158,7 @@ export function createArchiveImageService(
     if (!page || page.status !== 'active') {
       throw new ArchiveImageError('not_found', '未找到该档案查验页（或已撤销）', 404)
     }
-    const viewable = isTeacherViewablePage(page, params.personUid)
+    const viewable = isTeacherViewablePage(page, loadPageRowsInternal(page.pageUid), matcher)
     if (!viewable.ok) {
       throw new ArchiveImageError('not_viewable', '该档案页尚未复核确认或未绑定您的行坐标，暂不支持自助查看', 403)
     }
@@ -1022,6 +1195,7 @@ export function createArchiveImageService(
 
   return {
     platformEnabled,
+    supportsIdentityBinding: hasIdentityBinding,
     maxBytes,
     uploadTtlSeconds,
     viewTtlSeconds,

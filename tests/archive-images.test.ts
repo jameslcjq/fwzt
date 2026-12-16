@@ -626,3 +626,128 @@ test('End-to-end archive image lifecycle: two-level switches, presign upload, id
   )
   assert.equal(pubAfterRevoke.status, 404)
 })
+
+test('Option B (migration 048): schools without HR roster bind archive rows by personName + identityNumber (HMAC only) and teachers view masked images in payrollOnly mode', async t => {
+  const f = await setupArchiveFixture(t, { platformEnabled: true })
+  const sheet = await buildSyntheticCollectiveSheet()
+
+  // Verify bootstrap advertises supportsIdentityBinding and /roster accepts includeLeft=1 alias
+  const boot = await sendJson(f.app, 'GET', '/api/client/v1/bootstrap', f.clientHeaders(f.instanceToken))
+  assert.equal(boot.status, 200)
+  assert.equal(boot.body.data.capabilities.archiveImages.supportsIdentityBinding, true)
+
+  const rosterLeft = await sendJson(
+    f.app, 'GET',
+    '/api/client/v1/schools/s1/hr/roster?includeLeft=1',
+    f.clientHeaders(f.instanceToken),
+  )
+  assert.equal(rosterLeft.status, 200)
+  assert.equal(rosterLeft.body.data.total, 2)
+
+  // Upload image to memory R2 store
+  const grantRes = await sendJson(
+    f.app, 'POST',
+    '/api/client/v1/schools/s1/archive-images/upload-url',
+    f.clientHeaders(f.userToken),
+    { cloudSha256: sheet.sha256, contentLength: sheet.buffer.length, contentType: 'image/jpeg' },
+  )
+  assert.equal(grantRes.status, 200)
+  const objectKey = grantRes.body.data.objectKey as string
+  f.memR2.objects.set(objectKey, sheet.buffer)
+
+  // Register a reviewed collective page with:
+  // - Row 1: teacher NOT in HR roster AND NOT in payroll ledger (bound only by personName + identityNumber)
+  // - Row 2: existing HR teacher 张明 provided by identityNumber without personUid -> auto-linked to personA
+  const unregId = '321322198506150011'
+  const regRes = await sendJson(
+    f.app, 'POST',
+    '/api/client/v1/schools/s1/archive-images/pages',
+    f.clientHeaders(f.userToken, { 'X-Idempotency-Key': 'reg-opt-b-1' }),
+    {
+      pageKind: 'collective',
+      title: '2026年调资审批表（无中台人事建档）',
+      docNumber: '沭教人〔2026〕9号',
+      effectiveDate: '2026-09',
+      pageNo: 1,
+      originalSha256: 'd'.repeat(64),
+      cloudSha256: sheet.sha256,
+      byteSize: sheet.buffer.length,
+      width: sheet.width,
+      height: sheet.height,
+      reviewed: true,
+      maskLayout: {
+        tableArea: { x1: 0, y1: 60, x2: 600, y2: 290 },
+        headerArea: { x1: 0, y1: 60, x2: 600, y2: 110 },
+      },
+      rows: [
+        { personName: '虚构未建档老师', identityNumber: unregId, rowIndex: 1, bands: [{ y1: 110, y2: 170 }], summary: '岗位晋档' },
+        { personName: '张明', identityNumber: f.idA, rowIndex: 2, bands: [{ y1: 170, y2: 230 }], summary: '薪级晋档' },
+      ],
+    },
+  )
+  assert.equal(regRes.status, 201)
+  const page = regRes.body.data.page as {
+    pageUid: string
+    rows: { personUid: string | null; personName: string; identityHmac?: unknown }[]
+  }
+  assert.equal(page.rows.length, 2)
+  assert.equal(page.rows[0]!.personUid, null)
+  assert.equal(page.rows[0]!.personName, '虚构未建档老师')
+  assert.equal('identityHmac' in page.rows[0]!, false)
+  // Row 2 auto-linked to existing HR personA!
+  assert.equal(page.rows[1]!.personUid, f.personA)
+
+  // Verify DB never stores plaintext ID number in hr_archive_page_rows
+  const rawDbRow = f.db.prepare<[string], { person_name: string; identity_hmac: string | null }>(
+    'SELECT person_name, identity_hmac FROM hr_archive_page_rows WHERE page_uid = ? AND row_index = 1',
+  ).get(page.pageUid)!
+  assert.equal(rawDbRow.person_name, '虚构未建档老师')
+  assert.match(rawDbRow.identity_hmac ?? '', /^[0-9a-f]{64}$/)
+  assert.notEqual(rawDbRow.identity_hmac, unregId)
+
+  // Unregistered teacher verifies via /api/public/hr/query -> enters read-only (payrollOnly) mode
+  const qRes = await sendJson(
+    f.app, 'POST',
+    '/api/public/hr/query',
+    {},
+    { slug: f.slugS1, name: '虚构未建档老师', identity: unregId },
+  )
+  assert.equal(qRes.status, 200)
+  assert.equal(qRes.body.payrollOnly, true)
+  assert.equal(qRes.body.name, '虚构未建档老师')
+
+  // Unregistered teacher lists & renders their own masked archive JPEG
+  const listRes = await sendJson(
+    f.app, 'POST',
+    '/api/public/hr/archive-images',
+    {},
+    { slug: f.slugS1, name: '虚构未建档老师', identity: unregId },
+  )
+  assert.equal(listRes.status, 200)
+  assert.equal(listRes.body.enabled, true)
+  assert.equal(listRes.body.items.length, 1)
+  assert.equal(listRes.body.items[0].pageUid, page.pageUid)
+
+  const imgRes = await sendJson(
+    f.app, 'POST',
+    `/api/public/hr/archive-images/${page.pageUid}/image`,
+    {},
+    { slug: f.slugS1, name: '虚构未建档老师', identity: unregId },
+  )
+  assert.equal(imgRes.status, 200)
+  assert.match(String(imgRes.headers.get('content-type')), /^image\/jpeg/)
+  // Own row (red, 110..170) preserved; Row 2 (purple, 170..230) hidden to white
+  const ownPx = await sampleAvgRgb(imgRes.raw, 30, 130)
+  const otherPx = await sampleAvgRgb(imgRes.raw, 30, 190)
+  assert.ok(ownPx[0] > ownPx[1] + 80, `Unregistered teacher row kept: ${ownPx}`)
+  assert.ok(otherPx[0] > 230 && otherPx[1] > 230 && otherPx[2] > 230, `Other row hidden: ${otherPx}`)
+
+  // Wrong name fails verification
+  const wrongName = await sendJson(
+    f.app, 'POST',
+    '/api/public/hr/archive-images',
+    {},
+    { slug: f.slugS1, name: '冒名人员', identity: unregId },
+  )
+  assert.equal(wrongName.status, 400)
+})

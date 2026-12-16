@@ -140,6 +140,7 @@
     - 迁移 `047` 新增 `hr_archive_image_settings`（学校级总开关与教师自助看图开关；2026-12-16 确认：平台级总开关开启后，所有学校默认开启发布与教师自助查档，学校管理员可在「本校账号」按需单独关闭）、`hr_archive_pages`、`hr_archive_page_rows`；平台关闭时所有查验图接口统一返回 `404 archive_images_disabled`。
     - 纯 Node `node:crypto` 实现 R2 S3 SigV4 预签名直传（锁对象键、`image/jpeg`、`Content-Length ≤ 1MB`、短时有效）与 Cloudflare Worker `payroll-archive-img`（`https://archive-img.yunbg.vip/archive-img?k=&exp=&sig=`）短时签名直连查看（供本校授权管理员/财务/人事，不经中台带宽）；支持哈希秒传去重、零重传坐标/绑定更新、撤销即停查并清理无引用的 R2 对象。
     - 新增依赖 `sharp@0.35.6` 实现服务端内存白名单像素级真遮罩（零落盘、限并发 ≤ 2）：对已人工复核且具备有效坐标的集体审批表，先整块涂白人员明细区再贴回表头与本人行并叠加个人核对水印（个人单页直接叠水印），挂载至教师扫码自助页（`/hr/self`）与登录后「我的」查档接口，严格按本校在册归属隔离。
+    - **未建人事档案学校支持（迁移 `048`，2026-12-16 确认方案 B）**：重建 `hr_archive_page_rows` 允许 `person_uid` 为空、增加 `person_name` 与带密钥 HMAC-SHA256 摘要 `identity_hmac`（绝不存明文身份证号）；客户端未匹配到 `personUid` 时可直接传 `personName` + 18 位 `identityNumber` 绑定（若人事已有同证件号人员则自动关联）；教师在扫码自助页（含 `payrollOnly` 及仅发布档案查验图场景）均可凭姓名 + 18 位身份证号进入「档案查验」查看本人脱敏查验图（本校已调出/离校人员仍拦截）；`/api/client/v1/schools/:schoolUid/hr/roster` 同时兼容 `?includeDeparted=1` 与 `?includeLeft=1`。
   - 正式环境入口 `src/server/main.ts`：配置文件不含机密，机密经 systemd `LoadCredential` 逐个文件读取；库版本落后时必须带 `--migrate` 启动，并先写一份 `VACUUM INTO` 备份。
 
 ---

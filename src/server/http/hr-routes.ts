@@ -662,14 +662,17 @@ export function createHrRouter(
           return
         }
         const { school, accountUid } = access(response)
-        const bound = db.prepare<[string, string], { personUid: string }>(
-          'SELECT person_uid AS personUid FROM auth_person_bindings WHERE account_uid = ? AND school_uid = ?',
-        ).get(accountUid, school.schoolUid)
+        const bound = db.prepare<[string, string], { personUid: string; identityDigest: string }>(`
+          SELECT b.person_uid AS personUid, p.identity_digest AS identityDigest
+          FROM auth_person_bindings b
+          JOIN people_persons p ON p.person_uid = b.person_uid
+          WHERE b.account_uid = ? AND b.school_uid = ?
+        `).get(accountUid, school.schoolUid)
         if (!bound) {
           response.status(404).json({ error: 'not_bound', message: '你的账号还没有和本校人员对应，请联系学校人事办理' })
           return
         }
-        response.json(options.archiveImages.listTeacherPages(school.schoolUid, bound.personUid))
+        response.json(options.archiveImages.listTeacherPages(school.schoolUid, { personUid: bound.personUid, identityDigest: bound.identityDigest }))
       } catch (err) {
         next(err)
       }
@@ -686,8 +689,8 @@ export function createHrRouter(
           response.status(429).json({ error: 'too_many_requests', message: '查图过于频繁，请稍后再试' })
           return
         }
-        const bound = db.prepare<[string, string], { personUid: string; personName: string }>(`
-          SELECT b.person_uid AS personUid, p.name AS personName
+        const bound = db.prepare<[string, string], { personUid: string; personName: string; identityDigest: string }>(`
+          SELECT b.person_uid AS personUid, p.name AS personName, p.identity_digest AS identityDigest
           FROM auth_person_bindings b
           JOIN people_persons p ON p.person_uid = b.person_uid
           WHERE b.account_uid = ? AND b.school_uid = ?
@@ -699,6 +702,7 @@ export function createHrRouter(
         const rendered = await options.archiveImages.renderTeacherMaskedImage({
           schoolUid: school.schoolUid,
           personUid: bound.personUid,
+          identityDigest: bound.identityDigest,
           pageUid: String(request.params.pageUid ?? ''),
           schoolName: school.name,
           personName: bound.personName,
@@ -973,11 +977,14 @@ export function createHrPublicRouter(
         if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
         throw err
       }
-      if (!options.archiveImages || !options.archiveImages.platformEnabled || verified.payrollOnly || !verified.personUid) {
+      if (!options.archiveImages || !options.archiveImages.platformEnabled) {
         response.json({ enabled: false, items: [] })
         return
       }
-      const listed = options.archiveImages.listTeacherPages(school.schoolUid, verified.personUid)
+      const listed = options.archiveImages.listTeacherPages(school.schoolUid, {
+        personUid: verified.personUid || null,
+        identityDigest: verified.identityDigest,
+      })
       response.json(listed)
     } catch (err) {
       next(err)
@@ -1015,17 +1022,14 @@ export function createHrPublicRouter(
         if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
         throw err
       }
-      if (verified.payrollOnly || !verified.personUid) {
-        response.status(403).json({ error: 'forbidden', message: '您的人事档案尚未建档，暂不可查看档案查验图' })
-        return
-      }
-      if (!allow(`hr-pub:archive-mask:${school.schoolUid}:${verified.personUid}`, 12, 60_000)) {
+      if (!allow(`hr-pub:archive-mask:${school.schoolUid}:${verified.personUid || verified.identityDigest}`, 12, 60_000)) {
         response.status(429).json({ error: 'too_many_requests', message: '查看查验图过于频繁，请稍后再试' })
         return
       }
       const rendered = await options.archiveImages.renderTeacherMaskedImage({
         schoolUid: school.schoolUid,
-        personUid: verified.personUid,
+        personUid: verified.personUid || null,
+        identityDigest: verified.identityDigest,
         pageUid: String(request.params.pageUid ?? ''),
         schoolName: verified.schoolName,
         personName: verified.personName,

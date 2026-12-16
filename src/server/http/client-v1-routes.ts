@@ -186,6 +186,7 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
               platformEnabled: settings.platformEnabled,
               schoolEnabled: settings.enabled,
               teacherSelfViewEnabled: settings.teacherSelfViewEnabled,
+              supportsIdentityBinding: archiveImages.supportsIdentityBinding,
               maxBytes: archiveImages.maxBytes,
             }
           })()
@@ -457,7 +458,7 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
         sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可拉取人事主数据')
         return
       }
-      const includeDeparted = String(request.query.includeDeparted ?? '').trim() === '1'
+      const includeDeparted = String(request.query.includeDeparted ?? request.query.includeLeft ?? '').trim() === '1'
       const wantPlainIdentity = String(request.query.includeIdentity ?? '').trim() === '1'
       const canSeePlainIdentity = principal.tier === 'user' && principal.roles.includes('school_hr')
       if (wantPlainIdentity && !canSeePlainIdentity) {

@@ -237,6 +237,18 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
       `).get(school.schoolUid, digest, inputName)
       if (payRow) publishedName = payRow.person_name
     }
+    if (!publishedName && hasPlatformMigration(db, 48)) {
+      const archRow = db.prepare<[string, string, string], { person_name: string }>(`
+        SELECT r.person_name
+        FROM hr_archive_page_rows r
+        JOIN hr_archive_pages p ON p.page_uid = r.page_uid
+        WHERE r.school_uid = ? AND r.identity_hmac = ? AND r.person_name = ?
+          AND r.status = 'active' AND p.status = 'active'
+          AND (p.page_kind = 'personal' OR (p.page_kind = 'collective' AND p.reviewed = 1 AND p.mask_layout_json IS NOT NULL))
+        LIMIT 1
+      `).get(school.schoolUid, digest, inputName)
+      if (archRow) publishedName = archRow.person_name
+    }
     if (!publishedName) {
       throw new Error('姓名与身份证号码不匹配，请核对后重试')
     }

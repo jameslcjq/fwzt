@@ -121,7 +121,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   const app = express()
   app.disable('x-powered-by')
   const archiveImages = !db.readonly && hasMigration.get(47)
-    ? createArchiveImageService(db, now, options.archiveImages ?? { enabled: false })
+    ? createArchiveImageService(db, now, { ...(options.archiveImages ?? { enabled: false }), identityKeys: options.identityKeys })
     : undefined
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
     bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined,

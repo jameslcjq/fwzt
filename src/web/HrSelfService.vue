@@ -171,7 +171,7 @@ onUnmounted(() => {
 })
 
 async function loadSelfArchiveImages() {
-  if (profile.payrollOnly || archiveLoading.value) return
+  if (archiveLoading.value) return
   archiveLoading.value = true
   archiveError.value = ''
   try {
@@ -470,9 +470,8 @@ async function queryProfile() {
     verified.value = true
     if (profile.payrollOnly) {
       void loadSelfPayroll()
-    } else {
-      void loadSelfArchiveImages()
     }
+    void loadSelfArchiveImages()
   } catch {
     error.value = '网络异常，请稍后重试'
   } finally {
@@ -909,7 +908,7 @@ const statusText: Record<ChangeReq['status'], string> = {
           工资查询
           <span v-if="profile.publishedAdjustmentCount > 0" class="self-badge">有变动</span>
         </button>
-        <button v-if="!profile.payrollOnly && archiveImagesEnabled" type="button" :class="{ active: activeTab === 'archiveImages' }" @click="activeTab = 'archiveImages'; void loadSelfArchiveImages()">
+        <button v-if="archiveImagesEnabled" type="button" :class="{ active: activeTab === 'archiveImages' }" @click="activeTab = 'archiveImages'; void loadSelfArchiveImages()">
           档案查验
           <span v-if="archivePages.length > 0" class="self-badge is-ok">{{ archivePages.length }}</span>
         </button>
