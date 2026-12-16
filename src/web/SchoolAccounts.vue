@@ -42,6 +42,27 @@ interface ClientInstance {
   revokedByName: string | null
   activeTokenCount: number
 }
+interface ArchiveImageSettings {
+  platformEnabled: boolean
+  enabled: boolean
+  teacherSelfViewEnabled: boolean
+  updatedAt: number | null
+  updatedByName: string
+}
+interface ArchivePageItem {
+  pageUid: string
+  pageKind: 'collective' | 'personal'
+  title: string
+  docNumber: string
+  effectiveDate: string | null
+  pageNo: number
+  byteSize: number
+  reviewed: boolean
+  status: 'active' | 'revoked'
+  uploadedByName: string
+  createdAt: number
+  rows: { personUid: string; personName: string; status: string }[]
+}
 const clientAppLabels: Record<ClientInstance['appCode'], string> = {
   payroll: '工资及档案 (payroll)',
   canteen: '食堂财务 (canteen)',
@@ -52,6 +73,14 @@ const accounts = ref<Account[]>([])
 const phoneBindingsEnabled = ref(false)
 const clientInstancesEnabled = ref(false)
 const clientInstances = ref<ClientInstance[]>([])
+const archiveImageSettings = reactive<ArchiveImageSettings>({
+  platformEnabled: false,
+  enabled: false,
+  teacherSelfViewEnabled: false,
+  updatedAt: null,
+  updatedByName: '',
+})
+const archivePages = ref<ArchivePageItem[]>([])
 const newClient = reactive<{ appCode: ClientInstance['appCode']; label: string }>({ appCode: 'payroll', label: '' })
 const issuedClientToken = ref<{ instanceUid: string; appCode: ClientInstance['appCode']; label: string; token: string } | null>(null)
 const invoiceMobilePhone = ref('')
@@ -89,6 +118,74 @@ async function load() {
       clientInstances.value = instData.instances as ClientInstance[]
     }
   }
+  if (isRecord(data.archiveImages)) {
+    archiveImageSettings.platformEnabled = data.archiveImages.platformEnabled === true
+    archiveImageSettings.enabled = data.archiveImages.enabled === true
+    archiveImageSettings.teacherSelfViewEnabled = data.archiveImages.teacherSelfViewEnabled === true
+    archiveImageSettings.updatedAt = typeof data.archiveImages.updatedAt === 'number' ? data.archiveImages.updatedAt : null
+    archiveImageSettings.updatedByName = typeof data.archiveImages.updatedByName === 'string' ? data.archiveImages.updatedByName : ''
+  }
+  if (archiveImageSettings.platformEnabled && archiveImageSettings.enabled) {
+    try {
+      const pageData = await schoolRequest(props.schoolUid, 'archive-images/pages?limit=50')
+      if (isRecord(pageData) && Array.isArray(pageData.items)) {
+        archivePages.value = pageData.items as ArchivePageItem[]
+      }
+    } catch {
+      archivePages.value = []
+    }
+  } else {
+    archivePages.value = []
+  }
+}
+
+async function saveArchiveImageSettings(nextEnabled: boolean, nextTeacherSelfView: boolean) {
+  if (busy.value) return
+  const ok = await confirmAction({
+    title: nextEnabled ? '更新本校档案查验图开关？' : '关闭本校档案查验图功能？',
+    message: nextEnabled
+      ? (nextTeacherSelfView
+        ? '开启后：本校授权终端可上传整页压缩查验图，教师在自助查档页可查看经服务端白名单像素遮罩后的本人行。'
+        : '开启后：本校授权终端可上传整页压缩查验图供管理员/财务查验；教师自助查档看图暂保持关闭。')
+      : '关闭后：暂停本校查验图上传、管理员查图及教师自助看图（已上传记录暂不删除，重新开启后恢复）。',
+    confirm: '确认保存',
+    danger: !nextEnabled,
+  })
+  if (!ok) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, 'accounts/archive-image-settings', {
+      method: 'PUT',
+      body: { enabled: nextEnabled, teacherSelfViewEnabled: nextEnabled ? nextTeacherSelfView : false },
+    })
+    notice.value = '档案查验图开关已更新。'
+    await load()
+  })
+}
+
+function openArchivePage(page: ArchivePageItem) {
+  void run(async () => {
+    const data = await schoolRequest(props.schoolUid, `archive-images/pages/${encodeURIComponent(page.pageUid)}/view-url`)
+    if (!isRecord(data) || typeof data.url !== 'string') throw new Error('未能获取查验图访问链接')
+    window.open(data.url, '_blank', 'noopener,noreferrer')
+  })
+}
+
+async function revokeArchivePage(page: ArchivePageItem) {
+  const ok = await confirmAction({
+    title: `撤销档案查验页「${page.title}」？`,
+    message: '撤销后将立即禁止任何查看（含教师自助查档），并在没有其他引用时清理云端压缩图。',
+    confirm: '确认撤销',
+    danger: true,
+  })
+  if (!ok) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, `archive-images/pages/${encodeURIComponent(page.pageUid)}/revoke`, {
+      method: 'POST',
+      body: { reason: '学校管理员撤销' },
+    })
+    notice.value = `已撤销「${page.title}」。`
+    await load()
+  })
 }
 
 function formatDateTime(ts: number | null): string {
@@ -395,6 +492,100 @@ onMounted(() => { void run(load) })
           </tr>
           <tr v-if="!clientInstances.length">
             <td colspan="6">暂未签发桌面客户端接入实例；在上方选择客户端并填好终端备注后点“签发接入令牌”。</td>
+          </tr>
+        </tbody>
+      </table></div>
+    </section>
+
+    <section v-if="archiveImageSettings.platformEnabled" class="client-board" aria-label="档案查验图设置">
+      <div class="board-head">
+        <strong>档案查验图（云端查档）</strong>
+        <span class="hint">按学校粒度开启私有云端查验图；管理员/财务走短时签名链接直看完整压缩页，教师自助仅返回服务端白名单像素遮罩后的本人行。</span>
+      </div>
+      <div class="split-rows">
+        <div class="split-row">
+          <div class="split-meta">
+            <div class="split-title-line">
+              <span class="split-title">本校档案查验图总开关</span>
+              <span class="mode-badge" :class="{ separated: archiveImageSettings.enabled }">
+                {{ archiveImageSettings.enabled ? '已开启' : '未开启' }}
+              </span>
+            </div>
+            <p class="hint">开启后允许授权客户端上传 ≤1MB 整页压缩查验图并供本校财务/人事/管理员远程查验。</p>
+          </div>
+          <div class="split-segment" role="group" aria-label="本校档案查验图总开关">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: !archiveImageSettings.enabled }"
+              :disabled="busy"
+              @click="saveArchiveImageSettings(false, false)"
+            >关闭</button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: archiveImageSettings.enabled }"
+              :disabled="busy"
+              @click="saveArchiveImageSettings(true, archiveImageSettings.teacherSelfViewEnabled)"
+            >开启</button>
+          </div>
+        </div>
+        <div v-if="archiveImageSettings.enabled" class="split-row">
+          <div class="split-meta">
+            <div class="split-title-line">
+              <span class="split-title">教师自助查档看图（白名单像素遮罩）</span>
+              <span class="mode-badge" :class="{ separated: archiveImageSettings.teacherSelfViewEnabled }">
+                {{ archiveImageSettings.teacherSelfViewEnabled ? '已开放' : '仅管理端' }}
+              </span>
+            </div>
+            <p class="hint">仅对已人工复核且具备行坐标的页生效；中台内存涂白其他人员行后叠加水印直出。</p>
+          </div>
+          <div class="split-segment" role="group" aria-label="教师自助查档看图开关">
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: !archiveImageSettings.teacherSelfViewEnabled }"
+              :disabled="busy"
+              @click="saveArchiveImageSettings(true, false)"
+            >暂不开放</button>
+            <button
+              type="button"
+              class="seg-btn"
+              :class="{ active: archiveImageSettings.teacherSelfViewEnabled }"
+              :disabled="busy"
+              @click="saveArchiveImageSettings(true, true)"
+            >开放教师查档</button>
+          </div>
+        </div>
+      </div>
+      <div v-if="archiveImageSettings.enabled" class="ui-table-wrap"><table>
+        <thead>
+          <tr>
+            <th scope="col">档案标题</th>
+            <th scope="col">类型</th>
+            <th scope="col">文号 / 日期</th>
+            <th scope="col">复核与绑定</th>
+            <th scope="col">操作</th>
+          </tr>
+        </thead>
+        <tbody>
+          <tr v-for="page in archivePages" :key="page.pageUid">
+            <th scope="row">{{ page.title }} <span class="hint">第{{ page.pageNo }}页</span></th>
+            <td>{{ page.pageKind === 'collective' ? '集体审批表' : '个人单页' }}</td>
+            <td>{{ page.docNumber || '—' }} <span v-if="page.effectiveDate" class="hint">({{ page.effectiveDate }})</span></td>
+            <td>
+              <span class="mode-badge" :class="{ separated: page.reviewed }">
+                {{ page.reviewed ? '已复核' : '待复核' }}
+              </span>
+              <span class="hint"> 绑定 {{ page.rows.filter(r => r.status === 'active').length }} 人</span>
+            </td>
+            <td class="row-actions">
+              <ElButton size="small" text type="primary" :disabled="busy" @click="openArchivePage(page)">查看完整页</ElButton>
+              <ElButton size="small" text type="danger" :disabled="busy" @click="revokeArchivePage(page)">撤销</ElButton>
+            </td>
+          </tr>
+          <tr v-if="!archivePages.length">
+            <td colspan="5">本校尚未上传档案查验图；可通过已授权的「工资及档案」桌面端上传。</td>
           </tr>
         </tbody>
       </table></div>

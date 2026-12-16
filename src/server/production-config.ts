@@ -17,7 +17,21 @@ export const credentialNames = {
   invoiceWebBridgeSecret: 'invoice-web-bridge-secret',
   wechatAppSecret: 'wechat-app-secret',
   shulianyunAppCode: 'shulianyun-app-code',
+  r2AccessKeyId: 'r2-access-key-id',
+  r2SecretAccessKey: 'r2-secret-access-key',
+  r2SigningSecret: 'r2-signing-secret',
 } as const
+
+export interface ArchiveImagesConfig {
+  enabled: boolean
+  accountId: string
+  bucket: string
+  imageBaseUrl: string
+  maxBytes: number
+  uploadTtlSeconds: number
+  viewTtlSeconds: number
+  maxMaskConcurrency: number
+}
 
 export interface ProductionConfig {
   regionUid: string
@@ -34,6 +48,7 @@ export interface ProductionConfig {
   fund: { enabled: boolean; publicBaseUrl: string | null; schoolTokenSecret: boolean }
   invoices: { enabled: boolean; database: string; attachmentDir: string; wechatAppId: string | null; verifyOnCapture: boolean } | null
   licensing: { enforcement: boolean; claimKeys: Record<string, string>; adminUrl: string | null }
+  archiveImages: ArchiveImagesConfig | null
 }
 
 type Json = Record<string, unknown>
@@ -69,7 +84,7 @@ function integer(value: unknown, where: string, min: number, max: number): numbe
 export function parseProductionConfig(textValue: string): ProductionConfig {
   let raw: unknown
   try { raw = JSON.parse(textValue) } catch { throw new ConfigError('The configuration file is not valid JSON') }
-  const root = only(raw, 'config', ['regionUid', 'trustedOrigin', 'listen', 'database', 'webDirectory', 'attachmentDir', 'sessionTtlHours', 'backup', 'bureau', 'hr', 'travel', 'fund', 'invoices', 'licensing'])
+  const root = only(raw, 'config', ['regionUid', 'trustedOrigin', 'listen', 'database', 'webDirectory', 'attachmentDir', 'sessionTtlHours', 'backup', 'bureau', 'hr', 'travel', 'fund', 'invoices', 'licensing', 'archiveImages'])
   const listen = only(root.listen, 'listen', ['host', 'port'])
   const host = text(listen.host, 'listen.host')
   // The platform sits behind the reverse proxy that terminates TLS; it must not listen on a public address itself.
@@ -81,6 +96,48 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
   const fund = only(root.fund ?? {}, 'fund', ['enabled', 'publicBaseUrl', 'schoolTokenSecret'])
   const invoices = root.invoices === undefined || root.invoices === null ? null : only(root.invoices, 'invoices', ['enabled', 'database', 'attachmentDir', 'wechatAppId', 'verifyOnCapture'])
   const licensing = only(root.licensing ?? {}, 'licensing', ['enforcement', 'claimKeys', 'adminUrl'])
+  const rawArchiveImages = root.archiveImages === undefined || root.archiveImages === null
+    ? null
+    : only(root.archiveImages, 'archiveImages', ['enabled', 'accountId', 'bucket', 'imageBaseUrl', 'maxBytes', 'uploadTtlSeconds', 'viewTtlSeconds', 'maxMaskConcurrency'])
+  let archiveImages: ArchiveImagesConfig | null = null
+  if (rawArchiveImages) {
+    const enabled = flag(rawArchiveImages.enabled, 'archiveImages.enabled', false)
+    if (enabled) {
+      const accountId = text(rawArchiveImages.accountId, 'archiveImages.accountId').trim()
+      if (!/^[a-f0-9]{16,64}$/i.test(accountId)) {
+        throw new ConfigError('archiveImages.accountId must be a valid Cloudflare account ID')
+      }
+      const bucket = text(rawArchiveImages.bucket, 'archiveImages.bucket').trim()
+      if (!/^[a-z0-9][a-z0-9-]{1,61}[a-z0-9]$/.test(bucket)) {
+        throw new ConfigError('archiveImages.bucket must be a valid R2 bucket name')
+      }
+      const rawBaseUrl = text(rawArchiveImages.imageBaseUrl, 'archiveImages.imageBaseUrl').trim().replace(/\/+$/, '')
+      if (!URL.canParse(rawBaseUrl) || new URL(rawBaseUrl).protocol !== 'https:') {
+        throw new ConfigError('archiveImages.imageBaseUrl must be a valid https:// URL')
+      }
+      archiveImages = {
+        enabled: true,
+        accountId,
+        bucket,
+        imageBaseUrl: rawBaseUrl,
+        maxBytes: integer(rawArchiveImages.maxBytes ?? 1_048_576, 'archiveImages.maxBytes', 65_536, 5_242_880),
+        uploadTtlSeconds: integer(rawArchiveImages.uploadTtlSeconds ?? 300, 'archiveImages.uploadTtlSeconds', 60, 900),
+        viewTtlSeconds: integer(rawArchiveImages.viewTtlSeconds ?? 180, 'archiveImages.viewTtlSeconds', 30, 300),
+        maxMaskConcurrency: integer(rawArchiveImages.maxMaskConcurrency ?? 2, 'archiveImages.maxMaskConcurrency', 1, 4),
+      }
+    } else {
+      archiveImages = {
+        enabled: false,
+        accountId: typeof rawArchiveImages.accountId === 'string' ? rawArchiveImages.accountId.trim() : '',
+        bucket: typeof rawArchiveImages.bucket === 'string' ? rawArchiveImages.bucket.trim() : '',
+        imageBaseUrl: typeof rawArchiveImages.imageBaseUrl === 'string' ? rawArchiveImages.imageBaseUrl.trim().replace(/\/+$/, '') : '',
+        maxBytes: 1_048_576,
+        uploadTtlSeconds: 300,
+        viewTtlSeconds: 180,
+        maxMaskConcurrency: 2,
+      }
+    }
+  }
   const licenseAdminUrl = licensing.adminUrl === undefined
     ? '/api/license/admin/center'
     : licensing.adminUrl === null
@@ -115,6 +172,7 @@ export function parseProductionConfig(textValue: string): ProductionConfig {
       wechatAppId: invoices.wechatAppId === undefined || invoices.wechatAppId === null ? null : text(invoices.wechatAppId, 'invoices.wechatAppId'),
       verifyOnCapture: flag(invoices.verifyOnCapture, 'invoices.verifyOnCapture') },
     licensing: { enforcement: flag(licensing.enforcement, 'licensing.enforcement'), claimKeys: claimKeys as Record<string, string>, adminUrl: licenseAdminUrl },
+    archiveImages,
   }
   if (config.backup && resolve(config.backup.directory) === resolve(config.database, '..')) throw new ConfigError('backup.directory must not be the database directory')
   if (config.travel.integration && !config.travel.enabled) throw new ConfigError('travel.integration needs travel.enabled')
@@ -169,6 +227,7 @@ export interface ProductionSecrets {
   fundApiToken?: string
   fundSchoolTokenSecret?: string
   invoice?: { sessionSecret: string; desktopToken: string; webBridgeSecret: string; wechatAppSecret?: string; shulianyunAppCode?: string }
+  archiveImages?: { accessKeyId: string; secretAccessKey: string; signingSecret: string }
 }
 
 // Only the secrets the enabled features need are read, and each of them must exist.
@@ -186,6 +245,13 @@ export function readProductionSecrets(config: ProductionConfig, credentialsDirec
       webBridgeSecret: readCredential(credentialsDirectory, credentialNames.invoiceWebBridgeSecret, true),
       wechatAppSecret: readCredential(credentialsDirectory, credentialNames.wechatAppSecret, false),
       shulianyunAppCode: readCredential(credentialsDirectory, credentialNames.shulianyunAppCode, false),
+    }
+  }
+  if (config.archiveImages?.enabled) {
+    secrets.archiveImages = {
+      accessKeyId: readCredential(credentialsDirectory, credentialNames.r2AccessKeyId, true),
+      secretAccessKey: readCredential(credentialsDirectory, credentialNames.r2SecretAccessKey, true),
+      signingSecret: readCredential(credentialsDirectory, credentialNames.r2SigningSecret, true),
     }
   }
   return secrets

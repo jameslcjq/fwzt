@@ -43,7 +43,7 @@ export async function request(app: RequestListener, method: string, path: string
     const type = fields.get('content-type')
     const responseBody = type === 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' ? payload
       : type?.startsWith('application/json') ? JSON.parse(payload.toString('utf8')) : payload.toString('utf8') || undefined
-    return { status: Number(status.split(' ')[1]), headers: fields, body: responseBody }
+    return { status: Number(status.split(' ')[1]), headers: fields, body: responseBody, raw: payload }
   } finally {
     clearTimeout(timeout)
     connection.destroy()

@@ -1,5 +1,6 @@
 import express, { type ErrorRequestHandler, type Request, type RequestHandler, type Response } from 'express'
 import { createDirectory, DirectoryError, type Authority } from '../admin/directory.js'
+import { ArchiveImageError, type ArchiveImageService } from '../archive-images/service.js'
 import { ClientGatewayError, createClientGateway } from '../client/gateway.js'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
@@ -8,7 +9,12 @@ import { mountStatRoutes } from './stats-routes.js'
 // 本校账号 (2026-11-18): a school's own administrator manages the accounts of that school — adds people, changes their
 // school posts, resets passwords, disables accounts. An account that also holds a post elsewhere (another school, the
 // bureau, the platform) is shown but left to the bureau or platform administrator. Needs migration 027.
-export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOptions, invoiceDb?: PlatformDatabase) {
+export function createSchoolAccountRouter(
+  db: PlatformDatabase,
+  options: GateOptions,
+  invoiceDb?: PlatformDatabase,
+  archiveImages?: ArchiveImageService,
+) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const directory = createDirectory(db, options.now)
@@ -27,6 +33,8 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
     try { response.json(await work(request, response) ?? { ok: true }) } catch (error) {
       if (error instanceof DirectoryError || error instanceof ClientGatewayError) {
         response.status(status[error.code]).json({ error: error.code, message: error.message })
+      } else if (error instanceof ArchiveImageError) {
+        response.status(error.statusCode).json({ error: error.code, message: error.message })
       } else next(error)
     }
   }
@@ -61,7 +69,35 @@ export function createSchoolAccountRouter(db: PlatformDatabase, options: GateOpt
       financeSeparation: directory.financeSeparationStatus(schoolUid),
       phoneBindingsEnabled,
       clientInstancesEnabled,
+      archiveImages: archiveImages
+        ? archiveImages.getSchoolSettings(schoolUid)
+        : { platformEnabled: false, enabled: false, teacherSelfViewEnabled: false, updatedAt: null, updatedByName: '' },
     }
+  }))
+  router.get('/archive-image-settings', admin, handle((_request, response) => {
+    const schoolUid = access(response).school.schoolUid
+    if (!archiveImages || !archiveImages.platformEnabled) {
+      throw new ArchiveImageError('archive_images_disabled', '平台未开启档案查验图功能', 404)
+    }
+    return archiveImages.getSchoolSettings(schoolUid)
+  }))
+  router.put('/archive-image-settings', adminWrite, json, handle((request, response) => {
+    const schoolUid = access(response).school.schoolUid
+    if (!archiveImages || !archiveImages.platformEnabled) {
+      throw new ArchiveImageError('archive_images_disabled', '平台未开启档案查验图功能', 404)
+    }
+    const input = body(request)
+    if (typeof input.enabled !== 'boolean') {
+      throw new DirectoryError('invalid', '请提供有效的开关状态（enabled）')
+    }
+    if (input.teacherSelfViewEnabled !== undefined && typeof input.teacherSelfViewEnabled !== 'boolean') {
+      throw new DirectoryError('invalid', '请提供有效的教师自助看图开关（teacherSelfViewEnabled）')
+    }
+    return archiveImages.updateSchoolSettings(
+      schoolUid,
+      { enabled: input.enabled, teacherSelfViewEnabled: input.teacherSelfViewEnabled },
+      actor(response),
+    )
   }))
   if (clientGateway) {
     router.get('/client-instances', admin, handle((_request, response) => ({

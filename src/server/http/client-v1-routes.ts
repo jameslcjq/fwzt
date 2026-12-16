@@ -1,6 +1,12 @@
 import { randomUUID } from 'node:crypto'
 import express from 'express'
 import { createLookups } from '../admin/lookups.js'
+import {
+  ArchiveImageError,
+  type ArchiveImageService,
+  type RegisterArchivePageInput,
+  type UpdateArchivePageInput,
+} from '../archive-images/service.js'
 import { clientAppModule } from '../client/gateway.js'
 import { hasPlatformMigration } from '../database.js'
 import { decryptIdentityNumber } from '../people/identity-cipher.js'
@@ -27,6 +33,7 @@ import {
 export interface ClientV1RouterOptions extends ClientGateOptions {
   userTokenTtlMs?: number
   identityKeys?: PersonKeys
+  archiveImages?: ArchiveImageService
 }
 
 const asOfPattern = /^\d{4}-\d{2}(?:-\d{2})?$/
@@ -64,7 +71,35 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
   const hasHrTables = hasPlatformMigration(db, 9)
   const hasHrEventAcks = hasPlatformMigration(db, 46)
   const json = express.json({ limit: '64kb', inflate: false })
+  const archiveJson = express.json({ limit: '256kb', inflate: false })
   const userTokenTtlMs = options.userTokenTtlMs ?? 12 * 3_600_000
+  const archiveImages = options.archiveImages
+
+  // Per-principal sliding-window rate limiter for R2 presign & Worker view URL issuance (spec §6.2).
+  const rateBuckets = new Map<string, number[]>()
+  const checkArchiveRate = (key: string, maxRequests: number, windowMs: number, response: express.Response): boolean => {
+    const ts = now()
+    const stamps = (rateBuckets.get(key) ?? []).filter(t => ts - t < windowMs)
+    if (stamps.length >= maxRequests) {
+      sendClientError(response, now, 429, 'rate_limited', '请求过于频繁，请稍后再试', true)
+      return false
+    }
+    stamps.push(ts)
+    rateBuckets.set(key, stamps)
+    if (rateBuckets.size > 4096) {
+      const oldest = rateBuckets.keys().next().value
+      if (oldest !== undefined) rateBuckets.delete(oldest)
+    }
+    return true
+  }
+
+  const handleArchiveError = (error: unknown, response: express.Response, next: express.NextFunction): void => {
+    if (error instanceof ArchiveImageError) {
+      sendClientError(response, now, error.statusCode, error.code, error.message, error.statusCode >= 500)
+      return
+    }
+    next(error)
+  }
 
   const latestRecordStmt = hasHrTables
     ? db.prepare<[string, string, string], {
@@ -140,6 +175,17 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
         hrRoster: hasHrTables && principal.appCode === 'payroll',
         hrChanges: hasHrTables && principal.appCode === 'payroll',
         hrEventAcks: hasHrEventAcks && principal.appCode === 'payroll',
+        archiveImages: principal.appCode === 'payroll' && archiveImages
+          ? (() => {
+            const settings = archiveImages.getSchoolSettings(principal.schoolUid)
+            return {
+              platformEnabled: settings.platformEnabled,
+              schoolEnabled: settings.enabled,
+              teacherSelfViewEnabled: settings.teacherSelfViewEnabled,
+              maxBytes: archiveImages.maxBytes,
+            }
+          })()
+          : { platformEnabled: false, schoolEnabled: false, teacherSelfViewEnabled: false, maxBytes: 0 },
       },
     }, now)
   })
@@ -573,6 +619,198 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
       },
     )
   }
+
+  // Section 6: Optional archive inspection image upload, registration, coordinate updates, revocation & admin viewing.
+  // Always mounted so disabled instances deterministically return 404 archive_images_disabled (spec §6.1).
+  const archiveRoles = ['school_hr', 'school_finance', 'school_admin'] as const
+  const requireArchiveEnabled = (response: express.Response): ArchiveImageService | null => {
+    if (!archiveImages || !archiveImages.platformEnabled) {
+      sendClientError(response, now, 404, 'archive_images_disabled', '平台未开启档案查验图功能')
+      return null
+    }
+    return archiveImages
+  }
+
+  router.get(
+    '/schools/:schoolUid/archive-images/check',
+    gate.requireClient({ tier: 'any' }),
+    async (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        const cloudSha256 = typeof request.query.cloudSha256 === 'string' ? request.query.cloudSha256 : ''
+        const result = await svc.checkHash(ctx.principal.schoolUid, cloudSha256)
+        sendClientOk(response, result, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.post(
+    '/schools/:schoolUid/archive-images/upload-url',
+    json,
+    gate.requireClient({ tier: 'user', roles: archiveRoles, write: true }),
+    async (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        if (!checkArchiveRate(`upload:${ctx.principal.schoolUid}:${ctx.principal.accountUid}`, 60, 60_000, response)) return
+        const body = (request.body ?? {}) as Record<string, unknown>
+        const result = await svc.createUploadGrant(ctx.principal.schoolUid, {
+          cloudSha256: typeof body.cloudSha256 === 'string' ? body.cloudSha256 : '',
+          contentLength: typeof body.contentLength === 'number' ? body.contentLength : -1,
+          contentType: typeof body.contentType === 'string' ? body.contentType : 'image/jpeg',
+        })
+        sendClientOk(response, result, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.post(
+    '/schools/:schoolUid/archive-images/pages',
+    archiveJson,
+    gate.requireClient({ tier: 'user', roles: archiveRoles, write: true, requireIdempotency: true }),
+    async (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        const page = await svc.registerPage(
+          ctx.principal.schoolUid,
+          (request.body ?? {}) as RegisterArchivePageInput,
+          {
+            accountUid: ctx.principal.accountUid,
+            instanceUid: ctx.principal.instanceUid,
+            name: ctx.principal.displayName ?? ctx.principal.loginName ?? '客户端经办人',
+          },
+        )
+        sendClientOk(response, { page }, now, 201)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.get(
+    '/schools/:schoolUid/archive-images/pages',
+    gate.requireClient({ tier: 'any' }),
+    (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        const personUid = typeof request.query.personUid === 'string' && request.query.personUid.trim()
+          ? request.query.personUid.trim()
+          : undefined
+        const includeRevoked = String(request.query.includeRevoked ?? '').trim() === '1'
+        const limit = typeof request.query.limit === 'string' && /^\d+$/.test(request.query.limit) ? Number(request.query.limit) : 50
+        const offset = typeof request.query.offset === 'string' && /^\d+$/.test(request.query.offset) ? Number(request.query.offset) : 0
+        const result = svc.listSchoolPages(ctx.principal.schoolUid, { personUid, includeRevoked, limit, offset })
+        sendClientOk(response, result, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.patch(
+    '/schools/:schoolUid/archive-images/pages/:pageUid',
+    archiveJson,
+    gate.requireClient({ tier: 'user', roles: archiveRoles, write: true }),
+    (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        const page = svc.updatePage(
+          ctx.principal.schoolUid,
+          String(request.params.pageUid ?? ''),
+          (request.body ?? {}) as UpdateArchivePageInput,
+        )
+        sendClientOk(response, { page }, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.post(
+    '/schools/:schoolUid/archive-images/pages/:pageUid/revoke',
+    json,
+    gate.requireClient({ tier: 'user', roles: archiveRoles, write: true, requireIdempotency: true }),
+    async (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        const body = (request.body ?? {}) as Record<string, unknown>
+        const reason = typeof body.reason === 'string' ? body.reason : ''
+        const result = await svc.revokePage(
+          ctx.principal.schoolUid,
+          String(request.params.pageUid ?? ''),
+          reason,
+          {
+            accountUid: ctx.principal.accountUid,
+            instanceUid: ctx.principal.instanceUid,
+            name: ctx.principal.displayName ?? ctx.principal.loginName ?? '客户端经办人',
+          },
+        )
+        sendClientOk(response, result, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
+
+  router.get(
+    '/schools/:schoolUid/archive-images/pages/:pageUid/view-url',
+    gate.requireClient({ tier: 'user', roles: archiveRoles }),
+    (request, response, next) => {
+      try {
+        const ctx = clientContextOf(response)
+        if (ctx.principal.appCode !== 'payroll') {
+          sendClientError(response, now, 403, 'app_not_allowed', '仅工资及档案客户端（payroll）可使用档案查验图接口')
+          return
+        }
+        const svc = requireArchiveEnabled(response)
+        if (!svc) return
+        if (!checkArchiveRate(`view:${ctx.principal.schoolUid}:${ctx.principal.accountUid}`, 60, 60_000, response)) return
+        const grant = svc.issueAdminViewUrl(ctx.principal.schoolUid, String(request.params.pageUid ?? ''))
+        sendClientOk(response, grant, now)
+      } catch (error) {
+        handleArchiveError(error, response, next)
+      }
+    },
+  )
 
   router.use(gate.errorHandler)
   return router

@@ -26,6 +26,10 @@ LoadCredential=invoice-desktop-token:/etc/platform/credentials/invoice-desktop-t
 LoadCredential=invoice-web-bridge-secret:/etc/platform/credentials/invoice-web-bridge-secret
 #LoadCredential=wechat-app-secret:/etc/platform/credentials/wechat-app-secret
 #LoadCredential=shulianyun-app-code:/etc/platform/credentials/shulianyun-app-code
+# Uncomment only if archiveImages.enabled is set to true in platform.json:
+#LoadCredential=r2-access-key-id:/etc/platform/credentials/r2-access-key-id
+#LoadCredential=r2-secret-access-key:/etc/platform/credentials/r2-secret-access-key
+#LoadCredential=r2-signing-secret:/etc/platform/credentials/r2-signing-secret
 Restart=on-failure
 RestartSec=5
 # Database, backups and invoice attachments are the only places the service writes.

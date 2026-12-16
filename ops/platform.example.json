@@ -39,5 +39,11 @@
   "licensing": {
     "enforcement": false,
     "claimKeys": {}
+  },
+  "archiveImages": {
+    "enabled": false,
+    "accountId": "",
+    "bucket": "payroll-archive-media",
+    "imageBaseUrl": "https://archive-img.yunbg.vip"
   }
 }

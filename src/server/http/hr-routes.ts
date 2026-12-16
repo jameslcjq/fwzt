@@ -1,4 +1,5 @@
 import { mountAttachmentRoutes } from './attachment-routes.js'
+import { ArchiveImageError, type ArchiveImageService } from '../archive-images/service.js'
 import { createCustomFields } from '../people/custom-fields.js'
 import { BindingError, createPersonBindings } from '../people/person-bindings.js'
 import express, { type ErrorRequestHandler, type Request, type Response } from 'express'
@@ -32,7 +33,8 @@ import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-
 const handleError: ErrorRequestHandler = (error: unknown, _request, response, next) => {
   if (response.headersSent) { next(error); return }
   const type = error && typeof error === 'object' && 'type' in error ? error.type : undefined
-  if (error instanceof AssessmentFinalizedError) response.status(409).json({ error: 'finalized', message: error.message })
+  if (error instanceof ArchiveImageError) response.status(error.statusCode).json({ error: error.code, message: error.message })
+  else if (error instanceof AssessmentFinalizedError) response.status(409).json({ error: 'finalized', message: error.message })
   else if (error instanceof ProfileConflictError || error instanceof AssessmentConflictError) response.status(409).json({ error: 'conflict', message: error.message })
   else if (type === 'entity.too.large') response.status(413).json({ error: 'body_too_large' })
   else if (type === 'entity.parse.failed') response.status(400).json({ error: 'invalid_body' })
@@ -42,7 +44,10 @@ const handleError: ErrorRequestHandler = (error: unknown, _request, response, ne
 
 const maskIdentity = (value: unknown) => typeof value === 'string' && value.length === 18 ? value.slice(0, 3) + '*'.repeat(11) + value.slice(-4) : null
 
-export function createHrRouter(db: PlatformDatabase, options: GateOptions & { identityKeys?: PersonKeys; attachmentDir?: string }) {
+export function createHrRouter(
+  db: PlatformDatabase,
+  options: GateOptions & { identityKeys?: PersonKeys; attachmentDir?: string; archiveImages?: ArchiveImageService },
+) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
   const publications = createPayrollPublications(db)
@@ -588,6 +593,126 @@ export function createHrRouter(db: PlatformDatabase, options: GateOptions & { id
     } catch (error) { next(error) }
   })
 
+  // Section 6: School web archive inspection pages (admin/finance/HR full-page Worker links + bound teacher masked view).
+  const webArchiveAllow = createRateLimiter(options.now)
+  const archiveViewRoles = ['school_admin', 'school_finance', 'school_hr'] as const
+  const archiveSelfRoles = ['teacher', 'school_hr', 'school_admin', 'school_academic', 'school_finance', 'school_travel', 'school_invoice', 'school_cashier', 'school_ledger', 'approver'] as const
+
+  router.get('/archive-images/pages', gate.requireSchool(archiveViewRoles, 'hr'), (request, response, next) => {
+    try {
+      if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+        response.status(404).json({ error: 'archive_images_disabled', message: '平台未开启档案查验图功能' })
+        return
+      }
+      const { school } = access(response)
+      const personUid = typeof request.query.personUid === 'string' && request.query.personUid.trim()
+        ? request.query.personUid.trim()
+        : undefined
+      const includeRevoked = String(request.query.includeRevoked ?? '').trim() === '1'
+      const limit = typeof request.query.limit === 'string' && /^\d+$/.test(request.query.limit) ? Number(request.query.limit) : 50
+      const offset = typeof request.query.offset === 'string' && /^\d+$/.test(request.query.offset) ? Number(request.query.offset) : 0
+      response.json(options.archiveImages.listSchoolPages(school.schoolUid, { personUid, includeRevoked, limit, offset }))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.get('/archive-images/pages/:pageUid/view-url', gate.requireSchool(archiveViewRoles, 'hr'), (request, response, next) => {
+    try {
+      if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+        response.status(404).json({ error: 'archive_images_disabled', message: '平台未开启档案查验图功能' })
+        return
+      }
+      const { school, accountUid } = access(response)
+      if (!webArchiveAllow(`web-archive-view:${school.schoolUid}:${accountUid}`, 60, 60_000)) {
+        response.status(429).json({ error: 'too_many_requests', message: '查图过于频繁，请稍后再试' })
+        return
+      }
+      response.json(options.archiveImages.issueAdminViewUrl(school.schoolUid, String(request.params.pageUid ?? '')))
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  router.post('/archive-images/pages/:pageUid/revoke', gate.requireSchool(archiveViewRoles, 'hr', true), requireJson, express.json({ limit: '4kb', inflate: false }), async (request, response, next) => {
+    try {
+      if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+        response.status(404).json({ error: 'archive_images_disabled', message: '平台未开启档案查验图功能' })
+        return
+      }
+      const { school, accountUid, accountName } = access(response)
+      const reason = typeof request.body?.reason === 'string' ? request.body.reason : ''
+      const result = await options.archiveImages.revokePage(
+        school.schoolUid,
+        String(request.params.pageUid ?? ''),
+        reason,
+        { accountUid, name: accountName },
+      )
+      response.json(result)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  if (hasPlatformMigration(db, 26)) {
+    router.get('/my/archive-images', gate.requireSchool(archiveSelfRoles, 'hr'), (_request, response, next) => {
+      try {
+        if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+          response.json({ enabled: false, items: [] })
+          return
+        }
+        const { school, accountUid } = access(response)
+        const bound = db.prepare<[string, string], { personUid: string }>(
+          'SELECT person_uid AS personUid FROM auth_person_bindings WHERE account_uid = ? AND school_uid = ?',
+        ).get(accountUid, school.schoolUid)
+        if (!bound) {
+          response.status(404).json({ error: 'not_bound', message: '你的账号还没有和本校人员对应，请联系学校人事办理' })
+          return
+        }
+        response.json(options.archiveImages.listTeacherPages(school.schoolUid, bound.personUid))
+      } catch (err) {
+        next(err)
+      }
+    })
+
+    router.get('/my/archive-images/:pageUid/image', gate.requireSchool(archiveSelfRoles, 'hr'), async (request, response, next) => {
+      try {
+        if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+          response.status(404).json({ error: 'archive_images_disabled', message: '平台未开启档案查验图功能' })
+          return
+        }
+        const { school, accountUid } = access(response)
+        if (!webArchiveAllow(`my-archive-mask:${school.schoolUid}:${accountUid}`, 20, 60_000)) {
+          response.status(429).json({ error: 'too_many_requests', message: '查图过于频繁，请稍后再试' })
+          return
+        }
+        const bound = db.prepare<[string, string], { personUid: string; personName: string }>(`
+          SELECT b.person_uid AS personUid, p.name AS personName
+          FROM auth_person_bindings b
+          JOIN people_persons p ON p.person_uid = b.person_uid
+          WHERE b.account_uid = ? AND b.school_uid = ?
+        `).get(accountUid, school.schoolUid)
+        if (!bound) {
+          response.status(404).json({ error: 'not_bound', message: '你的账号还没有和本校人员对应，请联系学校人事办理' })
+          return
+        }
+        const rendered = await options.archiveImages.renderTeacherMaskedImage({
+          schoolUid: school.schoolUid,
+          personUid: bound.personUid,
+          pageUid: String(request.params.pageUid ?? ''),
+          schoolName: school.name,
+          personName: bound.personName,
+        })
+        response.set('Cache-Control', 'private, no-store')
+        response.set('X-Content-Type-Options', 'nosniff')
+        response.set('Content-Disposition', 'inline')
+        response.type(rendered.contentType).send(rendered.buffer)
+      } catch (err) {
+        next(err)
+      }
+    })
+  }
+
   router.use(handleError)
   return router
 }
@@ -621,7 +746,10 @@ function createRateLimiter(now: () => number, maxKeys = 4096) {
   }
 }
 
-export function createHrPublicRouter(db: PlatformDatabase, options: { now: () => number; identityKeys?: PersonKeys; licenseEnforcement?: boolean }) {
+export function createHrPublicRouter(
+  db: PlatformDatabase,
+  options: { now: () => number; identityKeys?: PersonKeys; licenseEnforcement?: boolean; archiveImages?: ArchiveImageService },
+) {
   const router = express.Router()
   const selfService = createHrSelfService(db, { now: options.now, keys: options.identityKeys })
   const allow = createRateLimiter(options.now)
@@ -816,6 +944,99 @@ export function createHrPublicRouter(db: PlatformDatabase, options: { now: () =>
       ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedAdjustments(school.schoolUid, verified.identityDigest)
       : []
     response.json({ schoolName: verified.schoolName, personName: verified.personName, periods, adjustments })
+  })
+
+  // Teacher self-service archive inspection pages list (spec §6.3): requires Name + full 18-digit ID.
+  router.post('/archive-images', express.json({ limit: '16kb', inflate: false }), (request, response, next) => {
+    try {
+      response.set('Cache-Control', 'no-store')
+      if (!checkClientRate(request, response)) return
+      const body = request.body as { slug?: unknown; name?: unknown; identity?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      const slug = typeof body.slug === 'string' ? body.slug : ''
+      const school = selfService.schoolBySlug(slug)
+      if (!school || !eligibleRead(school.schoolUid)) {
+        response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块未开通' })
+        return
+      }
+      if (!checkSchoolRate(school.schoolUid, response)) return
+      if (!checkPersonLock(school.schoolUid, body.name, response)) return
+      if (!options.identityKeys) {
+        response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥，暂不支持查档' })
+        return
+      }
+      let verified: ReturnType<typeof selfService.verifyTeacher>
+      try {
+        verified = selfService.verifyTeacher(slug, body.name, body.identity)
+        clearPersonFailure(school.schoolUid, body.name)
+      } catch (err) {
+        if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+        throw err
+      }
+      if (!options.archiveImages || !options.archiveImages.platformEnabled || verified.payrollOnly || !verified.personUid) {
+        response.json({ enabled: false, items: [] })
+        return
+      }
+      const listed = options.archiveImages.listTeacherPages(school.schoolUid, verified.personUid)
+      response.json(listed)
+    } catch (err) {
+      next(err)
+    }
+  })
+
+  // Teacher self-service in-memory whitelist pixel-masked JPEG stream (spec §6.3).
+  router.post('/archive-images/:pageUid/image', express.json({ limit: '16kb', inflate: false }), async (request, response, next) => {
+    try {
+      response.set('Cache-Control', 'private, no-store')
+      if (!checkClientRate(request, response)) return
+      if (!options.archiveImages || !options.archiveImages.platformEnabled) {
+        response.status(404).json({ error: 'archive_images_disabled', message: '平台未开启档案查验图功能' })
+        return
+      }
+      const body = request.body as { slug?: unknown; name?: unknown; identity?: unknown } | null
+      if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+      const slug = typeof body.slug === 'string' ? body.slug : ''
+      const school = selfService.schoolBySlug(slug)
+      if (!school || !eligibleRead(school.schoolUid)) {
+        response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块未开通' })
+        return
+      }
+      if (!checkSchoolRate(school.schoolUid, response)) return
+      if (!checkPersonLock(school.schoolUid, body.name, response)) return
+      if (!options.identityKeys) {
+        response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥，暂不支持查档' })
+        return
+      }
+      let verified: ReturnType<typeof selfService.verifyTeacher>
+      try {
+        verified = selfService.verifyTeacher(slug, body.name, body.identity)
+        clearPersonFailure(school.schoolUid, body.name)
+      } catch (err) {
+        if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+        throw err
+      }
+      if (verified.payrollOnly || !verified.personUid) {
+        response.status(403).json({ error: 'forbidden', message: '您的人事档案尚未建档，暂不可查看档案查验图' })
+        return
+      }
+      if (!allow(`hr-pub:archive-mask:${school.schoolUid}:${verified.personUid}`, 12, 60_000)) {
+        response.status(429).json({ error: 'too_many_requests', message: '查看查验图过于频繁，请稍后再试' })
+        return
+      }
+      const rendered = await options.archiveImages.renderTeacherMaskedImage({
+        schoolUid: school.schoolUid,
+        personUid: verified.personUid,
+        pageUid: String(request.params.pageUid ?? ''),
+        schoolName: verified.schoolName,
+        personName: verified.personName,
+      })
+      response.set('Cache-Control', 'private, no-store')
+      response.set('X-Content-Type-Options', 'nosniff')
+      response.set('Content-Disposition', 'inline')
+      response.type(rendered.contentType).send(rendered.buffer)
+    } catch (err) {
+      next(err)
+    }
   })
 
   router.use(handleError)

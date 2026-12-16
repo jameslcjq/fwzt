@@ -109,6 +109,28 @@ const app = createPlatformApp({
   ...(Object.keys(config.licensing.claimKeys).length ? { licenseClaims: trustedKeysFrom(config.licensing.claimKeys) } : {}),
   licenseEnforcement: config.licensing.enforcement,
   licenseAdminUrl: config.licensing.adminUrl,
+  ...(config.archiveImages?.enabled && secrets.archiveImages
+    ? {
+      archiveImages: {
+        enabled: true,
+        config: {
+          accountId: config.archiveImages.accountId,
+          bucket: config.archiveImages.bucket,
+          imageBaseUrl: config.archiveImages.imageBaseUrl,
+          accessKeyId: secrets.archiveImages.accessKeyId,
+          secretAccessKey: secrets.archiveImages.secretAccessKey,
+          signingSecret: secrets.archiveImages.signingSecret,
+          maxBytes: config.archiveImages.maxBytes,
+          uploadTtlSeconds: config.archiveImages.uploadTtlSeconds,
+          viewTtlSeconds: config.archiveImages.viewTtlSeconds,
+        },
+        maxBytes: config.archiveImages.maxBytes,
+        uploadTtlSeconds: config.archiveImages.uploadTtlSeconds,
+        viewTtlSeconds: config.archiveImages.viewTtlSeconds,
+        maxMaskConcurrency: config.archiveImages.maxMaskConcurrency,
+      },
+    }
+    : {}),
 })
 
 const timer = backup?.startScheduler(error => console.error('Scheduled backup failed:', error instanceof Error ? error.message : 'unknown error'))

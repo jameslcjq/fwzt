@@ -32,6 +32,7 @@ import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRo
 import type { TrustedKeys } from '../licensing/claims.js'
 import type { PersonKeys } from '../people/person-import.js'
 import type { createBackupService } from '../backup.js'
+import { createArchiveImageService, type ArchiveImagesRuntimeOptions } from '../archive-images/service.js'
 
 interface PlatformAppOptions {
   db: PlatformDatabase
@@ -60,6 +61,7 @@ interface PlatformAppOptions {
   bureauSupervision?: BureauSupervisionOptions
   clientMinVersions?: Partial<Record<ClientAppCode, string>>
   clientUserTokenTtlMs?: number
+  archiveImages?: ArchiveImagesRuntimeOptions
 }
 
 export function createPlatformApp(options: PlatformAppOptions) {
@@ -118,6 +120,9 @@ export function createPlatformApp(options: PlatformAppOptions) {
 
   const app = express()
   app.disable('x-powered-by')
+  const archiveImages = !db.readonly && hasMigration.get(47)
+    ? createArchiveImageService(db, now, options.archiveImages ?? { enabled: false })
+    : undefined
   app.use('/api/platform/auth', createAuthRouter({ db, trustedOrigin, sessionTtlMs, now, bureauArchive, bureauCollect,
     bureauSchools: options.bureauSchools === true, bureauBackup: options.bureauBackup !== undefined, fundAdmin: options.fund !== undefined,
     licenseEnforcement: options.licenseEnforcement === true,
@@ -134,9 +139,9 @@ export function createPlatformApp(options: PlatformAppOptions) {
     if (!db.readonly && hasMigration.get(37)) {
       app.use('/api/schools/:schoolUid/payroll-ledger', createPayrollLedgerRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
     }
-    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys, attachmentDir: options.attachmentDir }))
+    app.use('/api/schools/:schoolUid', createHrRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys, attachmentDir: options.attachmentDir, archiveImages }))
     if (hasMigration.get(31)) {
-      app.use('/api/public/hr', createHrPublicRouter(db, { now, identityKeys: options.identityKeys, licenseEnforcement: options.licenseEnforcement === true }))
+      app.use('/api/public/hr', createHrPublicRouter(db, { now, identityKeys: options.identityKeys, licenseEnforcement: options.licenseEnforcement === true, archiveImages }))
     }
   }
   if (options.travel === true) {
@@ -169,7 +174,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
   // 教育局账号: bureau_admin manages bureau-level and district viewer accounts (migration 027).
   if (!db.readonly && hasMigration.get(27)) app.use('/api/platform/bureau/accounts', createBureauAccountRouter(db, trustedOrigin, now))
   // 本校账号: a school administrator manages that school's accounts (migration 027).
-  if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }, options.invoices?.db))
+  if (!db.readonly && hasMigration.get(27)) app.use('/api/schools/:schoolUid/accounts', createSchoolAccountRouter(db, { db, now, trustedOrigin }, options.invoices?.db, archiveImages))
   // The bureau's registers: export in the bureau layout and import into the HR master file (migration 028).
   if (options.hr === true && !db.readonly && hasMigration.get(28)) app.use('/api/schools/:schoolUid/registers', createRegisterRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true, identityKeys: options.identityKeys }))
   if (options.hr === true) app.use('/api/schools/:schoolUid/statistics', createSchoolStatsRouter(db, { db, now, trustedOrigin, licenseEnforcement: options.licenseEnforcement === true }))
@@ -186,6 +191,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
       minClientVersions: options.clientMinVersions,
       userTokenTtlMs: options.clientUserTokenTtlMs,
       identityKeys: options.identityKeys,
+      archiveImages,
     }))
   }
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))

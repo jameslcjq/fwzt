@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ElButton, ElInput } from 'element-plus'
-import { computed, onMounted, reactive, ref } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import DateField from './DateField.vue'
 import SidePanel from './SidePanel.vue'
 import ToastHost from './ToastHost.vue'
@@ -131,7 +131,95 @@ const profile = reactive({
   publishedAdjustmentCount: 0,
 })
 
-const activeTab = ref<'basic' | 'payroll' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+const activeTab = ref<'basic' | 'payroll' | 'archiveImages' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+
+interface SelfArchivePageItem {
+  pageUid: string
+  pageKind: 'collective' | 'personal'
+  title: string
+  docNumber: string
+  effectiveDate: string | null
+  pageNo: number
+  summary: string
+  createdAt: number
+}
+const archiveImagesEnabled = ref(false)
+const archivePages = ref<SelfArchivePageItem[]>([])
+const archiveLoading = ref(false)
+const archiveError = ref('')
+const archivePreview = reactive<{ open: boolean; title: string; subtitle: string; blobUrl: string; loading: boolean; error: string }>({
+  open: false,
+  title: '',
+  subtitle: '',
+  blobUrl: '',
+  loading: false,
+  error: '',
+})
+
+function closeArchivePreview() {
+  if (archivePreview.blobUrl) {
+    URL.revokeObjectURL(archivePreview.blobUrl)
+    archivePreview.blobUrl = ''
+  }
+  archivePreview.open = false
+  archivePreview.loading = false
+  archivePreview.error = ''
+}
+
+onUnmounted(() => {
+  closeArchivePreview()
+})
+
+async function loadSelfArchiveImages() {
+  if (profile.payrollOnly || archiveLoading.value) return
+  archiveLoading.value = true
+  archiveError.value = ''
+  try {
+    const res = await fetch('/api/public/hr/archive-images', {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, name: auth.name.trim(), identity: auth.identity }),
+    })
+    const data = await res.json().catch(() => null) as { enabled?: boolean; items?: SelfArchivePageItem[]; message?: string } | null
+    if (!res.ok) throw new Error(data?.message || '暂时无法加载档案查验列表')
+    archiveImagesEnabled.value = data?.enabled === true
+    archivePages.value = Array.isArray(data?.items) ? data.items : []
+  } catch (err) {
+    archiveError.value = err instanceof Error ? err.message : '暂时无法加载档案查验列表'
+  } finally {
+    archiveLoading.value = false
+  }
+}
+
+async function openSelfArchiveImage(item: SelfArchivePageItem) {
+  closeArchivePreview()
+  archivePreview.open = true
+  archivePreview.title = item.title
+  archivePreview.subtitle = [item.docNumber, item.effectiveDate, `第 ${item.pageNo} 页`].filter(Boolean).join(' · ')
+  archivePreview.loading = true
+  archivePreview.error = ''
+  try {
+    const res = await fetch(`/api/public/hr/archive-images/${encodeURIComponent(item.pageUid)}/image`, {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ slug, name: auth.name.trim(), identity: auth.identity }),
+    })
+    if (!res.ok) {
+      const data = await res.json().catch(() => null) as { message?: string } | null
+      throw new Error(data?.message || '暂时无法生成本人档案查验图')
+    }
+    const blob = await res.blob()
+    archivePreview.blobUrl = URL.createObjectURL(blob)
+  } catch (err) {
+    archivePreview.error = err instanceof Error ? err.message : '暂时无法生成本人档案查验图'
+  } finally {
+    archivePreview.loading = false
+  }
+}
 
 interface SelfPayrollRow {
   name: string
@@ -374,10 +462,16 @@ async function queryProfile() {
     payrollAdjustments.value = []
     payrollLoaded.value = false
     payrollError.value = ''
+    archiveImagesEnabled.value = false
+    archivePages.value = []
+    archiveError.value = ''
+    closeArchivePreview()
     activeTab.value = profile.payrollOnly ? 'payroll' : 'basic'
     verified.value = true
     if (profile.payrollOnly) {
       void loadSelfPayroll()
+    } else {
+      void loadSelfArchiveImages()
     }
   } catch {
     error.value = '网络异常，请稍后重试'
@@ -388,6 +482,10 @@ async function queryProfile() {
 
 function logoutQuery() {
   verified.value = false
+  archiveImagesEnabled.value = false
+  archivePages.value = []
+  archiveError.value = ''
+  closeArchivePreview()
   auth.name = ''
   auth.identity = ''
   profile.personUid = ''
@@ -811,6 +909,10 @@ const statusText: Record<ChangeReq['status'], string> = {
           工资查询
           <span v-if="profile.publishedAdjustmentCount > 0" class="self-badge">有变动</span>
         </button>
+        <button v-if="!profile.payrollOnly && archiveImagesEnabled" type="button" :class="{ active: activeTab === 'archiveImages' }" @click="activeTab = 'archiveImages'; void loadSelfArchiveImages()">
+          档案查验
+          <span v-if="archivePages.length > 0" class="self-badge is-ok">{{ archivePages.length }}</span>
+        </button>
         <button v-if="!profile.payrollOnly" type="button" :class="{ active: activeTab === 'teaching' }" @click="activeTab = 'teaching'">
           {{ profile.smartTimetableEnabled ? '本学期任课与课表' : '本学期任课填报' }}
           <span v-if="profile.smartTimetableEnabled" class="self-badge is-ok">智能排课生成</span>
@@ -827,6 +929,52 @@ const statusText: Record<ChangeReq['status'], string> = {
       </nav>
 
       <!-- Tab: Self-Service Payroll Slips & Salary Adjustments -->
+      <div v-if="activeTab === 'archiveImages'" class="self-tab-body">
+        <p v-if="archiveError" class="ui-error" role="alert">{{ archiveError }}</p>
+        <p v-else-if="archiveLoading" class="ui-muted">正在加载本人可查验档案页…</p>
+        <div v-else class="self-section-card">
+          <div class="self-section-head">
+            <div>
+              <h3>个人档案查验图</h3>
+              <span class="self-section-hint">集体审批表仅展示表头、本人已确认行及页眉公章，其他人员信息已在服务端涂白隐藏，并带有个人核对水印</span>
+            </div>
+          </div>
+          <p v-if="!archivePages.length" class="ui-muted">暂无已复核且可自助查看的档案查验页。</p>
+          <div v-else class="self-archive-list">
+            <article v-for="item in archivePages" :key="item.pageUid" class="self-archive-item">
+              <div class="self-archive-meta">
+                <strong>{{ item.title }}</strong>
+                <div class="self-adj-meta">
+                  <span class="self-readonly-pill is-saved">{{ item.pageKind === 'collective' ? '集体审批表' : '个人档案页' }}</span>
+                  <span v-if="item.docNumber" class="self-readonly-pill">{{ item.docNumber }}</span>
+                  <span v-if="item.effectiveDate" class="self-readonly-pill is-open">{{ item.effectiveDate }}</span>
+                  <span class="ui-muted">第 {{ item.pageNo }} 页</span>
+                </div>
+                <p v-if="item.summary" class="ui-muted" style="margin:0.25rem 0 0;">{{ item.summary }}</p>
+              </div>
+              <ElButton type="primary" size="small" @click="openSelfArchiveImage(item)">查看本人查验图</ElButton>
+            </article>
+          </div>
+        </div>
+        <div v-if="archivePreview.open" class="self-archive-modal" role="dialog" aria-modal="true" aria-label="本人档案查验图">
+          <div class="self-archive-dialog">
+            <div class="self-archive-dialog-head">
+              <div>
+                <strong>{{ archivePreview.title }}</strong>
+                <span v-if="archivePreview.subtitle" class="ui-muted" style="margin-left:0.5rem;">{{ archivePreview.subtitle }}</span>
+              </div>
+              <ElButton size="small" @click="closeArchivePreview">关闭</ElButton>
+            </div>
+            <p class="self-archive-tip">仅供个人核对：其他人员明细已在服务端像素级隐藏，请勿外传。</p>
+            <p v-if="archivePreview.loading" class="ui-muted" style="padding:1.5rem 0;text-align:center;">正在服务端实时生成脱敏查验图…</p>
+            <p v-else-if="archivePreview.error" class="ui-error" role="alert">{{ archivePreview.error }}</p>
+            <div v-else-if="archivePreview.blobUrl" class="self-archive-img-wrap">
+              <img :src="archivePreview.blobUrl" :alt="archivePreview.title" class="self-archive-img" />
+            </div>
+          </div>
+        </div>
+      </div>
+
       <div v-if="activeTab === 'payroll'" class="self-tab-body">
         <p v-if="payrollError" class="ui-error" role="alert">{{ payrollError }}</p>
         <p v-else-if="payrollLoading" class="ui-muted">正在加载工资与变动明细…</p>
@@ -2141,5 +2289,74 @@ const statusText: Record<ChangeReq['status'], string> = {
   border-radius: 6px;
   padding: 0.45rem 0.65rem;
   line-height: 1.5;
+}
+.self-archive-list {
+  display: grid;
+  gap: 0.75rem;
+}
+.self-archive-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+  flex-wrap: wrap;
+  padding: 0.75rem 0.9rem;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  background: #f8fafc;
+}
+.self-archive-meta {
+  display: grid;
+  gap: 0.3rem;
+}
+.self-archive-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 900;
+  background: rgba(15, 23, 42, 0.6);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 1rem;
+}
+.self-archive-dialog {
+  background: #ffffff;
+  border-radius: 10px;
+  max-width: 960px;
+  width: 100%;
+  max-height: 90vh;
+  display: flex;
+  flex-direction: column;
+  gap: 0.5rem;
+  padding: 1rem;
+  box-shadow: 0 20px 45px rgba(15, 23, 42, 0.25);
+}
+.self-archive-dialog-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.75rem;
+}
+.self-archive-tip {
+  margin: 0;
+  font-size: 0.82rem;
+  color: #475569;
+  background: #f1f5f9;
+  padding: 0.4rem 0.65rem;
+  border-radius: 6px;
+}
+.self-archive-img-wrap {
+  overflow: auto;
+  flex: 1;
+  border: 1px solid #e2e8f0;
+  border-radius: 6px;
+  background: #f8fafc;
+  text-align: center;
+}
+.self-archive-img {
+  max-width: 100%;
+  height: auto;
+  display: block;
+  margin: 0 auto;
 }
 </style>

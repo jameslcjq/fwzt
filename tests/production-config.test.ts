@@ -47,6 +47,36 @@ test('typos, public listen addresses, relative paths and inconsistent switches a
   assert.throws(() => parseProductionConfig(withChange(value => { value.hr = 'yes' })), /hr must be true or false/)
   assert.throws(() => parseProductionConfig(withChange(value => { value.licensing = { claimKeys: { k1: 'not a key' } } })), /PEM public key/)
   assert.throws(() => parseProductionConfig(withChange(value => { value.backup = { directory: '/var/lib/platform', intervalHours: 24, retention: 14 } })), /must not be the database directory/)
+  assert.throws(() => parseProductionConfig(withChange(value => { value.archiveImages = { enabled: true, accountId: 'bad', bucket: 'payroll-archive-media', imageBaseUrl: 'https://archive-img.yunbg.vip' } })), /accountId/)
+  assert.throws(() => parseProductionConfig(withChange(value => { value.archiveImages = { enabled: true, accountId: '2f8bad76f2644a19fa0b8ff6145c5d65', bucket: 'BAD_BUCKET', imageBaseUrl: 'https://archive-img.yunbg.vip' } })), /bucket/)
+  assert.throws(() => parseProductionConfig(withChange(value => { value.archiveImages = { enabled: true, accountId: '2f8bad76f2644a19fa0b8ff6145c5d65', bucket: 'payroll-archive-media', imageBaseUrl: 'http://insecure.invalid' } })), /https:\/\//)
+})
+
+test('archiveImages credentials are required only when archiveImages.enabled is true', t => {
+  const enabledCfg = parseProductionConfig(withChange(value => {
+    value.fund = { enabled: false }
+    value.travel = { enabled: false, integration: false }
+    value.invoices = null
+    value.archiveImages = {
+      enabled: true,
+      accountId: '2f8bad76f2644a19fa0b8ff6145c5d65',
+      bucket: 'payroll-archive-media',
+      imageBaseUrl: 'https://archive-img.yunbg.vip/',
+    }
+  }))
+  assert.equal(enabledCfg.archiveImages?.enabled, true)
+  assert.equal(enabledCfg.archiveImages?.imageBaseUrl, 'https://archive-img.yunbg.vip')
+  const fullCreds = {
+    [credentialNames.r2AccessKeyId]: 'fictional-key-id',
+    [credentialNames.r2SecretAccessKey]: 'fictional-secret-key',
+    [credentialNames.r2SigningSecret]: 'fictional-signing-secret',
+  }
+  const secrets = readProductionSecrets(enabledCfg, credentials(t, fullCreds))
+  assert.equal(secrets.archiveImages?.accessKeyId, 'fictional-key-id')
+  assert.equal(secrets.archiveImages?.secretAccessKey, 'fictional-secret-key')
+  assert.equal(secrets.archiveImages?.signingSecret, 'fictional-signing-secret')
+  const { [credentialNames.r2SigningSecret]: _omit, ...missingSigning } = fullCreds
+  assert.throws(() => readProductionSecrets(enabledCfg, credentials(t, missingSigning)), /Missing credential: r2-signing-secret/)
 })
 
 test('only the secrets of enabled features are read, and each of them must exist as one line', t => {
