@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import ExcelJS from 'exceljs'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { createLookups } from '../admin/lookups.js'
 import { degreeRanks } from '../../shared/profile-fields.js'
 import {
@@ -14,7 +14,8 @@ import {
   salaryGradeRank,
   techPostLevelRank,
 } from '../../shared/payroll.js'
-import { decryptIdentityNumber } from './identity-cipher.js'
+import { decryptIdentityNumber, encryptIdentityNumber } from './identity-cipher.js'
+import { createSheetFormulaEvaluator, extractExcelCellString } from './payroll-adjustments.js'
 import { hasValidIdentityChecksum, identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import type { SchoolIdentity } from './payroll-publication.js'
@@ -173,17 +174,13 @@ async function readSpreadsheetMatrix(fileName: string, buffer: Buffer): Promise<
   }
   const sheet = wb.worksheets[0]
   if (!sheet) throw new PayrollLedgerError('invalid', '未在工作簿中找到有效工作表')
+  const evaluator = createSheetFormulaEvaluator(sheet)
   const rows: string[][] = []
   sheet.eachRow({ includeEmpty: false }, row => {
     const vals: string[] = []
     const count = row.cellCount
     for (let c = 1; c <= count; c++) {
-      const cell = row.getCell(c)
-      const raw = cell.value
-      if (raw == null) vals.push('')
-      else if (typeof raw === 'object' && 'result' in raw) vals.push(raw.result == null ? '' : String(raw.result).trim())
-      else if (typeof raw === 'object' && 'richText' in raw && Array.isArray(raw.richText)) vals.push(raw.richText.map(t => t.text).join('').trim())
-      else vals.push(String(raw).trim())
+      vals.push(extractExcelCellString(sheet, row.getCell(c), evaluator))
     }
     if (vals.some(v => v !== '')) rows.push(vals)
   })
@@ -308,6 +305,11 @@ export async function parsePayrollTableFile(
         }
         values[h] = round2(toNum(raw))
       } else if (remarkColumns.has(h)) {
+        if (raw && suspectedIdentity.test(raw)) {
+          errors.push(`第 ${r + 1} 行（${who}）“${h}”中不能包含疑似身份证号码`)
+          rowHasError = true
+          continue
+        }
         values[h] = raw
       } else if (raw !== '') {
         if (formulaErrorPattern.test(raw)) {
@@ -612,23 +614,43 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
         delSlice.run(periodUid, cat, batch)
       }
 
-      const ins = db.prepare(`
-        INSERT INTO fin_payroll_rows (
-          row_uid, period_uid, school_uid, period, person_uid, identity_hmac, person_name,
-          category_code, category_name, batch_code, batch_name, department_name, department_order,
-          values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
+      const hasCipherCol = hasPlatformMigration(db, 49)
+      const ins = hasCipherCol
+        ? db.prepare(`
+            INSERT INTO fin_payroll_rows (
+              row_uid, period_uid, school_uid, period, person_uid, identity_hmac, identity_cipher, person_name,
+              category_code, category_name, batch_code, batch_name, department_name, department_order,
+              values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+        : db.prepare(`
+            INSERT INTO fin_payroll_rows (
+              row_uid, period_uid, school_uid, period, person_uid, identity_hmac, person_name,
+              category_code, category_name, batch_code, batch_name, department_name, department_order,
+              values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
       for (const row of parsed.rows) {
         const digest = identityNumberDigest(row.identity, keys.digestKey)
         const matched = hrMap.get(digest)
-        ins.run(
-          'pr-' + randomUUID(), periodUid, school.schoolUid, parsed.period,
-          matched?.person_uid ?? null, digest, row.personName,
-          row.categoryCode, row.categoryName, row.batchCode, row.batchName,
-          row.departmentName, row.departmentOrder,
-          JSON.stringify(row.values), row.netPay, actor.accountUid, actor.name, stamp,
-        )
+        if (hasCipherCol) {
+          const cipher = encryptIdentityNumber(row.identity, keys.encryptionKey, keys.keyId)
+          ins.run(
+            'pr-' + randomUUID(), periodUid, school.schoolUid, parsed.period,
+            matched?.person_uid ?? null, digest, cipher, row.personName,
+            row.categoryCode, row.categoryName, row.batchCode, row.batchName,
+            row.departmentName, row.departmentOrder,
+            JSON.stringify(row.values), row.netPay, actor.accountUid, actor.name, stamp,
+          )
+        } else {
+          ins.run(
+            'pr-' + randomUUID(), periodUid, school.schoolUid, parsed.period,
+            matched?.person_uid ?? null, digest, row.personName,
+            row.categoryCode, row.categoryName, row.batchCode, row.batchName,
+            row.departmentName, row.departmentOrder,
+            JSON.stringify(row.values), row.netPay, actor.accountUid, actor.name, stamp,
+          )
+        }
       }
 
       logEvent(school.schoolUid, parsed.period, actor, 'import', {
@@ -662,7 +684,7 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
       if (!source) throw new PayrollLedgerError('not_found', `未找到 ${sourcePeriod} 月的工资数据`)
 
       const sourceRows = db.prepare<[string], {
-        person_uid: string | null; identity_hmac: string; person_name: string
+        person_uid: string | null; identity_hmac: string; identity_cipher?: string | null; person_name: string
         category_code: string; category_name: string; batch_code: string; batch_name: string
         department_name: string; department_order: number | null; values_json: string; net_pay: number
       }>('SELECT * FROM fin_payroll_rows WHERE period_uid = ?').all(source.period_uid)
@@ -670,13 +692,22 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
 
       const periodUid = 'pp-' + randomUUID()
       let clearedOneTimeCount = 0
-      const ins = db.prepare(`
-        INSERT INTO fin_payroll_rows (
-          row_uid, period_uid, school_uid, period, person_uid, identity_hmac, person_name,
-          category_code, category_name, batch_code, batch_name, department_name, department_order,
-          values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
+      const hasCipherCol = hasPlatformMigration(db, 49)
+      const ins = hasCipherCol
+        ? db.prepare(`
+            INSERT INTO fin_payroll_rows (
+              row_uid, period_uid, school_uid, period, person_uid, identity_hmac, identity_cipher, person_name,
+              category_code, category_name, batch_code, batch_name, department_name, department_order,
+              values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+        : db.prepare(`
+            INSERT INTO fin_payroll_rows (
+              row_uid, period_uid, school_uid, period, person_uid, identity_hmac, person_name,
+              category_code, category_name, batch_code, batch_name, department_name, department_order,
+              values_json, net_pay, updated_by_account_uid, updated_by_name, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
 
       const preparedRows = sourceRows.map(row => {
         const vals = JSON.parse(row.values_json) as Record<string, string | number | null>
@@ -715,13 +746,23 @@ export function createPayrollLedger(db: PlatformDatabase, options: { now: () => 
       `).run(periodUid, schoolUid, targetPeriod, note, actor.accountUid, actor.name, stamp, stamp)
 
       for (const { row, vals, nextNet } of preparedRows) {
-        ins.run(
-          'pr-' + randomUUID(), periodUid, schoolUid, targetPeriod,
-          row.person_uid, row.identity_hmac, row.person_name,
-          row.category_code, row.category_name, row.batch_code, row.batch_name,
-          row.department_name, row.department_order,
-          JSON.stringify(vals), nextNet, actor.accountUid, actor.name, stamp,
-        )
+        if (hasCipherCol) {
+          ins.run(
+            'pr-' + randomUUID(), periodUid, schoolUid, targetPeriod,
+            row.person_uid, row.identity_hmac, row.identity_cipher ?? null, row.person_name,
+            row.category_code, row.category_name, row.batch_code, row.batch_name,
+            row.department_name, row.department_order,
+            JSON.stringify(vals), nextNet, actor.accountUid, actor.name, stamp,
+          )
+        } else {
+          ins.run(
+            'pr-' + randomUUID(), periodUid, schoolUid, targetPeriod,
+            row.person_uid, row.identity_hmac, row.person_name,
+            row.category_code, row.category_name, row.batch_code, row.batch_name,
+            row.department_name, row.department_order,
+            JSON.stringify(vals), nextNet, actor.accountUid, actor.name, stamp,
+          )
+        }
       }
 
       logEvent(schoolUid, targetPeriod, actor, 'carry_forward', { sourcePeriod, rowCount: preparedRows.length, clearedOneTimeCount })

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import ExcelJS from 'exceljs'
-import type { PlatformDatabase } from '../database.js'
+import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { encryptIdentityNumber } from './identity-cipher.js'
 import { hasValidIdentityChecksum, identityNumberDigest, normalizeIdentityNumber } from './identity-number.js'
 import type { PersonKeys } from './person-import.js'
 import { PayrollLedgerError, type PayrollActor } from './payroll-ledger.js'
@@ -94,7 +95,84 @@ function colLettersToNumber(letters: string): number {
   return n
 }
 
-function createSheetFormulaEvaluator(sheet: ExcelJS.Worksheet) {
+function numberToColLetters(col: number): string {
+  let idx = col
+  let letters = ''
+  while (idx > 0) {
+    const rem = (idx - 1) % 26
+    letters = String.fromCharCode(65 + rem) + letters
+    idx = Math.floor((idx - 1) / 26)
+  }
+  return letters
+}
+
+function translateSharedFormulaText(masterFormula: string, dRow: number, dCol: number): string {
+  return masterFormula.replace(/(\$?)([A-Z]+)(\$?)(\d+)(?!\s*\()/gi, (_m, absCol: string, colStr: string, absRow: string, rowStr: string) => {
+    const nextCol = absCol ? colStr.toUpperCase() : numberToColLetters(Math.max(1, colLettersToNumber(colStr) + dCol))
+    const nextRow = absRow ? rowStr : String(Math.max(1, Number(rowStr) + dRow))
+    return `${absCol}${nextCol}${absRow}${nextRow}`
+  })
+}
+
+export function resolveExcelCellFormula(sheet: ExcelJS.Worksheet, cell: ExcelJS.Cell): string | null {
+  const raw = cell.value
+  if (raw && typeof raw === 'object') {
+    if ('formula' in raw && typeof raw.formula === 'string' && raw.formula.trim()) {
+      return raw.formula
+    }
+    if ('sharedFormula' in raw && typeof raw.sharedFormula === 'string' && raw.sharedFormula.trim()) {
+      const masterAddr = raw.sharedFormula.replace(/\$/g, '').toUpperCase()
+      const m = /^([A-Z]+)(\d+)$/.exec(masterAddr)
+      if (m) {
+        const masterCol = colLettersToNumber(m[1])
+        const masterRow = Number(m[2])
+        const masterVal = sheet.getRow(masterRow).getCell(masterCol).value
+        const masterFormula = masterVal && typeof masterVal === 'object' && 'formula' in masterVal && typeof masterVal.formula === 'string'
+          ? masterVal.formula
+          : ''
+        if (masterFormula) {
+          return translateSharedFormulaText(masterFormula, Number(cell.row) - masterRow, Number(cell.col) - masterCol)
+        }
+      }
+      if (typeof cell.formula === 'string' && cell.formula.trim()) return cell.formula
+    }
+  }
+  return null
+}
+
+export function extractExcelCellString(
+  sheet: ExcelJS.Worksheet,
+  cell: ExcelJS.Cell,
+  evaluator: ReturnType<typeof createSheetFormulaEvaluator>,
+): string {
+  if (cell.isMerged && cell.master && cell.master.address !== cell.address) return ''
+  const raw = cell.value
+  if (raw == null) return ''
+  if (raw instanceof Date) return raw.toISOString().slice(0, 10)
+  if (typeof raw === 'object') {
+    if ('error' in raw && raw.error) return String(raw.error).trim()
+    if ('result' in raw || 'formula' in raw || 'sharedFormula' in raw) {
+      const res = ('result' in raw ? raw.result : undefined) ?? cell.result
+      if (res && typeof res === 'object' && 'error' in res) return String((res as { error: unknown }).error).trim()
+      if (res !== undefined && res !== null && res !== '') return String(res).trim()
+      const formula = resolveExcelCellFormula(sheet, cell)
+      if (formula) {
+        const evaluated = evaluator.evaluateFormula(formula)
+        return evaluated === null ? '#VALUE!' : String(evaluated)
+      }
+      return ''
+    }
+    if ('richText' in raw && Array.isArray(raw.richText)) {
+      return raw.richText.map(t => t.text).join('').trim()
+    }
+    if ('text' in raw) {
+      return String((raw as { text: unknown }).text ?? '').trim()
+    }
+  }
+  return String(raw).trim()
+}
+
+export function createSheetFormulaEvaluator(sheet: ExcelJS.Worksheet) {
   const cache = new Map<string, number | null>()
 
   const getCellNumeric = (addr: string, visiting: Set<string>): number | null => {
@@ -126,9 +204,10 @@ function createSheetFormulaEvaluator(sheet: ExcelJS.Worksheet) {
         cache.set(key, out)
         return out
       }
-      if ('formula' in raw && typeof raw.formula === 'string') {
+      const cellFormula = resolveExcelCellFormula(sheet, cell)
+      if (cellFormula) {
         visiting.add(key)
-        const val = evaluateFormula(raw.formula, visiting)
+        const val = evaluateFormula(cellFormula, visiting)
         visiting.delete(key)
         cache.set(key, val)
         return val
@@ -342,48 +421,7 @@ async function readWorkbookSheets(fileName: string, buffer: Buffer): Promise<Raw
       const vals: string[] = []
       const count = row.cellCount
       for (let c = 1; c <= count; c++) {
-        const cell = row.getCell(c)
-        // Avoid repeating merged title/description cells across all spanned columns.
-        if (cell.isMerged && cell.master && cell.master.address !== cell.address) {
-          vals.push('')
-          continue
-        }
-        const raw = cell.value
-        if (raw == null) {
-          vals.push('')
-        } else if (raw instanceof Date) {
-          vals.push(raw.toISOString().slice(0, 10))
-        } else if (typeof raw === 'object' && 'error' in raw && raw.error) {
-          vals.push(String(raw.error).trim())
-        } else if (typeof raw === 'object' && 'result' in raw) {
-          const res = raw.result
-          if (res && typeof res === 'object' && 'error' in res) vals.push(String((res as { error: unknown }).error).trim())
-          else if (res !== undefined && res !== null) vals.push(String(res).trim())
-          else if ('formula' in raw && typeof raw.formula === 'string') {
-            const evaluated = evaluator.evaluateFormula(raw.formula)
-            vals.push(evaluated === null ? '#VALUE!' : String(evaluated))
-          } else {
-            vals.push('')
-          }
-        } else if (typeof raw === 'object' && ('formula' in raw || 'sharedFormula' in raw)) {
-          const res = cell.result
-          if (res && typeof res === 'object' && 'error' in res) {
-            vals.push(String((res as { error: unknown }).error).trim())
-          } else if (res !== undefined && res !== null) {
-            vals.push(String(res).trim())
-          } else if ('formula' in raw && typeof raw.formula === 'string') {
-            const evaluated = evaluator.evaluateFormula(raw.formula)
-            vals.push(evaluated === null ? '#VALUE!' : String(evaluated))
-          } else {
-            vals.push('')
-          }
-        } else if (typeof raw === 'object' && 'richText' in raw && Array.isArray(raw.richText)) {
-          vals.push(raw.richText.map(t => t.text).join('').trim())
-        } else if (typeof raw === 'object' && 'text' in raw) {
-          vals.push(String((raw as { text: unknown }).text ?? '').trim())
-        } else {
-          vals.push(String(raw).trim())
-        }
+        vals.push(extractExcelCellString(sheet, row.getCell(c), evaluator))
       }
       if (vals.some(v => v !== '')) rows.push(vals)
     })
@@ -697,6 +735,7 @@ export interface ResolvedSupplementalRow {
   matchStatus: SupplementalMatchStatus
   personUid: string | null
   identityDigest: string | null
+  identityCipher: string | null
   monthlyDelta: number | null
   totalAmount: number | null
   remark: string
@@ -741,33 +780,38 @@ export function createPayrollAdjustments(
       person_uid: string
       name: string
       identity_digest: string
+      identity_cipher: string
       valid_until: string | null
     }>(`
-      SELECT p.person_uid, p.name, p.identity_digest, a.valid_until
+      SELECT p.person_uid, p.name, p.identity_digest, p.identity_cipher, a.valid_until
       FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
       ORDER BY CASE WHEN a.valid_until IS NULL THEN 0 ELSE 1 END, p.person_uid
     `).all(schoolUid)
 
-    const activeByDigest = new Map<string, { personUid: string; name: string }>()
-    const allByDigest = new Map<string, { personUid: string; name: string; active: boolean }>()
-    const activeByName = new Map<string, { personUid: string; identityDigest: string }[]>()
-    const inactiveByName = new Map<string, { personUid: string; identityDigest: string }[]>()
+    const activeByDigest = new Map<string, { personUid: string; name: string; identityCipher: string }>()
+    const allByDigest = new Map<string, { personUid: string; name: string; identityCipher: string; active: boolean }>()
+    const activeByName = new Map<string, { personUid: string; identityDigest: string; identityCipher: string }[]>()
+    const inactiveByName = new Map<string, { personUid: string; identityDigest: string; identityCipher: string }[]>()
 
     for (const r of rows) {
       const isActive = r.valid_until === null
       if (isActive) {
-        activeByDigest.set(r.identity_digest, { personUid: r.person_uid, name: r.name })
+        activeByDigest.set(r.identity_digest, { personUid: r.person_uid, name: r.name, identityCipher: r.identity_cipher })
         const list = activeByName.get(r.name) ?? []
-        if (!list.some(x => x.personUid === r.person_uid)) list.push({ personUid: r.person_uid, identityDigest: r.identity_digest })
+        if (!list.some(x => x.personUid === r.person_uid)) {
+          list.push({ personUid: r.person_uid, identityDigest: r.identity_digest, identityCipher: r.identity_cipher })
+        }
         activeByName.set(r.name, list)
       } else {
         const list = inactiveByName.get(r.name) ?? []
-        if (!list.some(x => x.personUid === r.person_uid)) list.push({ personUid: r.person_uid, identityDigest: r.identity_digest })
+        if (!list.some(x => x.personUid === r.person_uid)) {
+          list.push({ personUid: r.person_uid, identityDigest: r.identity_digest, identityCipher: r.identity_cipher })
+        }
         inactiveByName.set(r.name, list)
       }
       if (!allByDigest.has(r.identity_digest)) {
-        allByDigest.set(r.identity_digest, { personUid: r.person_uid, name: r.name, active: isActive })
+        allByDigest.set(r.identity_digest, { personUid: r.person_uid, name: r.name, identityCipher: r.identity_cipher, active: isActive })
       }
     }
     return { activeByDigest, allByDigest, activeByName, inactiveByName }
@@ -786,19 +830,18 @@ export function createPayrollAdjustments(
         let matchStatus: SupplementalMatchStatus = 'unmatched'
         let personUid: string | null = null
         let identityDigest: string | null = null
+        let identityCipher: string | null = null
 
         if (activeMatches.length === 1) {
           matchStatus = 'matched_active'
           personUid = activeMatches[0].personUid
           identityDigest = activeMatches[0].identityDigest
+          identityCipher = activeMatches[0].identityCipher
         } else if (activeMatches.length > 1) {
           matchStatus = 'ambiguous'
-        } else if (inactiveMatches.length === 1) {
-          matchStatus = 'matched_inactive'
-          personUid = inactiveMatches[0].personUid
-          identityDigest = inactiveMatches[0].identityDigest
-        } else if (inactiveMatches.length > 1) {
-          matchStatus = 'ambiguous'
+        } else if (inactiveMatches.length >= 1) {
+          // Do not auto-link departed/retired former staff solely by name without an explicit 18-digit ID.
+          matchStatus = inactiveMatches.length === 1 ? 'matched_inactive' : 'ambiguous'
         }
 
         out.push({
@@ -808,6 +851,7 @@ export function createPayrollAdjustments(
           matchStatus,
           personUid,
           identityDigest,
+          identityCipher,
           monthlyDelta: row.monthlyDelta,
           totalAmount: row.totalAmount,
           remark: row.remark,
@@ -1022,12 +1066,13 @@ export function createPayrollAdjustments(
     const includeSupplemental = input.includeSupplemental !== false
     const supplementalResolved = includeSupplemental
       ? resolveSupplementalSheets(schoolUid, parsed.supplementalSheets).filter(
-        r => (r.matchStatus === 'matched_active' || r.matchStatus === 'matched_inactive') && r.identityDigest,
+        r => r.matchStatus === 'matched_active' && r.identityDigest,
       )
       : []
 
     const stamp = new Date(options.now()).toISOString()
     const batchUid = 'pa-' + randomUUID()
+    const hasCipherCol = hasPlatformMigration(db, 49)
 
     return db.transaction(() => {
       db.prepare(`
@@ -1041,13 +1086,21 @@ export function createPayrollAdjustments(
         actor.accountUid, actor.name, stamp, stamp,
       )
 
-      const ins = db.prepare(`
-        INSERT INTO fin_payroll_adjustment_rows (
-          row_uid, batch_uid, school_uid, person_uid, identity_hmac, person_name,
-          sheet_name, change_category, monthly_delta, retroactive_amount, total_amount,
-          remark, values_json, row_order, updated_at
-        ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `)
+      const ins = hasCipherCol
+        ? db.prepare(`
+            INSERT INTO fin_payroll_adjustment_rows (
+              row_uid, batch_uid, school_uid, person_uid, identity_hmac, identity_cipher, person_name,
+              sheet_name, change_category, monthly_delta, retroactive_amount, total_amount,
+              remark, values_json, row_order, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
+        : db.prepare(`
+            INSERT INTO fin_payroll_adjustment_rows (
+              row_uid, batch_uid, school_uid, person_uid, identity_hmac, person_name,
+              sheet_name, change_category, monthly_delta, retroactive_amount, total_amount,
+              remark, values_json, row_order, updated_at
+            ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          `)
 
       let insertedCount = 0
       let totalAmount = 0
@@ -1056,22 +1109,41 @@ export function createPayrollAdjustments(
         for (const row of sheet.rows) {
           const digest = identityNumberDigest(row.identity!, keys.digestKey)
           const matched = people.allByDigest.get(digest)
-          ins.run(
-            'par-' + randomUUID(), batchUid, schoolUid, matched?.personUid ?? null, digest, row.personName,
-            sheet.sheetName, row.changeCategory, row.monthlyDelta, row.retroactiveAmount, row.totalAmount,
-            row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
-          )
+          const cipher = hasCipherCol
+            ? (matched?.identityCipher ?? encryptIdentityNumber(row.identity!, keys.encryptionKey, keys.keyId))
+            : null
+          if (hasCipherCol) {
+            ins.run(
+              'par-' + randomUUID(), batchUid, schoolUid, matched?.personUid ?? null, digest, cipher, row.personName,
+              sheet.sheetName, row.changeCategory, row.monthlyDelta, row.retroactiveAmount, row.totalAmount,
+              row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
+            )
+          } else {
+            ins.run(
+              'par-' + randomUUID(), batchUid, schoolUid, matched?.personUid ?? null, digest, row.personName,
+              sheet.sheetName, row.changeCategory, row.monthlyDelta, row.retroactiveAmount, row.totalAmount,
+              row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
+            )
+          }
           insertedCount++
           totalAmount += row.totalAmount ?? 0
         }
       }
 
       for (const row of supplementalResolved) {
-        ins.run(
-          'par-' + randomUUID(), batchUid, schoolUid, row.personUid, row.identityDigest!, row.personName,
-          row.sheetName, '调资补充', row.monthlyDelta, null, row.totalAmount,
-          row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
-        )
+        if (hasCipherCol) {
+          ins.run(
+            'par-' + randomUUID(), batchUid, schoolUid, row.personUid, row.identityDigest!, row.identityCipher, row.personName,
+            row.sheetName, '调资补充', row.monthlyDelta, null, row.totalAmount,
+            row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
+          )
+        } else {
+          ins.run(
+            'par-' + randomUUID(), batchUid, schoolUid, row.personUid, row.identityDigest!, row.personName,
+            row.sheetName, '调资补充', row.monthlyDelta, null, row.totalAmount,
+            row.remark, JSON.stringify(row.values), row.rowOrder, stamp,
+          )
+        }
         insertedCount++
         totalAmount += row.totalAmount ?? 0
       }

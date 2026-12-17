@@ -13,7 +13,6 @@ import { deriveRegionKeys } from '../src/server/people/region-keys.js'
 import { createHrSelfService } from '../src/server/people/self-service.js'
 import { initializeRegion } from '../src/server/regions.js'
 import { registerSchool } from '../src/server/schools.js'
-import { annualReportColumns } from '../src/shared/payroll.js'
 import { request } from './support/http-fixture.js'
 
 const origin = 'https://payroll-ledger-fixture.invalid'
@@ -264,46 +263,12 @@ test('bureau finance-visible HR fields, working years annual +1 (frozen when ret
   assert.ok(!names2027.includes('虚构己'), 'worker post is never reminded')
 })
 
-test('annual payroll report 42-column generation, exact total balancing, inline edit, and XLSX export', async t => {
+test('annual payroll report endpoints are retired on the web service platform', async t => {
   const { app, finHeaders } = await setup(t)
-  const commit = await request(app, 'POST', '/api/schools/s1/payroll-ledger/import/commit', finHeaders, JSON.stringify({ fileName: '2026-11.csv', dataBase64: buildSamplePayrollCsv().toString('base64') }))
-  assert.equal(commit.status, 200)
-
-  const gen = await request(app, 'POST', '/api/schools/s1/payroll-ledger/annual-reports/generate', finHeaders, JSON.stringify({
-    year: 2027,
-    basePeriod: '2026-11',
-    totalPerformance: 90000,
-    totalHeadTeacher: 12000,
-    totalOvertime: 15001,
-    defaultCompulsoryEdu: '否',
-  }))
-  assert.equal(gen.status, 200)
-  const report = (gen.body as { report: { rows: Record<string, string | number | null>[] } }).report
-  assert.equal(report.rows.length, 3)
-
-  const sumPerf = report.rows.reduce((s, r) => s + Number(r['奖励性绩效工资'] ?? 0), 0)
-  const sumOvertime = report.rows.reduce((s, r) => s + Number(r['教师课后延时补贴（元/年）'] ?? 0), 0)
-  assert.equal(sumPerf, 102000)
-  assert.equal(sumOvertime, 15001)
-
-  const rowA = report.rows.find(r => r['姓名'] === '虚构甲')!
-  assert.equal(rowA['民族'], '回')
-  assert.equal(rowA['是否属于义务教育教师'], '否')
-  assert.equal(rowA['工龄(年）'], 16) // 15 + (2027 - 2026)
-  assert.equal(rowA['执行基本工资对应岗位聘用起始时间'], '2025-03-01')
-
-  rowA['说明'] = '测试微调'
-  const saved = await request(app, 'PUT', '/api/schools/s1/payroll-ledger/annual-reports/2027/rows', finHeaders, JSON.stringify({ rows: report.rows }))
-  assert.equal(saved.status, 200)
-
-  const exported = await request(app, 'GET', '/api/schools/s1/payroll-ledger/annual-reports/2027/export', finHeaders)
-  assert.equal(exported.status, 200)
-  const wb = new ExcelJS.Workbook()
-  await wb.xlsx.load(exported.body as unknown as ArrayBuffer)
-  const sheet = wb.worksheets[0]
-  assert.equal(sheet.rowCount, 4)
-  const headerValues = (sheet.getRow(1).values as (string | undefined)[]).slice(1)
-  assert.deepEqual(headerValues, [...annualReportColumns])
+  const retiredGet = await request(app, 'GET', '/api/schools/s1/payroll-ledger/annual-reports', finHeaders)
+  assert.equal(retiredGet.status, 404)
+  const retiredGen = await request(app, 'POST', '/api/schools/s1/payroll-ledger/annual-reports/generate', finHeaders, JSON.stringify({ year: 2027 }))
+  assert.equal(retiredGen.status, 404)
 })
 
 test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400, ID-in-remark guard, annual report zero perf & teaching allowance, and full-ID self payroll', async t => {
@@ -351,21 +316,6 @@ test('payroll ledger review fixes: carry-forward deductions, corrupt upload 400,
   }))
   assert.equal(goodEdit.status, 200)
   assert.equal(goodEdit.body.values['__arbitrary__'], undefined)
-
-  // 5. Annual report: 乡镇补贴 alone must NOT set 教龄津贴, and totalPerformance=0 must not produce negative values
-  const ann = await request(app, 'POST', '/api/schools/s1/payroll-ledger/annual-reports/generate', finHeaders, JSON.stringify({
-    year: 2026,
-    basePeriod: '2026-11',
-    totalPerformance: 0,
-    totalHeadTeacher: 0,
-    totalOvertime: 0,
-    defaultCompulsoryEdu: '是',
-  }))
-  assert.equal(ann.status, 200)
-  const annRow = ann.body.report.rows[0]
-  assert.equal(annRow['乡镇工作补贴（元/月）'], 500)
-  assert.equal(annRow['教龄津贴'], '')
-  assert.equal(annRow['奖励性绩效工资'], 0)
 
   // 6. Self-service payroll query works with name + full ID after publishing
   await request(app, 'PUT', '/api/schools/s1/payroll-ledger/periods/2026-11/status', finHeaders, JSON.stringify({ status: 'published' }))

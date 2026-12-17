@@ -11,8 +11,15 @@ export function buildBasicInfoRegister(db: PlatformDatabase, schoolUid: string, 
     SELECT p.person_uid, p.name FROM people_persons p
     JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL
     ORDER BY p.name, p.person_uid`).all(schoolUid)
-  const records = db.prepare<[string], { person_uid: string; kind: string; values_json: string; revision: number }>(
-    'SELECT person_uid, kind, values_json, revision FROM hr_records WHERE school_uid = ? ORDER BY revision DESC').all(schoolUid)
+  const records = db.prepare<[string], { person_uid: string; kind: string; values_json: string; revision: number }>(`
+    SELECT person_uid, kind, values_json, revision
+    FROM hr_records
+    WHERE school_uid = ? AND status <> 'voided'
+    ORDER BY CASE WHEN status = 'confirmed' THEN 0 ELSE 1 END,
+             CASE WHEN valid_to IS NULL THEN 0 ELSE 1 END,
+             coalesce(valid_from, '') DESC,
+             revision DESC
+  `).all(schoolUid)
   const byPerson = new Map<string, Map<string, Record<string, unknown>>>()
   for (const record of records) {
     const kinds = byPerson.get(record.person_uid) ?? new Map()

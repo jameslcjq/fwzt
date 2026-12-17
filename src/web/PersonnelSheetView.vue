@@ -22,6 +22,7 @@ const props = defineProps<{
   loading?: boolean
   emptyHint?: string
   selectedUid?: string | null
+  showExport?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -183,7 +184,7 @@ function columnsForTab(tab: 'basic' | 'edu' | 'cert' | 'career' | 'all') {
       </div>
       <div class="ws-subbar-right">
         <ElButton size="small" text :disabled="loading" @click="emit('refresh')">刷新</ElButton>
-        <ElButton size="small" type="primary" plain :disabled="loading" @click="emit('export')">导出 Excel</ElButton>
+        <ElButton v-if="showExport !== false" size="small" type="primary" plain :disabled="loading" @click="emit('export')">导出 Excel</ElButton>
         <span class="ws-pagination-info">
           共 {{ total }} 行，{{ showingFrom }}-{{ showingTo }}（{{ page }}/{{ totalPages }} 页）
         </span>

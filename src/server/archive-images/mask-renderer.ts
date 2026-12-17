@@ -135,8 +135,9 @@ export function createMaskRenderer(options: { maxConcurrency?: number; maxQueue?
     } catch {
       throw new MaskRendererError('invalid_image', '无法解析档案查验图片')
     }
-    const width = meta.width ?? 0
-    const height = meta.height ?? 0
+    const swapped = typeof meta.orientation === 'number' && meta.orientation >= 5 && meta.orientation <= 8
+    const width = (swapped ? meta.height : meta.width) ?? 0
+    const height = (swapped ? meta.width : meta.height) ?? 0
     if (width <= 0 || height <= 0 || width > 10_000 || height > 10_000) {
       throw new MaskRendererError('invalid_image', '档案查验图片尺寸异常')
     }
@@ -172,8 +173,9 @@ export function createMaskRenderer(options: { maxConcurrency?: number; maxQueue?
         top: tableArea.y1,
       })
 
-      // Step 2: Restore ONLY the table header (`headerArea`) from the original image.
+      // Step 2: Restore ONLY the table header (`headerArea`) from the EXIF-oriented image.
       const headerStrip = await sharp(input.imageBuffer, { limitInputPixels: 100_000_000 })
+        .rotate()
         .extract({
           left: headerArea.x1,
           top: headerArea.y1,
@@ -188,9 +190,10 @@ export function createMaskRenderer(options: { maxConcurrency?: number; maxQueue?
         top: headerArea.y1,
       })
 
-      // Step 3: Restore ONLY the teacher's own verified row bands (`[y1, y2]`) from the original image.
+      // Step 3: Restore ONLY the teacher's own verified row bands (`[y1, y2]`) from the EXIF-oriented image.
       for (const box of resolvedBands) {
         const rowStrip = await sharp(input.imageBuffer, { limitInputPixels: 100_000_000 })
+          .rotate()
           .extract({
             left: box.x1,
             top: box.y1,
@@ -215,8 +218,9 @@ export function createMaskRenderer(options: { maxConcurrency?: number; maxQueue?
       top: 0,
     })
 
-    // Render final JPEG strictly in memory (metadata stripped by default in sharp).
+    // Render final JPEG strictly in memory (auto-oriented and metadata stripped by default in sharp).
     return sharp(input.imageBuffer, { limitInputPixels: 100_000_000 })
+      .rotate()
       .composite(composites)
       .jpeg({ quality: 80 })
       .toBuffer()

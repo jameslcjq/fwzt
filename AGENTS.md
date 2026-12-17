@@ -141,6 +141,10 @@
     - 纯 Node `node:crypto` 实现 R2 S3 SigV4 预签名直传（锁对象键、`image/jpeg`、`Content-Length ≤ 1MB`、短时有效）与 Cloudflare Worker `payroll-archive-img`（`https://archive-img.yunbg.vip/archive-img?k=&exp=&sig=`）短时签名直连查看（供本校授权管理员/财务/人事，不经中台带宽）；支持哈希秒传去重、零重传坐标/绑定更新、撤销即停查并清理无引用的 R2 对象。
     - 新增依赖 `sharp@0.35.6` 实现服务端内存白名单像素级真遮罩（零落盘、限并发 ≤ 2）：对已人工复核且具备有效坐标的集体审批表，先整块涂白人员明细区再贴回表头与本人行并叠加个人核对水印（个人单页直接叠水印），挂载至教师扫码自助页（`/hr/self`）与登录后「我的」查档接口，严格按本校在册归属隔离。
     - **未建人事档案学校支持（迁移 `048`，2026-12-16 确认方案 B）**：重建 `hr_archive_page_rows` 允许 `person_uid` 为空、增加 `person_name` 与带密钥 HMAC-SHA256 摘要 `identity_hmac`（绝不存明文身份证号）；客户端未匹配到 `personUid` 时可直接传 `personName` + 18 位 `identityNumber` 绑定（若人事已有同证件号人员则自动关联）；教师在扫码自助页（含 `payrollOnly` 及仅发布档案查验图场景）均可凭姓名 + 18 位身份证号进入「档案查验」查看本人脱敏查验图（本校已调出/离校人员仍拦截）；`/api/client/v1/schools/:schoolUid/hr/roster` 同时兼容 `?includeDeparted=1` 与 `?includeLeft=1`。
+  - **2026-12-17 用户确认（巡检修复合入与移除网页端 42 列《工资年报》，迁移 `049`）**：
+    - 移除网页服务中台 42 列《工资年报》路由、生成/导出逻辑与前端页签（`fin_payroll_annual_reports` 历史表保留不删）。
+    - 新增迁移 `049`：为 `fin_payroll_rows`、`fin_payroll_adjustment_rows`、`hr_archive_page_rows` 追加可空 `identity_cipher` 列并从 `people_persons` 按 `person_uid` 及 `identity_hmac` 回填；`correctIdentity` 跨校同步同一 `person_uid` 的全部历史行；`rotateRegionKeys` 同步轮换并校验上述三张关联表，遇无密文未建档孤立行显式拒绝。
+    - 安全与业务加固：登记表导出仅限 `school_hr`，`registers/master/view` 对纯 `school_academic` 脱敏证件号/电话/住址；客户端 `/auth/license-session` 采用定长设备指纹防长主机名绕过吊销，并在「本校账号」提供已吊销终端一键恢复；OFD 解析限制真实解压字节数防 Zip 炸弹；档案查验图遮罩自动适配 EXIF 方向；政策标准表默认按当日命中已生效版本；报账科目/银行账号删除与改名记入墓碑防止旧库回灌，列表刷新继续增量同步小程序新扫码发票，分批报销中的发票禁止替换电子附件。
   - 正式环境入口 `src/server/main.ts`：配置文件不含机密，机密经 systemd `LoadCredential` 逐个文件读取；库版本落后时必须带 `--migrate` 启动，并先写一份 `VACUUM INTO` 备份。
 
 ---

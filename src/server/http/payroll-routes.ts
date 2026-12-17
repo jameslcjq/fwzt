@@ -3,7 +3,6 @@ import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { createPayrollLedger, PayrollLedgerError } from '../people/payroll-ledger.js'
 import { createPayrollAdjustments } from '../people/payroll-adjustments.js'
-import { createPayrollAnnualReport } from '../people/payroll-annual-report.js'
 import { buildGradePromotionReminders, createPayrollSettings, cstYear, cstYearMonth } from '../people/payroll-settings.js'
 import { createSchoolGate, type GateOptions, type SchoolAccess } from './school-access.js'
 
@@ -19,7 +18,6 @@ export function createPayrollLedgerRouter(
   const adjustments = hasPlatformMigration(db, 43)
     ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys })
     : null
-  const annual = createPayrollAnnualReport(db, { now: options.now, identityKeys: options.identityKeys })
   const settings = createPayrollSettings(db, options.now)
   const access = (response: Response) => response.locals.access as SchoolAccess
   const actorOf = (response: Response) => {
@@ -182,57 +180,6 @@ export function createPayrollLedgerRouter(
     const currentYearMonth = cstYearMonth(nowMs)
     const rules = settings.getGradePromotionRules()
     return buildGradePromotionReminders(db, access(res).school.schoolUid, targetYear, currentYearMonth, rules)
-  }))
-
-  const parseYearParam = (raw: unknown): number => {
-    const s = String(raw ?? '').trim()
-    if (!/^\d{4}$/.test(s)) throw new PayrollLedgerError('invalid', '年度无效')
-    const year = Number(s)
-    if (year < 2000 || year > 2100) throw new PayrollLedgerError('invalid', '年度无效')
-    return year
-  }
-
-  // ---- Finance-only annual payroll report (42 columns) ----
-  router.get('/annual-reports', gate.requireSchool(['school_finance'], 'hr'), handle((_req, res) => ({
-    reports: annual.listYears(access(res).school.schoolUid),
-  })))
-
-  router.get('/annual-reports/:year', gate.requireSchool(['school_finance'], 'hr'), handle((req, res) => {
-    const year = parseYearParam(req.params.year)
-    const report = annual.getReport(access(res).school.schoolUid, year)
-    return { report }
-  }))
-
-  router.post('/annual-reports/generate', gate.requireSchool(['school_finance'], 'hr', true), jsonSmall, handle((req, res) => {
-    const body = (req.body ?? {}) as Record<string, unknown>
-    const report = annual.generate(access(res).school.schoolUid, actorOf(res), {
-      year: Number(body.year),
-      basePeriod: String(body.basePeriod ?? '').trim(),
-      totalPerformance: Number(body.totalPerformance ?? 0),
-      totalHeadTeacher: Number(body.totalHeadTeacher ?? 0),
-      totalOvertime: Number(body.totalOvertime ?? 0),
-      defaultCompulsoryEdu: body.defaultCompulsoryEdu === '否' ? '否' : '是',
-    })
-    return { report }
-  }))
-
-  router.put('/annual-reports/:year/rows', gate.requireSchool(['school_finance'], 'hr', true), jsonLarge, handle((req, res) => {
-    const year = parseYearParam(req.params.year)
-    const body = (req.body ?? {}) as Record<string, unknown>
-    const report = annual.saveRows(access(res).school.schoolUid, year, actorOf(res), body.rows)
-    return { report }
-  }))
-
-  router.get('/annual-reports/:year/export', gate.requireSchool(['school_finance'], 'hr'), handle(async (req, res) => {
-    const year = parseYearParam(req.params.year)
-    const school = access(res).school
-    const report = annual.getReport(school.schoolUid, year)
-    if (!report) throw new PayrollLedgerError('not_found', `${year} 年度工资年报尚未生成`)
-    const buffer = await annual.exportWorkbook(school.name, report)
-    const fileName = encodeURIComponent(`${school.name}-${year}年工资年报.xlsx`)
-    res.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
-    res.set('Content-Disposition', `attachment; filename*=UTF-8''${fileName}`)
-    res.send(buffer)
   }))
 
   router.use(((error: { status?: number; type?: string } | null, _request, response, next) => {

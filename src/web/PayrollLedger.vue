@@ -8,7 +8,6 @@ import { isRecord } from './api'
 import { confirmAction } from './dialog'
 import { describeSchoolError, SchoolApiError, schoolRequest } from './school-api'
 import {
-  annualReportColumns,
   financeHrFieldCatalog,
   payrollDeductionColumns,
   payrollEarningColumns,
@@ -19,7 +18,7 @@ import {
 const props = defineProps<{ schoolUid: string; readOnly?: boolean }>()
 const emit = defineEmits<{ expired: [] }>()
 
-type Tab = 'ledger' | 'adjustments' | 'reconcile' | 'hrRoster' | 'annual'
+type Tab = 'ledger' | 'adjustments' | 'reconcile' | 'hrRoster'
 const tab = ref<Tab>('ledger')
 const busy = ref(false)
 const error = ref('')
@@ -220,11 +219,11 @@ const filteredAdjRows = computed(() => {
   return rows.filter(r => r.personName.includes(q) || r.changeCategory.includes(q) || r.remark.includes(q) || r.sheetName.includes(q))
 })
 const adjSupplementalMatchedCount = computed(() =>
-  (adjImport.preview?.supplemental ?? []).filter(s => s.matchStatus === 'matched_active' || s.matchStatus === 'matched_inactive').length,
+  (adjImport.preview?.supplemental ?? []).filter(s => s.matchStatus === 'matched_active').length,
 )
 const adjSupplementalStatusText: Record<AdjustmentPreview['supplemental'][number]['matchStatus'], string> = {
   matched_active: '在册唯一匹配（可导入）',
-  matched_inactive: '历史在册匹配（可导入，已离校不开放原校自助）',
+  matched_inactive: '历史离退人员（跳过，需补身份证号）',
   ambiguous: '重名冲突（跳过，需补身份证号）',
   unmatched: '人事未建档（跳过，需补身份证号）',
 }
@@ -258,33 +257,6 @@ const filteredHrRows = computed(() => {
   return hrRosterRows.value.filter(r => r.name.includes(q))
 })
 
-// ---- Annual report ----
-interface AnnualReport {
-  reportUid: string
-  year: number
-  basePeriod: string
-  totalPerformance: number
-  totalHeadTeacher: number
-  totalOvertime: number
-  defaultCompulsoryEdu: '是' | '否'
-  rows: Record<string, string | number | null>[]
-  updatedByName: string
-  updatedAt: string
-}
-const annualForm = reactive({
-  year: new Date().getFullYear(),
-  basePeriod: '',
-  totalPerformance: 0,
-  totalHeadTeacher: 0,
-  totalOvertime: 0,
-  defaultCompulsoryEdu: '是' as '是' | '否',
-})
-const annualReport = ref<AnnualReport | null>(null)
-const annualEditableCols = new Set([
-  '民族', '是否在编', '工龄(年）', '不计算工龄的大专以上学龄（年）',
-  '是否属于义务教育教师', '奖励性绩效工资', '教师课后延时补贴（元/年）', '备注', '说明',
-])
-
 const fmtMoney = (v: unknown) => {
   const n = Number(v ?? 0)
   return Number.isFinite(n) ? n.toFixed(2) : '0.00'
@@ -312,7 +284,6 @@ async function loadPeriods(selectPeriod?: string) {
     ? selectPeriod
     : (activePeriod.value && list.some(p => p.period === activePeriod.value) ? activePeriod.value : (list[0]?.period ?? ''))
   activePeriod.value = next
-  if (!annualForm.basePeriod && list[0]) annualForm.basePeriod = list[0].period
   if (next) {
     const d = await schoolRequest(props.schoolUid, 'payroll-ledger/periods/' + encodeURIComponent(next))
     detail.value = isRecord(d) ? (d as unknown as PeriodDetail) : null
@@ -347,23 +318,6 @@ async function loadHrRoster() {
     if (isRecord(res)) {
       hrRosterFields.value = Array.isArray(res.visibleFields) ? (res.visibleFields as string[]) : []
       hrRosterRows.value = Array.isArray(res.rows) ? (res.rows as typeof hrRosterRows.value) : []
-    }
-  })
-}
-
-async function loadAnnualReport() {
-  await run(async () => {
-    const res = await schoolRequest(props.schoolUid, `payroll-ledger/annual-reports/${annualForm.year}`)
-    if (isRecord(res) && isRecord(res.report)) {
-      const r = res.report as unknown as AnnualReport
-      annualReport.value = r
-      annualForm.basePeriod = r.basePeriod
-      annualForm.totalPerformance = r.totalPerformance
-      annualForm.totalHeadTeacher = r.totalHeadTeacher
-      annualForm.totalOvertime = r.totalOvertime
-      annualForm.defaultCompulsoryEdu = r.defaultCompulsoryEdu
-    } else {
-      annualReport.value = null
     }
   })
 }
@@ -508,60 +462,11 @@ async function removeRow(row: PayrollRow) {
   })
 }
 
-async function generateAnnual() {
-  await run(async () => {
-    const res = await schoolRequest(props.schoolUid, 'payroll-ledger/annual-reports/generate', {
-      method: 'POST',
-      body: { ...annualForm },
-    }) as { report: AnnualReport }
-    annualReport.value = res.report
-    notice.value = `已生成 ${res.report.year} 年工资年报（共 ${res.report.rows.length} 人）。可在表格中微调后保存并导出 Excel。`
-  })
-}
-
-async function saveAnnualRows() {
-  if (!annualReport.value) return
-  await run(async () => {
-    const res = await schoolRequest(props.schoolUid, `payroll-ledger/annual-reports/${annualReport.value!.year}/rows`, {
-      method: 'PUT',
-      body: { rows: annualReport.value!.rows },
-    }) as { report: AnnualReport }
-    annualReport.value = res.report
-    notice.value = `已保存 ${res.report.year} 年工资年报微调结果。`
-  })
-}
-
-async function exportAnnualExcel() {
-  if (!annualReport.value) return
-  const year = annualReport.value.year
-  await run(async () => {
-    const res = await fetch(`/api/schools/${encodeURIComponent(props.schoolUid)}/payroll-ledger/annual-reports/${year}/export`, {
-      credentials: 'same-origin',
-      cache: 'no-store',
-    })
-    if (res.status === 401) { emit('expired'); return }
-    if (!res.ok) {
-      const body = await res.json().catch(() => null) as { message?: string } | null
-      throw new Error(body?.message || '导出工资年报失败')
-    }
-    const blob = await res.blob()
-    const url = URL.createObjectURL(blob)
-    const a = document.createElement('a')
-    a.href = url
-    a.download = `${year}年工资年报.xlsx`
-    document.body.appendChild(a)
-    a.click()
-    document.body.removeChild(a)
-    URL.revokeObjectURL(url)
-  })
-}
-
 function switchTab(next: Tab) {
   tab.value = next
   if (next === 'adjustments') void loadAdjustments()
   else if (next === 'reconcile') void loadReconcile()
   else if (next === 'hrRoster') void loadHrRoster()
-  else if (next === 'annual') void loadAnnualReport()
 }
 
 async function loadAdjustments(selectUid?: string) {
@@ -688,8 +593,6 @@ watch(() => props.schoolUid, () => {
   promotionItems.value = []
   hrRosterFields.value = []
   hrRosterRows.value = []
-  annualReport.value = null
-  annualForm.basePeriod = ''
   void run(async () => { await loadPeriods() })
 })
 
@@ -708,7 +611,6 @@ onMounted(() => {
       <button type="button" role="tab" :class="['pl-tab', tab === 'adjustments' ? 'is-active' : '']" @click="switchTab('adjustments')">工资变动明细</button>
       <button type="button" role="tab" :class="['pl-tab', tab === 'reconcile' ? 'is-active' : '']" @click="switchTab('reconcile')">人薪核对与晋档提醒</button>
       <button type="button" role="tab" :class="['pl-tab', tab === 'hrRoster' ? 'is-active' : '']" @click="switchTab('hrRoster')">人事信息（只读）</button>
-      <button type="button" role="tab" :class="['pl-tab', tab === 'annual' ? 'is-active' : '']" @click="switchTab('annual')">工资年报</button>
     </div>
 
     <!-- Tab 1: Monthly Payroll Ledger -->
@@ -944,54 +846,6 @@ onMounted(() => {
       </div>
     </div>
 
-    <!-- Tab 4: Annual Payroll Report (42 columns) -->
-    <div v-else class="pl-section">
-      <div class="pl-annual-bar">
-        <label>年度 <input v-model.number="annualForm.year" type="number" min="2020" max="2099" style="width:5.5rem;" @change="loadAnnualReport"></label>
-        <label>基准月份
-          <select v-model="annualForm.basePeriod" class="pl-select">
-            <option v-for="p in periods" :key="p.period" :value="p.period">{{ p.period }}</option>
-          </select>
-        </label>
-        <label>奖励性绩效总额 <input v-model.number="annualForm.totalPerformance" type="number" step="1" style="width:7rem;"></label>
-        <label>班主任津贴总额 <input v-model.number="annualForm.totalHeadTeacher" type="number" step="1" style="width:7rem;"></label>
-        <label>课后延时补贴总额 <input v-model.number="annualForm.totalOvertime" type="number" step="1" style="width:7rem;"></label>
-        <label>义务教育教师默认
-          <select v-model="annualForm.defaultCompulsoryEdu" class="pl-select">
-            <option value="是">是</option>
-            <option value="否">否</option>
-          </select>
-        </label>
-        <ElButton v-if="!readOnly" type="primary" :disabled="busy || !annualForm.basePeriod" @click="generateAnnual">生成工资年报</ElButton>
-        <ElButton v-if="!readOnly && annualReport" :disabled="busy" @click="saveAnnualRows">保存微调</ElButton>
-        <ElButton v-if="annualReport" type="success" @click="exportAnnualExcel">导出 Excel</ElButton>
-      </div>
-
-      <div v-if="annualReport" class="ui-table-wrap" style="margin-top:0.75rem;">
-        <p class="ui-muted" style="margin:0 0 0.5rem;font-size:0.86rem;">
-          共 {{ annualReport.rows.length }} 人（基准月份：{{ annualReport.basePeriod }}，最近更新：{{ annualReport.updatedByName }}）。浅黄底色列支持直接修改，改完点击“保存微调”。
-        </p>
-        <table class="pl-table">
-          <thead>
-            <tr><th v-for="col in annualReportColumns" :key="col">{{ col }}</th></tr>
-          </thead>
-          <tbody>
-            <tr v-for="(row, rIdx) in annualReport.rows" :key="rIdx">
-              <td v-for="col in annualReportColumns" :key="col" :class="annualEditableCols.has(col) ? 'is-editable' : ''">
-                <input
-                  v-if="!readOnly && annualEditableCols.has(col)"
-                  v-model="row[col]"
-                  class="pl-cell-input"
-                >
-                <span v-else>{{ row[col] ?? '' }}</span>
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
-      <p v-else class="ui-muted" style="margin-top:1rem;">选择基准月份并填写年度总额后，点击“生成工资年报”即可一键生成 42 列标准年报。</p>
-    </div>
-
     <!-- SidePanel: Teacher Self-Service QR & Link -->
     <SidePanel v-if="selfLink.open" title="教师自助查询二维码与链接" @close="selfLink.open = false">
       <div class="pl-preview" style="display:grid;gap:0.85rem;">
@@ -1172,10 +1026,6 @@ onMounted(() => {
 .pl-card { border: 1px solid var(--ui-border, #e5e7eb); border-radius: 8px; padding: 0.85rem; background: #fff; }
 .pl-card h3 { margin: 0 0 0.5rem; font-size: 0.94rem; }
 .pl-card ul { margin: 0; padding-left: 1.15rem; font-size: 0.88rem; }
-.pl-annual-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 0.6rem 0.9rem; padding: 0.75rem; background: #f8fafc; border-radius: 8px; border: 1px solid var(--ui-border, #e5e7eb); }
-.pl-annual-bar label { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.88rem; }
-.pl-table td.is-editable { background: #fffbeb; padding: 0.15rem 0.25rem; }
-.pl-cell-input { width: 6.5rem; border: 1px solid #d1d5db; border-radius: 4px; padding: 0.2rem 0.35rem; font-size: 0.85rem; background: #fff; }
 .pl-edit-form h3 { margin: 0.75rem 0 0.4rem; font-size: 0.92rem; }
 .pl-edit-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.5rem 0.75rem; }
 .pl-edit-grid label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.84rem; }

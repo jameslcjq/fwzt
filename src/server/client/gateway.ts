@@ -77,7 +77,11 @@ export type IdempotencyCheckResult =
   | { hit: true; match: false }
 
 export class ClientGatewayError extends Error {
-  constructor(readonly code: 'invalid' | 'not_found' | 'conflict' | 'forbidden', message: string) {
+  constructor(
+    readonly code: 'invalid' | 'not_found' | 'conflict' | 'forbidden',
+    message: string,
+    readonly clientErrorCode?: string,
+  ) {
     super(message)
   }
 }
@@ -179,6 +183,7 @@ interface RawTokenVerifyRow {
   expiresAt: number | null
   tokenRevokedAt: number | null
   instanceStatus: 'active' | 'revoked'
+  instanceCreatedByName: string
   accountLoginName: string | null
   accountDisplayName: string | null
   accountDisabled: number | null
@@ -229,7 +234,7 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
            t.school_uid AS schoolUid, s.name AS schoolName, s.status AS schoolStatus,
            t.app_code AS appCode, t.tier, t.account_uid AS accountUid,
            t.credential_version AS tokenCredentialVersion, t.expires_at AS expiresAt,
-           t.revoked_at AS tokenRevokedAt, i.status AS instanceStatus,
+           t.revoked_at AS tokenRevokedAt, i.status AS instanceStatus, i.created_by_name AS instanceCreatedByName,
            a.login_name AS accountLoginName, a.display_name AS accountDisplayName,
            a.disabled AS accountDisabled, a.must_change_password AS accountMustChangePassword,
            a.credential_version AS accountCredentialVersion
@@ -374,6 +379,42 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     return { instance }
   }
 
+  function restoreInstance(
+    schoolUid: string,
+    instanceUid: string,
+    actor: ClientActor,
+  ): { instance: ClientInstanceInfo } {
+    const ts = now()
+    const existing = readInstance.get(ts, schoolUid, instanceUid)
+    if (!existing) throw new ClientGatewayError('not_found', '未找到该客户端实例')
+    if (existing.status === 'active') return { instance: existing }
+
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE auth_client_instances
+        SET status = 'active', revoked_at = NULL, revoked_by_account_uid = NULL, revoked_by_name = NULL
+        WHERE instance_uid = ? AND school_uid = ?
+      `).run(instanceUid, schoolUid)
+
+      writeAudit.run(
+        schoolUid,
+        'client_instance_restored',
+        JSON.stringify({ instanceUid, appCode: existing.appCode, label: existing.label }),
+        actor.accountUid,
+        actor.name,
+        ts,
+      )
+    }).immediate()
+
+    const instance = readInstance.get(ts, schoolUid, instanceUid)
+    if (!instance) throw new Error('Failed to reload restored client instance')
+    return { instance }
+  }
+
+  const hasInstanceTokenStmt = db.prepare<[string], { hit: number }>(
+    "SELECT 1 AS hit FROM auth_client_tokens WHERE instance_uid = ? AND tier = 'instance' LIMIT 1",
+  )
+
   function verifyBearerToken(rawToken: string): VerifyTokenResult {
     const tokenHash = hashClientToken(rawToken)
     if (!tokenHash) return { ok: false, reason: 'token_invalid' }
@@ -395,7 +436,9 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
       ) {
         return { ok: false, reason: 'token_revoked' }
       }
-      if (row.accountMustChangePassword === 1) {
+      const isPureLicenseAutoBound = row.instanceCreatedByName === '软件授权自动绑定'
+        && !hasInstanceTokenStmt.get(row.instanceUid)
+      if (row.accountMustChangePassword === 1 && !isPureLicenseAutoBound) {
         return { ok: false, reason: 'password_change_required' }
       }
       roles = readAccountGrants(db, row.accountUid, ts)
@@ -582,6 +625,7 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
       schoolUid: string
       appCode: ClientAppCode
       deviceLabel: string
+      deviceIdPrefix?: string
     },
     ttlMs = 12 * 3_600_000,
   ): {
@@ -594,10 +638,16 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     if (!school || school.status === 'inactive') {
       throw new ClientGatewayError('not_found', '学校不存在或已停用')
     }
-    const label = ('授权终端:' + (input.deviceLabel || 'desktop').trim()).slice(0, 80)
+    const cleanDevicePrefix = typeof input.deviceIdPrefix === 'string'
+      ? input.deviceIdPrefix.trim().replace(/[^a-zA-Z0-9]/g, '').slice(0, 16)
+      : ''
+    const rawBase = (input.deviceLabel || 'desktop').trim()
+    const label = cleanDevicePrefix && rawBase.endsWith('-' + cleanDevicePrefix)
+      ? ('授权终端:' + rawBase.slice(0, Math.max(1, 74 - cleanDevicePrefix.length)) + '-' + cleanDevicePrefix).slice(0, 80)
+      : ('授权终端:' + rawBase).slice(0, 80)
     const ts = now()
 
-    const candidate = db.prepare<[string], {
+    const candidate = db.prepare<[string, number, number], {
       accountUid: string
       loginName: string
       displayName: string
@@ -609,23 +659,24 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
       JOIN auth_memberships m ON m.account_uid = a.account_uid
       WHERE m.scope = 'school'
         AND m.school_uid = ?
-        AND m.valid_until IS NULL
+        AND m.valid_from <= ?
+        AND (m.valid_until IS NULL OR m.valid_until > ?)
         AND m.role IN ('school_finance', 'school_hr', 'school_admin')
         AND a.disabled = 0
-        AND a.must_change_password = 0
-      ORDER BY CASE m.role
-        WHEN 'school_finance' THEN 0
-        WHEN 'school_hr' THEN 1
-        WHEN 'school_admin' THEN 2
-        ELSE 3
-      END, a.rowid ASC
+      ORDER BY a.must_change_password ASC,
+        CASE m.role
+          WHEN 'school_finance' THEN 0
+          WHEN 'school_hr' THEN 1
+          WHEN 'school_admin' THEN 2
+          ELSE 3
+        END, a.rowid ASC
       LIMIT 1
-    `).get(input.schoolUid)
+    `).get(input.schoolUid, ts, ts)
 
     if (!candidate) {
       throw new ClientGatewayError(
         'forbidden',
-        '本校尚无已激活并修改过初始密码的财务/人事/管理员账号，请先在服务中台启用本校账号',
+        '本校尚无启用的财务/人事/管理员账号，请先联系管理员在服务中台开通本校账号',
       )
     }
 
@@ -640,12 +691,21 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     const expiresAt = ts + ttlMs
 
     const instanceUid = db.transaction((): string => {
-      const existingInst = db.prepare<[string, string, string], { instanceUid: string }>(`
-        SELECT instance_uid AS instanceUid
+      const existingInst = db.prepare<[string, string, string, string, string], { instanceUid: string; status: 'active' | 'revoked' }>(`
+        SELECT instance_uid AS instanceUid, status
         FROM auth_client_instances
-        WHERE school_uid = ? AND app_code = ? AND label = ? AND status = 'active'
-        ORDER BY created_at DESC LIMIT 1
-      `).get(input.schoolUid, input.appCode, label)
+        WHERE school_uid = ? AND app_code = ?
+          AND (label = ? OR (? <> '' AND label LIKE '授权终端:%-' || ?))
+        ORDER BY created_at DESC, rowid DESC LIMIT 1
+      `).get(input.schoolUid, input.appCode, label, cleanDevicePrefix, cleanDevicePrefix)
+
+      if (existingInst?.status === 'revoked') {
+        throw new ClientGatewayError(
+          'forbidden',
+          '该终端接入授权已被学校管理员吊销，请联系学校管理员在「本校账号 → 桌面客户端接入」恢复启用',
+          'instance_revoked',
+        )
+      }
 
       let activeInstanceUid = existingInst?.instanceUid
       if (!activeInstanceUid) {
@@ -703,6 +763,7 @@ export function createClientGateway(db: PlatformDatabase, now: () => number) {
     issueInstance,
     rotateInstanceToken,
     revokeInstance,
+    restoreInstance,
     verifyBearerToken,
     touchInstanceUsage,
     loginUserToken,

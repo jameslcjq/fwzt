@@ -37,7 +37,7 @@ export function createTravelRouter(db: PlatformDatabase, options: GateOptions & 
   const cashierOnly = hasV40 ? ['school_cashier', 'school_travel'] : writers
   if (hasPlatformMigration(db, 26)) {
     mountAttachmentRoutes(router, db, gate, { attachmentDir: options.attachmentDir, path: '/applications/:uid/attachments', param: 'uid',
-      ownerType: 'travel_application', module: 'travel', readers: staff, writers })
+      ownerType: 'travel_application', module: 'travel', readers: staff, writers: cashierOnly })
   }
   const json = [(request: Request, response: Response, next: () => void) => {
     if (!request.is('application/json')) response.status(415).json({ error: 'unsupported_media_type' })

@@ -109,6 +109,7 @@ const app = createPlatformApp({
   ...(Object.keys(config.licensing.claimKeys).length ? { licenseClaims: trustedKeysFrom(config.licensing.claimKeys) } : {}),
   licenseEnforcement: config.licensing.enforcement,
   licenseAdminUrl: config.licensing.adminUrl,
+  ...(config.licensing.verifyUrl ? { licenseVerifyUrl: config.licensing.verifyUrl } : {}),
   ...(config.archiveImages?.enabled && secrets.archiveImages
     ? {
       archiveImages: {

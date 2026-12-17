@@ -349,10 +349,10 @@ export function createHrRouter(
       response.json(assessments.setFinalized(school.schoolUid, { accountUid, name: accountName }, Number(body.year), body.finalized, typeof body.reason === 'string' ? body.reason : undefined))
     })
     // The bureau's registration form (附件 4): pulled from the records the school already keeps, plus the settled grade.
-    router.get('/assessments/register', gate.requireSchool(readers, 'hr'), async (request, response) => {
-      const { school } = access(response)
+    router.get('/assessments/register', gate.requireSchool(hrWriters, 'hr'), async (request, response) => {
+      const { school, readOnly } = access(response)
       const year = Number(request.query.year)
-      const register = buildAssessmentRegister(db, school.schoolUid, school.name, year, options.now)
+      const register = buildAssessmentRegister(db, school.schoolUid, school.name, year, options.now, undefined, readOnly)
       const workbook = new ExcelJS.Workbook()
       workbook.creator = '老九办公云平台'
       workbook.created = new Date()
@@ -373,7 +373,7 @@ export function createHrRouter(
       response.set('Content-Disposition', 'attachment; filename="' + encodeURIComponent(school.name + '-' + year + '年度考核结果登记表.xlsx') + '"')
       response.send(Buffer.from(buffer))
     })
-    router.get('/people/basic-info-register', gate.requireSchool(readers, 'hr'), async (_request, response) => {
+    router.get('/people/basic-info-register', gate.requireSchool(hrWriters, 'hr'), async (_request, response) => {
       const { school } = access(response)
       const register = buildBasicInfoRegister(db, school.schoolUid, school.name, options.now)
       const workbook = new ExcelJS.Workbook()

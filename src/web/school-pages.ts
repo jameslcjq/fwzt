@@ -44,7 +44,7 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
   { key: 'reimburseSettings', group: '报账', label: '设置', description: '集中管理报账明细与报销凭证的打印设置与模板编辑、差旅四联单模板与打印设置、差旅默认参数与扫码二维码。', module: ['invoice', 'travel'],
     roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
-  { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对、查看只读人事信息及生成工资年报。', module: 'hr',
+  { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对及查看只读人事信息。', module: 'hr',
     roles: ['school_finance'] },
   // module '' : not tied to a licensed module, so a school can always manage its own accounts.
   { key: 'accounts', group: '管理', label: '本校账号', description: '给本校人员建账号、改岗位、重置密码、停用账号。', module: '',
@@ -58,9 +58,13 @@ export function actingRoleFor(page: SchoolPage, held: readonly string[]): string
   return page.roles.find(role => held.includes(role))
 }
 
+function expandModuleAliases(mod: string): readonly string[] {
+  return mod === 'hr' ? ['hr', 'academic', 'verify'] : [mod]
+}
+
 function pageModuleList(module: string | readonly string[]): readonly string[] {
-  if (Array.isArray(module)) return module
-  return module === '' ? [] : [module as string]
+  if (Array.isArray(module)) return module.flatMap(expandModuleAliases)
+  return module === '' ? [] : expandModuleAliases(module as string)
 }
 
 export function visibleSchoolPages(roles: readonly string[], modules: readonly string[] | undefined): SchoolPage[] {

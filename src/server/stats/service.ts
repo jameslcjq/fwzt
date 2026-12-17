@@ -1,6 +1,7 @@
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
 import { definitions, type RecordKind } from '../../shared/profile-fields.js'
 import { createCustomFields } from '../people/custom-fields.js'
+import { computeEffectiveWorkingYears, cstYear, parseYearPrefix } from '../people/payroll-settings.js'
 import { educationRank } from './normalize.js'
 import { runPivot, type PivotTable } from './pivot.js'
 import { CUSTOM_REPORT_PREFIX, drillStatReport, runStatReport, STAT_DRILL_FIELDS, STAT_SOURCE_TABLE, statReportDefs, type StatEducationRecord, type StatInputRow } from './stat-reports.js'
@@ -38,13 +39,13 @@ const inForce = (list: ArchiveRecord[]) => [...list].sort((a, b) => ((b.validTo 
 // are supplemented from the migrated row.
 const archiveOwnedFields = new Set([
   '姓名', '性别', '身份证号码', '民族', '籍贯', '政治面貌', '入党时间', '出生日期', '联系电话', '现住址',
-  '参加工作时间', '本县入编时间', '进本单位时间', '备注', '最高学历', '职称', '职称学科', '职称获得时间', '岗位职务', '职级',
+  '参加工作时间', '工作年限', '工龄', '应计学龄', '本县入编时间', '进本单位时间', '备注', '最高学历', '职称', '职称学科', '职称获得时间', '岗位职务', '职级',
   '岗位等级聘用时间', '任命单位', '批复文号', '在现单位任现职时间', '人员状态', '编制类别', '聘期内合同起止时间', '单位名称',
 ])
 const payrollOnlyFallback = (migrated: Record<string, unknown> | undefined) =>
   migrated ? Object.fromEntries(Object.entries(migrated).filter(([key]) => !archiveOwnedFields.has(key))) : {}
 
-export function archiveStatRow(records: ArchiveRecord[]): Record<string, unknown> | null {
+export function archiveStatRow(records: ArchiveRecord[], targetYear?: number): Record<string, unknown> | null {
   const live = records.filter(record => record.status === 'confirmed')
   const ofKind = (kind: string) => live.filter(record => record.kind === kind)
   const basic = ofKind('basic')[0]?.values
@@ -52,19 +53,30 @@ export function archiveStatRow(records: ArchiveRecord[]): Record<string, unknown
   const education = ofKind('education').sort((a, b) => educationRank(b.values.学历) - educationRank(a.values.学历))[0]?.values
   const title = ofKind('title').sort((a, b) => String(b.values.获得日期 ?? '').localeCompare(String(a.values.获得日期 ?? '')))[0]?.values
   const appointment = inForce(ofKind('appointment'))
-  const employment = inForce(ofKind('employment'))?.values
+  const employmentRec = inForce(ofKind('employment'))
+  const employment = employmentRec?.values
+  const effectiveYears = targetYear !== undefined
+    ? computeEffectiveWorkingYears({
+        rawYears: basic.工作年限,
+        baseYear: basic.工作年限核定年份,
+        targetYear,
+        status: employment?.人员状态,
+        inactiveYear: parseYearPrefix(employmentRec?.validFrom),
+      })
+    : null
+  const workingYearsVal = effectiveYears !== null ? String(effectiveYears) : basic.工作年限
   const custom = (kind: RecordKind, values: Record<string, unknown> | undefined) => Object.fromEntries(Object.entries(values ?? {}).filter(([key]) => !definitions[kind].fields.includes(key)))
   return filled({
     ...custom('basic', basic), ...custom('employment', employment),
     姓名: basic.姓名, 性别: basic.性别, 身份证号码: basic.身份证号码, 民族: basic.民族, 籍贯: basic.籍贯, 政治面貌: basic.政治面貌, 入党时间: basic.入党时间,
-    出生日期: basic.出生日期, 联系电话: basic.联系电话, 现住址: basic.现住址, 参加工作时间: basic.参加工作时间, 工龄: basic.工作年限, 工作年限: basic.工作年限, 应计学龄: basic.应计学龄, 本县入编时间: basic.本县入编时间, 进本单位时间: basic.进本单位时间, 备注: basic.备注,
+    出生日期: basic.出生日期, 联系电话: basic.联系电话, 现住址: basic.现住址, 参加工作时间: basic.参加工作时间, 工龄: workingYearsVal, 工作年限: workingYearsVal, 应计学龄: basic.应计学龄, 本县入编时间: basic.本县入编时间, 进本单位时间: basic.进本单位时间, 备注: basic.备注,
     最高学历: education?.学历, 职称: title?.职称, 职称学科: title?.学科, 职称获得时间: title?.获得日期,
     岗位职务: appointment?.values.岗位职务, 职级: appointment?.values.岗位等级, 岗位等级聘用时间: appointment?.values.岗位等级聘用时间, 薪级: appointment?.values.薪级, 任命单位: appointment?.values.任命单位, 批复文号: appointment?.values.批复文号,
     在现单位任现职时间: appointment?.validFrom, 人员状态: employment?.人员状态, 编制类别: employment?.编制类别, 聘期内合同起止时间: employment?.聘期内合同起止时间,
   })
 }
 
-export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]) {
+export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[], now?: () => number) {
   const rows: StatInputRow[] = []
   const education: StatEducationRecord[] = []
   const sources = { archivePeople: 0, migratedPeople: 0 }
@@ -100,7 +112,7 @@ export function loadStatRows(db: PlatformDatabase, schoolUids: readonly string[]
   const globalActiveArchiveIdentities = new Set<string>()
   for (const { schoolUid } of schools) {
     const people = [...(archive.get(schoolUid)?.values() ?? [])]
-      .map(records => ({ records, row: archiveStatRow(records) }))
+      .map(records => ({ records, row: archiveStatRow(records, now ? cstYear(now()) : undefined) }))
       .filter((person): person is { records: ArchiveRecord[]; row: Record<string, unknown> } => person.row !== null)
       .sort((a, b) => String(a.row.姓名).localeCompare(String(b.row.姓名), 'zh'))
     activeArchiveBySchool.set(schoolUid, people)
@@ -214,12 +226,12 @@ export function createStatService(db: PlatformDatabase, now: () => number) {
     definitions: allDefs,
     run(id: string, schoolUids: readonly string[], bySchool: boolean) {
       if (!allDefs().some(def => def.id === id)) return null
-      const { rows, education, sources } = loadStatRows(db, schoolUids)
+      const { rows, education, sources } = loadStatRows(db, schoolUids, now)
       return { result: runStatReport(id, rows, { asOf: today(now()), bySchool, educationHistory: education }), sourceRows: rows.length, sources }
     },
     drill(id: string, rowKey: string, columnKey: string | undefined, schoolUids: readonly string[]) {
       if (!allDefs().some(def => def.id === id)) return null
-      const { rows, education } = loadStatRows(db, schoolUids)
+      const { rows, education } = loadStatRows(db, schoolUids, now)
       const match = drillStatReport(id, rowKey, columnKey, rows, { asOf: today(now()), educationHistory: education })
       const extraFields = customFields
         .list()
@@ -232,13 +244,13 @@ export function createStatService(db: PlatformDatabase, now: () => number) {
     },
     // The pivot works on one table, 人事信息, with the personal fields removed.
     pivotFields(schoolUids: readonly string[]) {
-      const { rows } = loadStatRows(db, schoolUids)
+      const { rows } = loadStatRows(db, schoolUids, now)
       const fields = new Set<string>(['学校'])
       for (const row of rows) for (const key of Object.keys(row.values)) if (!isHiddenField(key)) fields.add(key)
       return [...fields]
     },
     pivot(config: PivotConfig, schoolUids: readonly string[]) {
-      const { rows } = loadStatRows(db, schoolUids)
+      const { rows } = loadStatRows(db, schoolUids, now)
       // Align custom pivot headcounts with the 17 reports: exclude retired / non-active staff per school when the school carries 人员状态.
       const schoolsWithStatus = new Set(
         rows

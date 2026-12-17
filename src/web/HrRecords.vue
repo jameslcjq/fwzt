@@ -42,6 +42,7 @@ const periodKinds: Partial<Record<RecordKind, [string, string]>> = {
 }
 const canWrite = computed(() => !props.readOnly && (props.roles.includes('school_hr') || props.roles.includes('school_admin') || props.roles.includes('school_academic')))
 const canAttach = computed(() => !props.readOnly && (props.roles.includes('school_hr') || props.roles.includes('school_admin')))
+const canExportMaster = computed(() => props.roles.includes('school_hr') || props.roles.includes('school_admin'))
 const academicTerms = ref<{ termUid: string; termName: string; schoolYear: string; active?: boolean; startDate?: string | null; endDate?: string | null; isCurrent?: boolean }[]>([])
 
 interface CustomField { kind: RecordKind; name: string; type: 'text' | 'number' | 'date' | 'select'; options: string[] }
@@ -1005,6 +1006,7 @@ onMounted(() => {
       :rows="visibleSheetRows"
       :loading="busy"
       :selected-uid="personUid"
+      :show-export="canExportMaster"
       @select="row => openPerson(row ? row.personUid : null)"
       @export="openMasterExport"
       @refresh="run(loadSheetAndPeople)"

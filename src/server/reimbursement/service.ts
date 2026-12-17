@@ -265,6 +265,42 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
   // ---- Initial subject seeding & idempotent sync from legacy invoice.db (WeChat mini-program) ----
   const initializedSchools = new Set<string>()
+  const legacyBootstrappedSchools = new Set<string>()
+
+  const DELETED_LEGACY_SUBJECTS_KEY = 'deleted_legacy_subjects'
+  const DELETED_LEGACY_PAYEES_KEY = 'deleted_legacy_payees'
+
+  function readTombstoneSet(schoolUid: string, key: string): Set<string> {
+    const raw = db
+      .prepare<[string, string], string>('SELECT value FROM fin_reimburse_settings WHERE school_uid = ? AND key = ?')
+      .pluck()
+      .get(schoolUid, key)
+    if (!raw) return new Set()
+    try {
+      const parsed = JSON.parse(raw)
+      return Array.isArray(parsed) ? new Set(parsed.filter((v): v is string => typeof v === 'string' && v.length > 0)) : new Set()
+    } catch {
+      return new Set()
+    }
+  }
+
+  function writeTombstoneSet(schoolUid: string, key: string, set: Set<string>, stamp: string): void {
+    db.prepare(`
+      INSERT INTO fin_reimburse_settings (uid, school_uid, key, value, updated_at)
+      VALUES (?, ?, ?, ?, ?)
+      ON CONFLICT (school_uid, key) DO UPDATE SET value = excluded.value, updated_at = excluded.updated_at
+    `).run(randomUUID(), schoolUid, key, JSON.stringify([...set]), stamp)
+  }
+
+  function ensureLegacyBootstrapped(schoolUid: string): boolean {
+    ensureSchoolInitialized(schoolUid)
+    if (!legacyBootstrappedSchools.has(schoolUid)) {
+      legacyBootstrappedSchools.add(schoolUid)
+      syncFromLegacyInvoiceDb(schoolUid)
+      return true
+    }
+    return false
+  }
 
   function ensureSchoolInitialized(schoolUid: string): void {
     if (db.readonly) return
@@ -287,12 +323,16 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     }
   }
 
-  function syncFromLegacyInvoiceDb(schoolUid: string): {
+  function syncFromLegacyInvoiceDb(
+    schoolUid: string,
+    syncOpts: { includeDictionaries?: boolean } = {},
+  ): {
     syncedInvoices: number
     syncedPayees: number
     syncedSubjects: number
     skippedDuplicates: number
   } {
+    const includeDictionaries = syncOpts.includeDictionaries !== false
     ensureSchoolInitialized(schoolUid)
     const legacyDb = options.legacyInvoiceDb
     if (!legacyDb || db.readonly) {
@@ -397,42 +437,46 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       : null
 
     db.transaction(() => {
-      const insertSubj = db.prepare(`
-        INSERT INTO fin_reimburse_subjects
-          (uid, school_uid, name, dept_eco_class, default_summary, sort_order, is_common, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-        ON CONFLICT (school_uid, name) DO UPDATE SET
-          dept_eco_class = CASE WHEN fin_reimburse_subjects.dept_eco_class = '' AND excluded.dept_eco_class <> '' THEN excluded.dept_eco_class ELSE fin_reimburse_subjects.dept_eco_class END,
-          is_common = CASE WHEN excluded.is_common = 1 THEN 1 ELSE fin_reimburse_subjects.is_common END
-      `)
-      for (const s of legacySubjects) {
-        const name = (s.name || '').trim()
-        if (!name) continue
-        const info = insertSubj.run(
-          randomUUID(),
-          schoolUid,
-          name,
-          (s.dept_eco_class || '').trim(),
-          (s.default_summary || '').trim() || defaultSubjectSummary(name),
-          s.sort_order ?? 99,
-          s.is_common ? 1 : 0,
-          stamp,
-          stamp,
-        )
-        if (info.changes > 0) syncedSubjects += 1
-      }
+      if (includeDictionaries) {
+        const insertSubj = db.prepare(`
+          INSERT INTO fin_reimburse_subjects
+            (uid, school_uid, name, dept_eco_class, default_summary, sort_order, is_common, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+          ON CONFLICT (school_uid, name) DO UPDATE SET
+            dept_eco_class = CASE WHEN fin_reimburse_subjects.dept_eco_class = '' AND excluded.dept_eco_class <> '' THEN excluded.dept_eco_class ELSE fin_reimburse_subjects.dept_eco_class END,
+            is_common = CASE WHEN excluded.is_common = 1 THEN 1 ELSE fin_reimburse_subjects.is_common END
+        `)
+        const deletedSubjects = readTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY)
+        for (const s of legacySubjects) {
+          const name = (s.name || '').trim()
+          if (!name || deletedSubjects.has(name)) continue
+          const info = insertSubj.run(
+            randomUUID(),
+            schoolUid,
+            name,
+            (s.dept_eco_class || '').trim(),
+            (s.default_summary || '').trim() || defaultSubjectSummary(name),
+            s.sort_order ?? 99,
+            s.is_common ? 1 : 0,
+            stamp,
+            stamp,
+          )
+          if (info.changes > 0) syncedSubjects += 1
+        }
 
-      const insertPayee = db.prepare(`
-        INSERT OR IGNORE INTO fin_bank_accounts
-          (uid, school_uid, payee_name, payee_bank, payee_account, source_uid, created_at, updated_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-      `)
-      for (const p of legacyPayees) {
-        const name = (p.payee_name || '').trim()
-        const acct = (p.payee_account || '').replace(/[\s-]+/g, '')
-        if (!name || !acct) continue
-        const info = insertPayee.run(randomUUID(), schoolUid, name, (p.payee_bank || '').trim(), acct, p.source_uid, stamp, stamp)
-        if (info.changes > 0) syncedPayees += 1
+        const insertPayee = db.prepare(`
+          INSERT OR IGNORE INTO fin_bank_accounts
+            (uid, school_uid, payee_name, payee_bank, payee_account, source_uid, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        `)
+        const deletedPayees = readTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY)
+        for (const p of legacyPayees) {
+          const name = (p.payee_name || '').trim()
+          const acct = (p.payee_account || '').replace(/[\s-]+/g, '')
+          if (!name || !acct || deletedPayees.has(`acct:${acct}`) || (p.source_uid && deletedPayees.has(`src:${p.source_uid}`))) continue
+          const info = insertPayee.run(randomUUID(), schoolUid, name, (p.payee_bank || '').trim(), acct, p.source_uid, stamp, stamp)
+          if (info.changes > 0) syncedPayees += 1
+        }
       }
 
       const alreadySyncedStmt = db.prepare<[string, string], { uid: string; status: string; payee_type: string | null; payee_bank: string | null; payee_account: string | null }>(
@@ -745,7 +789,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
   // ---- Bank Accounts CRUD ----
   function listBankAccounts(schoolUid: string, keyword = '', readOnly = false): BankAccountRow[] {
-    if (!readOnly) syncFromLegacyInvoiceDb(schoolUid)
+    if (!readOnly) ensureLegacyBootstrapped(schoolUid)
     const rows = db.prepare<[string], BankAccountRow>(
       'SELECT * FROM fin_bank_accounts WHERE school_uid = ? ORDER BY payee_name COLLATE NOCASE ASC, updated_at DESC',
     ).all(schoolUid)
@@ -767,10 +811,16 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     }
     const uid = randomUUID()
     const stamp = localText(now())
-    db.prepare(`
-      INSERT INTO fin_bank_accounts (uid, school_uid, payee_name, payee_bank, payee_account, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `).run(uid, schoolUid, payeeName, payeeBank, payeeAccount, stamp, stamp)
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO fin_bank_accounts (uid, school_uid, payee_name, payee_bank, payee_account, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+      `).run(uid, schoolUid, payeeName, payeeBank, payeeAccount, stamp, stamp)
+      const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY)
+      if (tombstones.delete(`acct:${payeeAccount}`)) {
+        writeTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY, tombstones, stamp)
+      }
+    }).immediate()
     return db.prepare<[string], BankAccountRow>('SELECT * FROM fin_bank_accounts WHERE uid = ?').get(uid)!
   }
 
@@ -796,7 +846,21 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
   }
 
   function deleteBankAccount(schoolUid: string, uid: string): boolean {
-    return db.prepare('DELETE FROM fin_bank_accounts WHERE uid = ? AND school_uid = ?').run(uid, schoolUid).changes > 0
+    const existing = db.prepare<[string, string], BankAccountRow>(
+      'SELECT * FROM fin_bank_accounts WHERE uid = ? AND school_uid = ?',
+    ).get(uid, schoolUid)
+    if (!existing) return false
+    const stamp = localText(now())
+    return db.transaction(() => {
+      const ok = db.prepare('DELETE FROM fin_bank_accounts WHERE uid = ? AND school_uid = ?').run(uid, schoolUid).changes > 0
+      if (ok) {
+        const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY)
+        if (existing.payee_account) tombstones.add(`acct:${existing.payee_account}`)
+        if (existing.source_uid) tombstones.add(`src:${existing.source_uid}`)
+        writeTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY, tombstones, stamp)
+      }
+      return ok
+    }).immediate()
   }
 
   function importBankAccounts(schoolUid: string, rows: ReadonlyArray<BankAccountImportRow>): { created: number; updated: number } {
@@ -815,6 +879,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       UPDATE fin_bank_accounts SET payee_name = ?, payee_bank = ?, updated_at = ? WHERE uid = ?
     `)
     db.transaction(() => {
+      const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY)
+      let tombstonesChanged = false
       for (const row of rows) {
         const acct = row.payee_account.replace(/[\s-]+/g, '')
         const existing = findByAcct.get(schoolUid, acct)
@@ -825,7 +891,9 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
           insertStmt.run(randomUUID(), schoolUid, row.payee_name.trim(), row.payee_bank.trim(), acct, stamp, stamp)
           created += 1
         }
+        if (tombstones.delete(`acct:${acct}`)) tombstonesChanged = true
       }
+      if (tombstonesChanged) writeTombstoneSet(schoolUid, DELETED_LEGACY_PAYEES_KEY, tombstones, stamp)
     }).immediate()
     return { created, updated }
   }
@@ -864,7 +932,7 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
 
   // ---- Account Subjects CRUD ----
   function listSubjects(schoolUid: string, readOnly = false): SubjectRow[] {
-    if (!readOnly) syncFromLegacyInvoiceDb(schoolUid)
+    if (!readOnly) ensureLegacyBootstrapped(schoolUid)
     return db.prepare<[string], SubjectRow>(
       'SELECT * FROM fin_reimburse_subjects WHERE school_uid = ? ORDER BY is_common DESC, sort_order ASC, name COLLATE NOCASE ASC',
     ).all(schoolUid)
@@ -886,11 +954,17 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     const isCommon = payload.is_common ? 1 : 0
     const uid = randomUUID()
     const stamp = localText(now())
-    db.prepare(`
-      INSERT INTO fin_reimburse_subjects
-        (uid, school_uid, name, dept_eco_class, default_summary, sort_order, is_common, created_at, updated_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `).run(uid, schoolUid, name, deptEcoClass, summary, sortOrder, isCommon, stamp, stamp)
+    db.transaction(() => {
+      db.prepare(`
+        INSERT INTO fin_reimburse_subjects
+          (uid, school_uid, name, dept_eco_class, default_summary, sort_order, is_common, created_at, updated_at)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(uid, schoolUid, name, deptEcoClass, summary, sortOrder, isCommon, stamp, stamp)
+      const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY)
+      if (tombstones.delete(name)) {
+        writeTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY, tombstones, stamp)
+      }
+    }).immediate()
     return db.prepare<[string], SubjectRow>('SELECT * FROM fin_reimburse_subjects WHERE uid = ?').get(uid)!
   }
 
@@ -914,16 +988,37 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       : existing.sort_order
     const isCommon = payload.is_common !== undefined ? (payload.is_common ? 1 : 0) : existing.is_common
     const stamp = localText(now())
-    db.prepare(`
-      UPDATE fin_reimburse_subjects
-      SET name = ?, dept_eco_class = ?, default_summary = ?, sort_order = ?, is_common = ?, updated_at = ?
-      WHERE uid = ? AND school_uid = ?
-    `).run(name, deptEcoClass, summary, sortOrder, isCommon, stamp, uid, schoolUid)
+    db.transaction(() => {
+      db.prepare(`
+        UPDATE fin_reimburse_subjects
+        SET name = ?, dept_eco_class = ?, default_summary = ?, sort_order = ?, is_common = ?, updated_at = ?
+        WHERE uid = ? AND school_uid = ?
+      `).run(name, deptEcoClass, summary, sortOrder, isCommon, stamp, uid, schoolUid)
+      if (name !== existing.name) {
+        const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY)
+        tombstones.add(existing.name)
+        tombstones.delete(name)
+        writeTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY, tombstones, stamp)
+      }
+    }).immediate()
     return db.prepare<[string], SubjectRow>('SELECT * FROM fin_reimburse_subjects WHERE uid = ?').get(uid)!
   }
 
   function deleteSubject(schoolUid: string, uid: string): boolean {
-    return db.prepare('DELETE FROM fin_reimburse_subjects WHERE uid = ? AND school_uid = ?').run(uid, schoolUid).changes > 0
+    const existing = db.prepare<[string, string], SubjectRow>(
+      'SELECT * FROM fin_reimburse_subjects WHERE uid = ? AND school_uid = ?',
+    ).get(uid, schoolUid)
+    if (!existing) return false
+    const stamp = localText(now())
+    return db.transaction(() => {
+      const ok = db.prepare('DELETE FROM fin_reimburse_subjects WHERE uid = ? AND school_uid = ?').run(uid, schoolUid).changes > 0
+      if (ok) {
+        const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY)
+        tombstones.add(existing.name)
+        writeTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY, tombstones, stamp)
+      }
+      return ok
+    }).immediate()
   }
 
   function importSubjects(schoolUid: string, rows: ReadonlyArray<SubjectImportRow>): { created: number; updated: number } {
@@ -932,6 +1027,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     let created = 0
     let updated = 0
     db.transaction(() => {
+      const tombstones = readTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY)
+      let tombstonesChanged = false
       for (const row of rows) {
         const existing = findSubjectByName(schoolUid, row.name)
         if (existing) {
@@ -949,7 +1046,9 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
           `).run(randomUUID(), schoolUid, row.name, row.dept_eco_class, row.default_summary, row.sort_order, row.is_common, stamp, stamp)
           created += 1
         }
+        if (tombstones.delete(row.name)) tombstonesChanged = true
       }
+      if (tombstonesChanged) writeTombstoneSet(schoolUid, DELETED_LEGACY_SUBJECTS_KEY, tombstones, stamp)
     }).immediate()
     return { created, updated }
   }
@@ -959,7 +1058,11 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     schoolUid: string,
     filter: { status?: 'pending' | 'archived' | 'all'; keyword?: string; batchNo?: string; year?: string; month?: string; readOnly?: boolean } = {},
   ) {
-    if (!filter.readOnly) syncFromLegacyInvoiceDb(schoolUid)
+    if (!filter.readOnly) {
+      if (!ensureLegacyBootstrapped(schoolUid)) {
+        syncFromLegacyInvoiceDb(schoolUid, { includeDictionaries: false })
+      }
+    }
     const clauses = ['school_uid = ?']
     const params: unknown[] = [schoolUid]
 
@@ -1305,9 +1408,14 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       'SELECT * FROM fin_reimburse_invoices WHERE school_uid = ? AND uid = ?',
     ).get(schoolUid, uid)
     if (!existing) return null
+    const hasActiveInstallment = invoiceInstallments(existing).some(entry => !entry.cancelled)
+    if (existing.status === '已报销' || existing.archived === 1 || hasActiveInstallment) {
+      throw new Error('该发票已进入报账批次或已报完归档，不能替换电子附件；如需修改请先在「已报发票」撤销对应报账批次')
+    }
     const fileHash = createHash('sha256').update(data).digest('hex')
     const hardHit = findHardDuplicate(schoolUid, { fileHash, excludeUid: uid })
     if (hardHit) throw new Error(describeHardDuplicate(hardHit))
+    const oldKey = existing.file_storage_key
     const saved = saveAttachmentBytes(schoolUid, uid, fileName, data)
     const stamp = localText(now())
     db.prepare(`
@@ -1315,6 +1423,12 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       SET file_storage_key = ?, file_name = ?, file_mime_type = ?, file_size = ?, file_hash = ?, updated_at = ?
       WHERE uid = ? AND school_uid = ?
     `).run(saved.storageKey || null, fileName, saved.mimeType, data.length, saved.fileHash, stamp, uid, schoolUid)
+    if (oldKey && !oldKey.startsWith('legacy:') && oldKey !== saved.storageKey) {
+      const oldPath = resolveStoredFilePath(oldKey)
+      if (oldPath) {
+        try { unlinkSync(oldPath) } catch { /* ignore */ }
+      }
+    }
     return getInvoice(schoolUid, uid)
   }
 
@@ -1369,7 +1483,6 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
     }
 
     const uid = randomUUID()
-    const savedFile = saveAttachmentBytes(schoolUid, uid, fileName, data)
     const stamp = localText(now())
     const ocrRaw = JSON.stringify({
       steps: merged.results.map(r => ({
@@ -1403,6 +1516,8 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
       notes = notes ? `${warn}\n${notes}` : warn
     }
 
+    const savedFile = saveAttachmentBytes(schoolUid, uid, fileName, data)
+    try {
     db.transaction(() => {
       const seqNo = nextInvoiceSeqNo(schoolUid, stamp)
       db.prepare(`
@@ -1472,6 +1587,15 @@ export function createReimbursementService(db: PlatformDatabase, options: Reimbu
         maybeRememberBankAccount(schoolUid, prepared.payee_name, prepared.payee_bank, prepared.payee_account, stamp)
       }
     }).immediate()
+    } catch (err) {
+      if (savedFile.storageKey) {
+        const orphan = resolveStoredFilePath(savedFile.storageKey)
+        if (orphan) {
+          try { unlinkSync(orphan) } catch { /* ignore */ }
+        }
+      }
+      throw err
+    }
 
     const created = getInvoice(schoolUid, uid)!
     const needsManual = !created.payee_name || !created.pay_amount || !created.invoice_date

@@ -296,13 +296,93 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
         ).get(nextDigest, personUid)
         if (taken) throw new ProfileConflictError('该身份证号码已对应其他人员')
       }
-      const nextCipher = nextDigest === holder.identity_digest ? holder.identity_cipher : encryptIdentityNumber(nextIdentity, keys.encryptionKey, keys.keyId)
+      const oldDigest = holder.identity_digest
+      const nextCipher = nextDigest === oldDigest ? holder.identity_cipher : encryptIdentityNumber(nextIdentity, keys.encryptionKey, keys.keyId)
       db.prepare('UPDATE people_persons SET name = ?, identity_digest = ?, identity_cipher = ? WHERE person_uid = ?')
         .run(nextName, nextDigest, nextCipher, personUid)
       db.prepare('INSERT INTO people_events (person_uid, action, actor, occurred_at, detail) VALUES (?, ?, ?, ?, ?)')
         .run(personUid, 'correct_identity', actor.name, now, JSON.stringify({
-          school_uid: schoolUid, before_name: holder.name, after_name: nextName, identity_changed: nextDigest !== holder.identity_digest, reason,
+          school_uid: schoolUid, before_name: holder.name, after_name: nextName, identity_changed: nextDigest !== oldDigest, reason,
         }))
+
+      const hasV49 = hasPlatformMigration(db, 49)
+      if (hasPlatformMigration(db, 37)) {
+        if (nextDigest !== oldDigest) {
+          const payConflict = db.prepare<[string, string, string, string], { row_uid: string }>(`
+            SELECT target.row_uid
+            FROM fin_payroll_rows cur
+            JOIN fin_payroll_rows target
+              ON target.school_uid = cur.school_uid
+             AND target.period = cur.period
+             AND target.category_code = cur.category_code
+             AND target.batch_code = cur.batch_code
+             AND target.identity_hmac = ?
+             AND target.row_uid <> cur.row_uid
+            WHERE cur.person_uid = ? OR (cur.school_uid = ? AND cur.identity_hmac = ?)
+            LIMIT 1
+          `).get(nextDigest, personUid, schoolUid, oldDigest)
+          if (payConflict) throw new ProfileConflictError('目标身份证号在同校同一月份工资台账中已有独立记录，请先核对工资台账')
+        }
+        if (hasV49) {
+          db.prepare(`
+            UPDATE fin_payroll_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?, identity_cipher = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, nextCipher, personUid, schoolUid, oldDigest)
+        } else {
+          db.prepare(`
+            UPDATE fin_payroll_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, personUid, schoolUid, oldDigest)
+        }
+      }
+
+      if (hasPlatformMigration(db, 43)) {
+        if (nextDigest !== oldDigest) {
+          const adjConflict = db.prepare<[string, string, string, string], { row_uid: string }>(`
+            SELECT target.row_uid
+            FROM fin_payroll_adjustment_rows cur
+            JOIN fin_payroll_adjustment_rows target
+              ON target.batch_uid = cur.batch_uid
+             AND target.sheet_name = cur.sheet_name
+             AND target.identity_hmac = ?
+             AND target.row_uid <> cur.row_uid
+            WHERE cur.person_uid = ? OR (cur.school_uid = ? AND cur.identity_hmac = ?)
+            LIMIT 1
+          `).get(nextDigest, personUid, schoolUid, oldDigest)
+          if (adjConflict) throw new ProfileConflictError('目标身份证号在同校同一工资变动批次中已有独立记录，请先核对工资变动表')
+        }
+        if (hasV49) {
+          db.prepare(`
+            UPDATE fin_payroll_adjustment_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?, identity_cipher = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, nextCipher, personUid, schoolUid, oldDigest)
+        } else {
+          db.prepare(`
+            UPDATE fin_payroll_adjustment_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, personUid, schoolUid, oldDigest)
+        }
+      }
+
+      if (hasPlatformMigration(db, 48)) {
+        if (hasV49) {
+          db.prepare(`
+            UPDATE hr_archive_page_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?, identity_cipher = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, nextCipher, personUid, schoolUid, oldDigest)
+        } else {
+          db.prepare(`
+            UPDATE hr_archive_page_rows
+            SET person_uid = ?, person_name = ?, identity_hmac = ?
+            WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+          `).run(personUid, nextName, nextDigest, personUid, schoolUid, oldDigest)
+        }
+      }
 
       const basicRow = db.prepare<[string, string], Row>("SELECT * FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'basic'").get(schoolUid, personUid)
       if (basicRow) {

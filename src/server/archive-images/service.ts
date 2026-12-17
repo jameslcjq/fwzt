@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import { hasPlatformMigration, type PlatformDatabase } from '../database.js'
+import { encryptIdentityNumber } from '../people/identity-cipher.js'
 import { identityNumberDigest, normalizeIdentityNumber } from '../people/identity-number.js'
 import type { PersonKeys } from '../people/person-import.js'
 import { readRegion } from '../regions.js'
@@ -258,6 +259,7 @@ export function createArchiveImageService(
 ) {
   const hasMigration = hasPlatformMigration(db, 47)
   const hasIdentityBinding = hasPlatformMigration(db, 48)
+  const hasIdentityCipher = hasPlatformMigration(db, 49)
   const platformEnabled = Boolean(options.enabled && hasMigration && (options.store || options.config))
   const identityKeys = options.identityKeys
   const maxBytes = options.maxBytes ?? options.config?.maxBytes ?? 1_048_576
@@ -367,6 +369,7 @@ export function createArchiveImageService(
     personUid: string | null
     personName: string
     identityHmac: string | null
+    identityCipher: string | null
     rowIndex: number
     bands: RowBand[]
     summary: string
@@ -380,15 +383,15 @@ export function createArchiveImageService(
     height: number,
     maskLayout: MaskLayout | null,
   ): NormalizedArchiveRow[] {
-    const findSchoolPerson = db.prepare<[string, string], { personUid: string; name: string; identityDigest: string }>(`
-      SELECT p.person_uid AS personUid, p.name, p.identity_digest AS identityDigest
+    const findSchoolPerson = db.prepare<[string, string], { personUid: string; name: string; identityDigest: string; identityCipher: string }>(`
+      SELECT p.person_uid AS personUid, p.name, p.identity_digest AS identityDigest, p.identity_cipher AS identityCipher
       FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
       WHERE p.person_uid = ?
       LIMIT 1
     `)
-    const findSchoolPersonByDigest = db.prepare<[string, string], { personUid: string; name: string }>(`
-      SELECT p.person_uid AS personUid, p.name
+    const findSchoolPersonByDigest = db.prepare<[string, string], { personUid: string; name: string; identityCipher: string }>(`
+      SELECT p.person_uid AS personUid, p.name, p.identity_cipher AS identityCipher
       FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
       WHERE p.identity_digest = ?
@@ -401,6 +404,7 @@ export function createArchiveImageService(
       let personUid: string | null = null
       let personName = ''
       let identityHmac: string | null = null
+      let identityCipher: string | null = null
 
       if (rawPersonUid) {
         const found = findSchoolPerson.get(schoolUid, rawPersonUid)
@@ -410,6 +414,7 @@ export function createArchiveImageService(
         personUid = found.personUid
         personName = found.name
         identityHmac = found.identityDigest
+        identityCipher = found.identityCipher
       } else {
         if (!hasIdentityBinding) {
           throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定缺少 personUid`, 400)
@@ -432,6 +437,8 @@ export function createArchiveImageService(
         personUid = existingPerson?.personUid ?? null
         personName = existingPerson?.name ?? rawName
         identityHmac = digest
+        identityCipher = existingPerson?.identityCipher
+          ?? encryptIdentityNumber(normalizedId.value, identityKeys.encryptionKey, identityKeys.keyId)
       }
 
       const rowIndex = row.rowIndex ?? idx + 1
@@ -444,7 +451,7 @@ export function createArchiveImageService(
         throw new ArchiveImageError('invalid_request', `第 ${idx + 1} 条绑定的摘要不能超过 200 个字符`, 400)
       }
       assertNoSuspectedIdentity(summary, `第 ${idx + 1} 条绑定摘要`)
-      return { personUid, personName, identityHmac, rowIndex, bands, summary }
+      return { personUid, personName, identityHmac, identityCipher, rowIndex, bands, summary }
     })
   }
 
@@ -514,8 +521,10 @@ export function createArchiveImageService(
     }))
   }
 
-  function loadPageRows(pageUid: string): ArchivePageRowInfo[] {
-    return loadPageRowsInternal(pageUid).map(({ identityHmac: _omit, ...rest }) => rest)
+  function loadPageRows(pageUid: string, pageStatus: 'active' | 'revoked' = 'active'): ArchivePageRowInfo[] {
+    const all = loadPageRowsInternal(pageUid)
+    const filtered = pageStatus === 'active' ? all.filter(r => r.status === 'active') : all
+    return filtered.map(({ identityHmac: _omit, ...rest }) => rest)
   }
 
   function loadPage(schoolUid: string, pageUid: string): ArchivePageInfo | null {
@@ -583,7 +592,7 @@ export function createArchiveImageService(
       uploadedByName: row.uploadedByName,
       createdAt: row.createdAt,
       updatedAt: row.updatedAt,
-      rows: loadPageRows(row.pageUid),
+      rows: loadPageRows(row.pageUid, row.status),
     }
   }
 
@@ -780,7 +789,19 @@ export function createArchiveImageService(
         actor.instanceUid ?? null, actor.accountUid ?? null, actor.name, ts, ts,
       )
 
-      if (hasIdentityBinding) {
+      if (hasIdentityCipher) {
+        const insertRow = db.prepare(`
+          INSERT INTO hr_archive_page_rows
+            (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, identity_cipher, row_index, bands_json, summary, status, created_at, updated_at)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+        `)
+        for (const row of normalizedRows) {
+          insertRow.run(
+            'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.personName, row.identityHmac, row.identityCipher,
+            row.rowIndex, JSON.stringify(row.bands), row.summary, ts, ts,
+          )
+        }
+      } else if (hasIdentityBinding) {
         const insertRow = db.prepare(`
           INSERT INTO hr_archive_page_rows
             (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, row_index, bands_json, summary, status, created_at, updated_at)
@@ -889,7 +910,19 @@ export function createArchiveImageService(
       if (normalizedRows !== null) {
         db.prepare(`UPDATE hr_archive_page_rows SET status = 'revoked', updated_at = ? WHERE page_uid = ? AND status = 'active'`)
           .run(ts, pageUid)
-        if (hasIdentityBinding) {
+        if (hasIdentityCipher) {
+          const insertRow = db.prepare(`
+            INSERT INTO hr_archive_page_rows
+              (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, identity_cipher, row_index, bands_json, summary, status, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'active', ?, ?)
+          `)
+          for (const row of normalizedRows) {
+            insertRow.run(
+              'apr-' + randomUUID(), pageUid, schoolUid, row.personUid, row.personName, row.identityHmac, row.identityCipher,
+              row.rowIndex, JSON.stringify(row.bands), row.summary, ts, ts,
+            )
+          }
+        } else if (hasIdentityBinding) {
           const insertRow = db.prepare(`
             INSERT INTO hr_archive_page_rows
               (row_uid, page_uid, school_uid, person_uid, person_name, identity_hmac, row_index, bands_json, summary, status, created_at, updated_at)

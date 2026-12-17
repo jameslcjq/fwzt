@@ -54,6 +54,7 @@ interface PlatformAppOptions {
   licenseClaims?: TrustedKeys
   licenseEnforcement?: boolean
   licenseAdminUrl?: string | null
+  licenseVerifyUrl?: string
   bureauRegistryAuth?: boolean
   bureauBackup?: ReturnType<typeof createBackupService>
   bureauDesktopReportBindings?: readonly DesktopReportBinding[]
@@ -192,6 +193,7 @@ export function createPlatformApp(options: PlatformAppOptions) {
       userTokenTtlMs: options.clientUserTokenTtlMs,
       identityKeys: options.identityKeys,
       archiveImages,
+      ...(options.licenseVerifyUrl ? { licenseVerifyUrl: options.licenseVerifyUrl } : {}),
     }))
   }
   if (options.bureauBackup !== undefined) app.use('/api/platform/bureau/backups', createBureauBackupRouter(db, options.bureauBackup, trustedOrigin, now))

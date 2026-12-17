@@ -1,11 +1,12 @@
 import AdmZip from 'adm-zip'
+import { inflateRawSync } from 'node:zlib'
 import { XMLParser } from 'fast-xml-parser'
 import { calculateFieldConfidence, extractFieldsFromText, normalizeText } from './patterns.js'
 import type { InvoiceFields, InvoiceItem, ParseResult } from './types.js'
 
 const MAX_ARCHIVE_ENTRIES = 512
-const MAX_ARCHIVE_ENTRY_BYTES = 16 * 1024 * 1024
-const MAX_ARCHIVE_TOTAL_BYTES = 64 * 1024 * 1024
+const MAX_ARCHIVE_ENTRY_BYTES = 10 * 1024 * 1024
+const MAX_ARCHIVE_TOTAL_BYTES = 32 * 1024 * 1024
 
 const xmlParser = new XMLParser({
   ignoreAttributes: false,
@@ -25,7 +26,11 @@ export function assertSafeZipEntries(entries: AdmZip.IZipEntry[], label: string)
   for (const entry of entries) {
     if (entry.isDirectory) continue
     const size = Number(entry.header?.size ?? 0)
-    if (!Number.isFinite(size) || size < 0 || size > MAX_ARCHIVE_ENTRY_BYTES) {
+    const compressedSize = Number(entry.header?.compressedSize ?? 0)
+    if (
+      !Number.isFinite(size) || size < 0 || size > MAX_ARCHIVE_ENTRY_BYTES ||
+      !Number.isFinite(compressedSize) || compressedSize < 0 || compressedSize > MAX_ARCHIVE_ENTRY_BYTES
+    ) {
       throw new Error(`${label}内单文件解压体积超过安全上限，已拒绝解析`)
     }
     total += size
@@ -33,6 +38,36 @@ export function assertSafeZipEntries(entries: AdmZip.IZipEntry[], label: string)
       throw new Error(`${label}解压总大小超过安全上限，已拒绝解析`)
     }
   }
+}
+
+function safeDecompressEntry(entry: AdmZip.IZipEntry, remainingBudget: number, label: string): Buffer {
+  const cap = Math.min(MAX_ARCHIVE_ENTRY_BYTES, remainingBudget)
+  if (cap < 0) {
+    throw new Error(`${label}解压总大小超过安全上限，已拒绝解析`)
+  }
+  const method = entry.header?.method ?? 0
+  const compressed = entry.getCompressedData()
+  if (compressed.length > MAX_ARCHIVE_ENTRY_BYTES) {
+    throw new Error(`${label}内单文件体积超过安全上限，已拒绝解析`)
+  }
+  if (method === 0) {
+    if (compressed.length > cap) {
+      throw new Error(`${label}内文件真实解压体积超过安全上限，已拒绝解析`)
+    }
+    return compressed
+  }
+  if (method === 8) {
+    try {
+      return inflateRawSync(compressed, { maxOutputLength: cap })
+    } catch (err) {
+      const code = err && typeof err === 'object' && 'code' in err ? String((err as { code?: unknown }).code) : ''
+      if (code === 'ERR_BUFFER_TOO_LARGE') {
+        throw new Error(`${label}内文件真实解压体积超过安全上限，已拒绝解析`)
+      }
+      throw new Error(`${label}内压缩流损坏，无法解压`)
+    }
+  }
+  throw new Error(`${label}使用了不支持的压缩算法（method=${method}）`)
 }
 
 export function bufferLooksLikeOfd(buffer: Buffer): boolean {
@@ -64,8 +99,11 @@ export function parseOfdBuffer(buffer: Buffer, fileName = 'invoice.ofd'): ParseR
     }
 
     const parsedDocs: Array<{ name: string; xml: string; data?: unknown }> = []
+    let actualTotalBytes = 0
     for (const entry of xmlEntries) {
-      const xml = entry.getData().toString('utf8')
+      const rawBuf = safeDecompressEntry(entry, MAX_ARCHIVE_TOTAL_BYTES - actualTotalBytes, 'OFD 发票')
+      actualTotalBytes += rawBuf.length
+      const xml = rawBuf.toString('utf8')
       try {
         parsedDocs.push({ name: entry.entryName, xml, data: xmlParser.parse(xml) })
       } catch (error) {

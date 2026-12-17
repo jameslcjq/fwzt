@@ -13,11 +13,19 @@ export function buildAssessmentRegister(
   year: number,
   now: () => number,
   formFields = createFormFields(db, now),
+  readOnly = false,
 ) {
-  const { rows } = createAssessments(db, now).list(schoolUid, year)
+  const { rows } = createAssessments(db, now).list(schoolUid, year, readOnly)
   const columns = formFields.resolve('assessment')
-  const records = db.prepare<[string], { person_uid: string; kind: string; values_json: string; revision: number }>(
-    'SELECT person_uid, kind, values_json, revision FROM hr_records WHERE school_uid = ? ORDER BY revision DESC').all(schoolUid)
+  const records = db.prepare<[string], { person_uid: string; kind: string; values_json: string; revision: number }>(`
+    SELECT person_uid, kind, values_json, revision
+    FROM hr_records
+    WHERE school_uid = ? AND status <> 'voided'
+    ORDER BY CASE WHEN status = 'confirmed' THEN 0 ELSE 1 END,
+             CASE WHEN valid_to IS NULL THEN 0 ELSE 1 END,
+             coalesce(valid_from, '') DESC,
+             revision DESC
+  `).all(schoolUid)
   const byPerson = new Map<string, Map<string, Record<string, unknown>>>()
   for (const record of records) {
     const kinds = byPerson.get(record.person_uid) ?? new Map()

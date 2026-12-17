@@ -259,7 +259,7 @@ async function rotateClientToken(inst: ClientInstance) {
 async function revokeClientInstance(inst: ClientInstance) {
   const ok = await confirmAction({
     title: `吊销「${inst.label}」的桌面接入？`,
-    message: '吊销后该终端的实例令牌及所有已登录用户令牌立即失效，且不可恢复；如需再用请重新签发新实例。',
+    message: '吊销后该终端的实例令牌及所有已登录用户令牌立即失效；如需恢复可点击“恢复启用”。',
     confirm: '确认吊销',
     danger: true,
   })
@@ -271,6 +271,23 @@ async function revokeClientInstance(inst: ClientInstance) {
     })
     if (issuedClientToken.value?.instanceUid === inst.instanceUid) issuedClientToken.value = null
     notice.value = `已吊销「${inst.label}」。`
+    await load()
+  })
+}
+
+async function restoreClientInstance(inst: ClientInstance) {
+  const ok = await confirmAction({
+    title: `恢复「${inst.label}」的桌面接入？`,
+    message: '恢复后允许该终端重新连接服务中台（旧令牌仍保持失效，客户端需重新认证或换发令牌）。',
+    confirm: '确认恢复',
+  })
+  if (!ok) return
+  void run(async () => {
+    await schoolRequest(props.schoolUid, `accounts/client-instances/${encodeURIComponent(inst.instanceUid)}/restore`, {
+      method: 'POST',
+      body: {},
+    })
+    notice.value = `已恢复「${inst.label}」的接入资格。`
     await load()
   })
 }
@@ -487,7 +504,10 @@ onMounted(() => { void run(load) })
                 <ElButton size="small" text type="primary" :disabled="busy" @click="rotateClientToken(inst)">换发令牌</ElButton>
                 <ElButton size="small" text type="danger" :disabled="busy" @click="revokeClientInstance(inst)">吊销</ElButton>
               </template>
-              <span v-else class="hint">已于 {{ formatDateTime(inst.revokedAt) }} 吊销</span>
+              <template v-else>
+                <span class="hint">已于 {{ formatDateTime(inst.revokedAt) }} 吊销</span>
+                <ElButton size="small" text type="primary" :disabled="busy" @click="restoreClientInstance(inst)">恢复启用</ElButton>
+              </template>
             </td>
           </tr>
           <tr v-if="!clientInstances.length">

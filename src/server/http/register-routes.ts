@@ -16,18 +16,29 @@ export function createRegisterRouter(db: PlatformDatabase, options: GateOptions 
   const strict = hasPlatformMigration(db, 38)
   const readers = strict ? ['school_hr', 'school_academic', 'school_finance'] : ['school_hr', 'school_admin', 'school_academic', 'school_finance']
   const writers = strict ? ['school_hr'] : ['school_hr', 'school_admin']
+  const masterViewers = strict ? ['school_hr', 'school_academic'] : ['school_hr', 'school_admin', 'school_academic']
+  const maskIdentityText = (raw: string) => {
+    const clean = raw.trim()
+    if (!clean) return ''
+    return clean.length >= 10 ? clean.slice(0, 6) + '********' + clean.slice(-4) : '********'
+  }
+  const maskPhoneText = (raw: string) => {
+    const clean = raw.trim()
+    if (!clean) return ''
+    return clean.length >= 7 ? clean.slice(0, 3) + '****' + clean.slice(-4) : '****'
+  }
   const access = (response: Response) => response.locals.access as SchoolAccess
   const records = createProfileRecords(db, { keys: options.identityKeys })
   const importer = createRegisterImport(db, options.identityKeys, options.now)
   const formOf = (request: Request): RegisterForm | null =>
     request.params.form === 'master' || request.params.form === 'basicInfo' || request.params.form === 'staffInfo' || request.params.form === 'payrollRoster' || request.params.form === 'assessment' ? request.params.form : null
 
-  function peopleFiles(schoolUid: string, schoolName: string, form: RegisterForm, year: number): PersonFile[] {
+  function peopleFiles(schoolUid: string, schoolName: string, form: RegisterForm, year: number, readOnly = false): PersonFile[] {
     const ownership = hasPlatformMigration(db, 28) ? db.prepare<[string], string | null>('SELECT ownership FROM org_schools WHERE school_uid = ?').pluck().get(schoolUid) ?? null : null
     const term = currentActiveTerm(db, schoolUid, options.now())
     const file = (personUid: string, name: string, grade?: string | null): PersonFile => ({ personUid, name, schoolName, ownership, records: records.list(schoolUid, personUid) ?? [], grade, activeTerm: term })
     if (form === 'assessment') {
-      return createAssessments(db, options.now).list(schoolUid, year).rows.map(row => file(row.personUid, row.name, row.gradeSaved ? row.grade : null))
+      return createAssessments(db, options.now).list(schoolUid, year, readOnly).rows.map(row => file(row.personUid, row.name, row.gradeSaved ? row.grade : null))
     }
     const allPeople = db.prepare<[string], { personUid: string; name: string }>(`SELECT p.person_uid AS personUid, p.name FROM people_persons p
       JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ? AND a.valid_until IS NULL ORDER BY p.name, p.person_uid`).all(schoolUid)
@@ -59,24 +70,42 @@ export function createRegisterRouter(db: PlatformDatabase, options: GateOptions 
     response.json({ peopleCount, importedForms, initialized })
   })
 
-  router.get('/:form/view', gate.requireSchool(readers, 'hr'), (request, response) => {
+  router.get('/:form/view', gate.requireSchool(masterViewers, 'hr'), (request, response) => {
     const form = formOf(request)
     if (!form) { response.status(404).json({ error: 'form_not_found' }); return }
-    const { school } = access(response)
+    const { school, roles, readOnly } = access(response)
+    const isHrWriter = writers.some(role => roles.includes(role))
+    if (form !== 'master' && !isHrWriter) {
+      response.status(403).json({ error: 'role_not_allowed' })
+      return
+    }
     const year = Number(request.query.year) || new Date(options.now()).getFullYear() - 1
-    response.json(buildRegisterView(form, peopleFiles(school.schoolUid, school.name, form, year), school.name, year, db, options.now))
+    const view = buildRegisterView(form, peopleFiles(school.schoolUid, school.name, form, year, readOnly), school.name, year, db, options.now)
+    if (!isHrWriter) {
+      // Pure school_academic can open the HR master sheet (for teaching management) without viewing raw ID/phone/address.
+      view.rows = view.rows.map(row => ({
+        ...row,
+        cells: {
+          ...row.cells,
+          ...(row.cells.identity !== undefined ? { identity: maskIdentityText(row.cells.identity) } : {}),
+          ...(row.cells.phone !== undefined ? { phone: maskPhoneText(row.cells.phone) } : {}),
+          ...(row.cells.address !== undefined ? { address: row.cells.address ? '***' : '' } : {}),
+        },
+      }))
+    }
+    response.json(view)
   })
 
-  router.get('/:form/export', gate.requireSchool(readers, 'hr'), async (request, response, next) => {
+  router.get('/:form/export', gate.requireSchool(writers, 'hr'), async (request, response, next) => {
     try {
       const form = formOf(request)
       if (!form) { response.status(404).json({ error: 'form_not_found' }); return }
-      const { school } = access(response)
+      const { school, readOnly } = access(response)
       const year = Number(request.query.year) || new Date(options.now()).getFullYear() - 1
       const rawCols = typeof request.query.columns === 'string' && request.query.columns.trim()
         ? request.query.columns.split(',').map(c => c.trim()).filter(Boolean)
         : undefined
-      const buffer = await exportRegister(form, peopleFiles(school.schoolUid, school.name, form, year), school.name, year, db, options.now, rawCols ? { columns: rawCols } : undefined)
+      const buffer = await exportRegister(form, peopleFiles(school.schoolUid, school.name, form, year, readOnly), school.name, year, db, options.now, rawCols ? { columns: rawCols } : undefined)
       const title = form === 'assessment' ? year + '年度考核结果登记表' : form === 'staffInfo' ? '事业单位工作人员信息表' : form === 'master' ? '人事档案总表' : form === 'payrollRoster' ? '在职人员工资花名册' : '在编教职工基本信息登记表'
       response.set('Content-Type', 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
       response.set('Content-Disposition', "attachment; filename*=UTF-8''" + encodeURIComponent(school.name + '-' + title + '.xlsx'))

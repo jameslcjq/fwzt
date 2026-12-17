@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto'
+import { createHash, randomUUID } from 'node:crypto'
 import express from 'express'
 import { createLookups } from '../admin/lookups.js'
 import {
@@ -9,6 +9,7 @@ import {
 } from '../archive-images/service.js'
 import { clientAppModule, ClientGatewayError, compareSemver, isClientAppCode } from '../client/gateway.js'
 import { hasPlatformMigration } from '../database.js'
+import { activeModules, expiredModules, licenseGraceMs, type ModuleName } from '../licensing/claims.js'
 import { decryptIdentityNumber } from '../people/identity-cipher.js'
 import type { PersonKeys } from '../people/person-import.js'
 import {
@@ -249,6 +250,18 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
         return
       }
 
+      if (options.licenseEnforcement && Boolean(db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'school_modules'").get())) {
+        const ts = now()
+        const grace = options.graceMs ?? licenseGraceMs
+        const activeMods = activeModules(db, school.schoolUid, ts, grace)
+        const expiredMods = expiredModules(db, school.schoolUid, ts, grace)
+        const hasHrMod = (list: readonly ModuleName[]) => list.some(m => m === 'hr' || m === 'academic' || m === 'verify')
+        if (!hasHrMod(activeMods) && !hasHrMod(expiredMods)) {
+          sendClientError(response, now, 403, 'module_inactive', '本校尚未开通该客户端对应的服务模块', false, { requiredModule: 'hr' })
+          return
+        }
+      }
+
       let verifyRes: Response
       try {
         verifyRes = await fetchFn(licenseVerifyUrl, {
@@ -279,27 +292,46 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
 
       const normalizeName = (v: unknown) => String(v ?? '').replace(/\s+/g, '').toLowerCase()
       const licCode = typeof verifyData.customer_code === 'string' ? verifyData.customer_code.trim() : ''
-      if (licCode && licCode !== financeCode) {
-        sendClientError(response, now, 403, 'license_school_mismatch', `当前软件授权归属财政编码 ${licCode}，与所填 ${financeCode} 不一致`)
-        return
-      }
-      const licName = normalizeName(verifyData.customer_name)
-      const schName = normalizeName(school.name)
-      if (!licCode && licName && schName && licName !== schName && !schName.endsWith(licName) && !licName.endsWith(schName)) {
-        sendClientError(response, now, 403, 'license_school_mismatch', `当前软件授权归属「${String(verifyData.customer_name)}」，与「${school.name}」不一致`)
-        return
+      if (licCode) {
+        if (licCode !== financeCode) {
+          sendClientError(response, now, 403, 'license_school_mismatch', `当前软件授权归属财政编码 ${licCode}，与所填 ${financeCode} 不一致`)
+          return
+        }
+      } else {
+        const licName = normalizeName(verifyData.customer_name)
+        const schName = normalizeName(school.name)
+        const knownAliases = db
+          .prepare<[string], string>("SELECT value FROM org_school_identifiers WHERE school_uid = ? AND scheme IN ('legacy_name', 'license_customer')")
+          .pluck()
+          .all(school.schoolUid)
+          .map(normalizeName)
+        if (!licName || (licName !== schName && !knownAliases.includes(licName))) {
+          sendClientError(
+            response,
+            now,
+            403,
+            'license_school_mismatch',
+            licName
+              ? `当前软件授权归属「${String(verifyData.customer_name)}」，与「${school.name}」不一致`
+              : '当前旧版软件授权缺少归属单位信息，无法核验学校归属',
+          )
+          return
+        }
       }
 
+      const deviceIdPrefix = createHash('sha256').update(deviceId).digest('hex').slice(0, 8)
+      const safeDeviceName = (deviceName || 'PC').trim().slice(0, 48)
       let session: ReturnType<typeof gate.gateway.issueLicenseSession>
       try {
         session = gate.gateway.issueLicenseSession({
           schoolUid: school.schoolUid,
           appCode: 'payroll',
-          deviceLabel: `${deviceName || 'PC'}-${deviceId.slice(0, 8)}`,
+          deviceLabel: `${safeDeviceName}-${deviceIdPrefix}`,
+          deviceIdPrefix,
         }, userTokenTtlMs)
       } catch (err) {
         if (err instanceof ClientGatewayError) {
-          sendClientError(response, now, err.code === 'not_found' ? 404 : 403, err.code, err.message)
+          sendClientError(response, now, err.code === 'not_found' ? 404 : 403, err.clientErrorCode ?? err.code, err.message)
           return
         }
         throw err
@@ -312,10 +344,11 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
             platformEnabled: settings.platformEnabled,
             schoolEnabled: settings.enabled,
             teacherSelfViewEnabled: settings.teacherSelfViewEnabled,
+            supportsIdentityBinding: archiveImages.supportsIdentityBinding,
             maxBytes: archiveImages.maxBytes,
           }
         })()
-        : { platformEnabled: false, schoolEnabled: false, teacherSelfViewEnabled: false, maxBytes: 0 }
+        : { platformEnabled: false, schoolEnabled: false, teacherSelfViewEnabled: false, supportsIdentityBinding: false, maxBytes: 0 }
 
       sendClientOk(response, {
         instanceUid: session.instanceUid,
@@ -467,7 +500,7 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
       }
 
       const schoolUid = principal.schoolUid
-      const rows = db.prepare<[string], {
+      const rawRows = db.prepare<[string], {
         personUid: string
         name: string
         identityCipher: string
@@ -482,8 +515,14 @@ export function createClientV1Router(options: ClientV1RouterOptions) {
         JOIN people_school_affiliations a ON a.person_uid = p.person_uid AND a.school_uid = ?
         LEFT JOIN hr_records b ON b.person_uid = p.person_uid AND b.school_uid = a.school_uid AND b.kind = 'basic' AND b.status <> 'voided'
         ${includeDeparted ? '' : 'WHERE a.valid_until IS NULL'}
-        ORDER BY p.name, p.person_uid
+        ORDER BY p.name, p.person_uid, CASE WHEN a.valid_until IS NULL THEN 0 ELSE 1 END, a.valid_from DESC
       `).all(schoolUid)
+      const seenPersonUids = new Set<string>()
+      const rows = rawRows.filter(row => {
+        if (seenPersonUids.has(row.personUid)) return false
+        seenPersonUids.add(row.personUid)
+        return true
+      })
 
       const readSummary = (personUid: string, kind: 'employment' | 'appointment' | 'title' | 'education') => {
         const rec = latestRecordStmt.get(schoolUid, personUid, kind)

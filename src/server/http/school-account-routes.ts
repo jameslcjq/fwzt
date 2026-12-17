@@ -17,7 +17,7 @@ export function createSchoolAccountRouter(
 ) {
   const router = express.Router({ mergeParams: true })
   const gate = createSchoolGate(options)
-  const directory = createDirectory(db, options.now)
+  const directory = createDirectory(db, options.now, invoiceDb)
   const clientInstancesEnabled = hasPlatformMigration(db, 45)
   const clientGateway = clientInstancesEnabled ? createClientGateway(db, options.now) : null
   const phoneBindingsEnabled = Boolean(invoiceDb && hasPlatformMigration(db, 42))
@@ -119,6 +119,12 @@ export function createSchoolAccountRouter(
       )))
     router.post('/client-instances/:instanceUid/revoke', adminWrite, handle((request, response) =>
       clientGateway.revokeInstance(
+        access(response).school.schoolUid,
+        String(request.params.instanceUid),
+        actor(response),
+      )))
+    router.post('/client-instances/:instanceUid/restore', adminWrite, handle((request, response) =>
+      clientGateway.restoreInstance(
         access(response).school.schoolUid,
         String(request.params.instanceUid),
         actor(response),

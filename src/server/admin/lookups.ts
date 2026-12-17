@@ -204,10 +204,18 @@ export function createLookups(db: PlatformDatabase, now: () => number) {
     }))
   }
 
+  const cstTodayIso = () => new Date(now() + 8 * 3_600_000).toISOString().slice(0, 10)
+
   function syncCurrentRowsFromLatestVersion(tableUid: string) {
-    const latest = db.prepare<[string], { rows_json: string }>(
-      'SELECT rows_json FROM core_lookup_versions WHERE table_uid = ? ORDER BY effective_from DESC LIMIT 1',
-    ).get(tableUid)
+    const today = cstTodayIso()
+    const latest = db.prepare<[string, string, string], { rows_json: string }>(
+      `SELECT rows_json FROM core_lookup_versions
+       WHERE table_uid = ? AND effective_from <= ? AND (effective_to IS NULL OR effective_to >= ?)
+       ORDER BY effective_from DESC LIMIT 1`,
+    ).get(tableUid, today, today)
+      ?? db.prepare<[string], { rows_json: string }>(
+        'SELECT rows_json FROM core_lookup_versions WHERE table_uid = ? ORDER BY effective_from DESC LIMIT 1',
+      ).get(tableUid)
     if (!latest) return
     const latestRows = JSON.parse(latest.rows_json) as Record<string, string>[]
     db.prepare('DELETE FROM core_lookup_rows WHERE table_uid = ?').run(tableUid)
@@ -300,7 +308,8 @@ export function createLookups(db: PlatformDatabase, now: () => number) {
     const clean = (asOf ?? '').trim()
     let matched: LookupVersion | undefined
     if (!clean) {
-      matched = versions[0]
+      const today = cstTodayIso()
+      matched = versions.find(v => v.effectiveFrom <= today && (v.effectiveTo === null || v.effectiveTo >= today)) ?? versions[0]
     } else if (isoDatePattern.test(clean)) {
       matched = versions.find(v => v.effectiveFrom <= clean && (v.effectiveTo === null || v.effectiveTo >= clean))
     } else if (isoMonthPattern.test(clean)) {
