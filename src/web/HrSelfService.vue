@@ -13,6 +13,7 @@ import {
   kindLabels,
   type RecordKind,
 } from '../shared/profile-fields'
+import { formatCardNoSpaced, validateIcbcCardNumber } from '../shared/icbc-payroll'
 
 // Teacher self-service query & modification submission page: /hr/self?s=<slug>
 // Teachers verify with Name + 18-digit ID number, view their atomic HR archive fields,
@@ -129,9 +130,66 @@ const profile = reactive({
   missingItems: [] as MissingItem[],
   completenessSummary: { applicableCount: 0, missingCount: 0, selfEditableMissingCount: 0 },
   publishedAdjustmentCount: 0,
+  bankCard: null as { cardNo: string; source: string; updatedAt: string } | null,
 })
 
-const activeTab = ref<'basic' | 'payroll' | 'archiveImages' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+const activeTab = ref<'basic' | 'payroll' | 'bankCard' | 'archiveImages' | 'teaching' | 'edu' | 'cert' | 'career' | 'requests'>('basic')
+
+const bankCardInput = ref('')
+const bankCardBusy = ref(false)
+const bankCardError = ref('')
+const bankCardWarning = ref('')
+const bankCardLiveCheck = computed(() => {
+  const raw = bankCardInput.value.trim()
+  if (!raw) return null
+  return validateIcbcCardNumber(raw)
+})
+
+async function submitSelfBankCard() {
+  if (bankCardBusy.value) return
+  const check = validateIcbcCardNumber(bankCardInput.value)
+  bankCardError.value = ''
+  bankCardWarning.value = ''
+  if (!check.ok) {
+    bankCardError.value = check.error ?? '工行卡号格式不正确'
+    return
+  }
+  bankCardBusy.value = true
+  try {
+    const res = await fetch('/api/public/hr/bank-card', {
+      method: 'POST',
+      credentials: 'omit',
+      cache: 'no-store',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        slug,
+        name: auth.name.trim(),
+        identity: auth.identity,
+        cardNo: check.cardNo,
+      }),
+    })
+    const data = await res.json().catch(() => ({})) as {
+      bankCard?: { cardNo: string; source: string; updatedAt: string }
+      warning?: string
+      changed?: boolean
+      message?: string
+    }
+    if (!res.ok) {
+      bankCardError.value = data.message || '保存工行卡号失败，请稍后再试'
+      return
+    }
+    if (data.bankCard) profile.bankCard = data.bankCard
+    bankCardInput.value = ''
+    bankCardWarning.value = data.warning ?? ''
+    notice.value = data.changed === false
+      ? '您输入的卡号与当前已登记卡号一致，无需重复更新。'
+      : '您的工行代发卡号已校验通过并立即生效！'
+  } catch (err) {
+    bankCardError.value = err instanceof Error ? err.message : '网络异常，请稍后重试'
+  } finally {
+    bankCardBusy.value = false
+  }
+}
 
 interface SelfArchivePageItem {
   pageUid: string
@@ -458,6 +516,12 @@ async function queryProfile() {
       }
     }
     profile.publishedAdjustmentCount = Number(data.publishedAdjustmentCount ?? 0)
+    profile.bankCard = data.bankCard && typeof data.bankCard === 'object'
+      ? data.bankCard as { cardNo: string; source: string; updatedAt: string }
+      : null
+    bankCardInput.value = ''
+    bankCardError.value = ''
+    bankCardWarning.value = ''
     payrollPeriods.value = []
     payrollAdjustments.value = []
     payrollLoaded.value = false
@@ -908,6 +972,11 @@ const statusText: Record<ChangeReq['status'], string> = {
           工资查询
           <span v-if="profile.publishedAdjustmentCount > 0" class="self-badge">有变动</span>
         </button>
+        <button type="button" :class="{ active: activeTab === 'bankCard' }" @click="activeTab = 'bankCard'">
+          我的工行卡号
+          <span v-if="!profile.bankCard" class="self-badge">待登记</span>
+          <span v-else class="self-badge is-ok">已登记</span>
+        </button>
         <button v-if="archiveImagesEnabled" type="button" :class="{ active: activeTab === 'archiveImages' }" @click="activeTab = 'archiveImages'; void loadSelfArchiveImages()">
           档案查验
           <span v-if="archivePages.length > 0" class="self-badge is-ok">{{ archivePages.length }}</span>
@@ -926,6 +995,65 @@ const statusText: Record<ChangeReq['status'], string> = {
           <span v-if="pendingCount" class="self-badge">{{ pendingCount }}</span>
         </button>
       </nav>
+
+      <!-- Tab: Self-Service ICBC Bank Card -->
+      <div v-if="activeTab === 'bankCard'" class="self-tab-body">
+        <div class="self-section-card">
+          <div class="self-section-head">
+            <div>
+              <h3>我的工行代发卡号</h3>
+              <span class="self-section-hint">用于学校工作量补助等工行批量代发；校验通过后立即生效，姓名由系统锁定不可修改</span>
+            </div>
+          </div>
+
+          <div class="self-bank-summary">
+            <div class="self-bank-row">
+              <span class="self-bank-label">持卡人姓名（已锁定）</span>
+              <strong>{{ profile.name }}</strong>
+            </div>
+            <div class="self-bank-row">
+              <span class="self-bank-label">当前已登记工行卡号</span>
+              <strong v-if="profile.bankCard" class="self-bank-cardno">{{ formatCardNoSpaced(profile.bankCard.cardNo) }}</strong>
+              <span v-else class="self-bank-missing">暂未登记工行代发卡号，请在下方填写</span>
+            </div>
+            <div v-if="profile.bankCard" class="self-bank-row">
+              <span class="self-bank-label">最近更新时间</span>
+              <span class="ui-muted">{{ profile.bankCard.updatedAt.slice(0, 19).replace('T', ' ') }}</span>
+            </div>
+          </div>
+
+          <form class="self-bank-form" @submit.prevent="submitSelfBankCard">
+            <label for="self-icbc-card-input" class="self-bank-form-label">
+              {{ profile.bankCard ? '更新为新的 19 位 62 开头工行实体储蓄卡号' : '填写本人 19 位 62 开头工行实体储蓄卡号' }}
+            </label>
+            <div class="self-bank-input-row">
+              <ElInput
+                id="self-icbc-card-input"
+                v-model="bankCardInput"
+                placeholder="请输入 62 开头的 19 位工行实体储蓄卡号（可带空格，系统自动去空格）"
+                inputmode="numeric"
+                maxlength="25"
+                clearable
+                :disabled="bankCardBusy"
+              />
+              <ElButton type="primary" native-type="submit" :loading="bankCardBusy" :disabled="!bankCardInput.trim()">
+                {{ profile.bankCard ? '校验并立即更新' : '校验并立即登记' }}
+              </ElButton>
+            </div>
+            <p v-if="bankCardLiveCheck && !bankCardLiveCheck.ok" class="ui-error" style="margin:0.4rem 0 0;">
+              {{ bankCardLiveCheck.error }}
+            </p>
+            <p v-else-if="bankCardLiveCheck && bankCardLiveCheck.warning" class="self-bank-warn">
+              提示：{{ bankCardLiveCheck.warning }}
+            </p>
+            <p v-else-if="bankCardLiveCheck && bankCardLiveCheck.ok" class="self-bank-ok">
+              校验通过：{{ formatCardNoSpaced(bankCardLiveCheck.cardNo) }}（19 位工行借记卡，点击右侧按钮保存生效）
+            </p>
+            <p v-if="bankCardError" class="ui-error" role="alert" style="margin:0.4rem 0 0;">{{ bankCardError }}</p>
+            <p v-if="bankCardWarning" class="self-bank-warn">{{ bankCardWarning }}</p>
+          </form>
+        </div>
+      </div>
 
       <!-- Tab: Self-Service Payroll Slips & Salary Adjustments -->
       <div v-if="activeTab === 'archiveImages'" class="self-tab-body">
@@ -2358,4 +2486,29 @@ const statusText: Record<ChangeReq['status'], string> = {
   display: block;
   margin: 0 auto;
 }
+.self-bank-summary {
+  display: grid;
+  gap: 0.55rem;
+  padding: 0.85rem 1rem;
+  border: 1px solid #dbeafe;
+  border-radius: 8px;
+  background: #f8fafc;
+  margin-bottom: 1rem;
+}
+.self-bank-row {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 0.5rem;
+}
+.self-bank-label { color: #475569; font-size: 0.9rem; }
+.self-bank-cardno { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 1.08rem; letter-spacing: 0.03em; color: #0f172a; }
+.self-bank-missing { color: #b45309; font-weight: 500; }
+.self-bank-form { display: grid; gap: 0.5rem; }
+.self-bank-form-label { font-weight: 600; font-size: 0.92rem; color: #1e293b; }
+.self-bank-input-row { display: flex; flex-wrap: wrap; gap: 0.6rem; align-items: center; }
+.self-bank-input-row .el-input { flex: 1 1 260px; }
+.self-bank-warn { margin: 0.35rem 0 0; color: #b45309; font-size: 0.88rem; }
+.self-bank-ok { margin: 0.35rem 0 0; color: #15803d; font-size: 0.88rem; font-weight: 500; }
 </style>

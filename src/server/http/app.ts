@@ -28,6 +28,7 @@ import { createTimetableRouter } from './timetable-routes.js'
 import { createLicenseClaimRouter } from './license-routes.js'
 import { mountInvoices, type InvoiceOptions } from '../invoices/embed.js'
 import { createReimbursementRouter } from './reimbursement-routes.js'
+import { createIcbcPayrollRouter } from './icbc-payroll-routes.js'
 import { createTravelIntegrationRouter, createTravelPublicRouter, createTravelRouter } from './travel-routes.js'
 import type { TrustedKeys } from '../licensing/claims.js'
 import type { PersonKeys } from '../people/person-import.js'
@@ -167,6 +168,16 @@ export function createPlatformApp(options: PlatformAppOptions) {
       attachmentDir: options.attachmentDir ?? options.invoices?.attachmentDir,
       legacyInvoiceDb: options.invoices?.db,
       legacyInvoiceAttachmentDir: options.invoices?.attachmentDir,
+    }))
+  }
+  if (!db.readonly && hasMigration.get(50)) {
+    app.use('/api/schools/:schoolUid/icbc-payroll', createIcbcPayrollRouter(db, {
+      db,
+      now,
+      trustedOrigin,
+      licenseEnforcement: options.licenseEnforcement === true,
+      identityKeys: options.identityKeys,
+      attachmentDir: options.attachmentDir ?? options.invoices?.attachmentDir,
     }))
   }
   if (options.bureauSchools === true) app.use('/api/platform/bureau/schools', createBureauSchoolRouter(db, trustedOrigin, now, options.invoices?.db))

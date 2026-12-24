@@ -13,6 +13,7 @@ import ExcelJS from 'exceljs'
 import { buildPersonnelSnapshot, createPayrollPublications } from '../people/payroll-publication.js'
 import { createPayrollLedger } from '../people/payroll-ledger.js'
 import { createPayrollAdjustments } from '../people/payroll-adjustments.js'
+import { createIcbcPayrollService, IcbcPayrollError } from '../people/icbc-payroll.js'
 import { definitions, recordKinds, type RecordKind } from '../../shared/profile-fields.js'
 import { createProfileRecords, ProfileConflictError, type ProfileRecord, type RecordInput } from '../people/profile-records.js'
 import { createEvidence, type EvidenceStatus } from '../people/evidence.js'
@@ -947,7 +948,56 @@ export function createHrPublicRouter(
     const adjustments = hasPlatformMigration(db, 43)
       ? createPayrollAdjustments(db, { now: options.now, identityKeys: options.identityKeys }).ownPublishedAdjustments(school.schoolUid, verified.identityDigest)
       : []
-    response.json({ schoolName: verified.schoolName, personName: verified.personName, periods, adjustments })
+    const bankCard = hasPlatformMigration(db, 50)
+      ? createIcbcPayrollService(db, { now: options.now, identityKeys: options.identityKeys }).getSelfCard(school.schoolUid, verified)
+      : null
+    response.json({ schoolName: verified.schoolName, personName: verified.personName, periods, adjustments, bankCard })
+  })
+
+  // Teacher self-service ICBC debit card direct update (migration 050): verified via Name + full 18-digit ID,
+  // server locks teacher name, validates card via Luhn/62/19-digit rules, saves immediately, and writes immutable log.
+  router.post('/bank-card', express.json({ limit: '16kb', inflate: false }), (request, response) => {
+    response.set('Cache-Control', 'no-store')
+    if (!checkClientRate(request, response)) return
+    const body = request.body as { slug?: unknown; name?: unknown; identity?: unknown; cardNo?: unknown } | null
+    if (!body || typeof body !== 'object') { response.status(400).json({ error: 'invalid_body' }); return }
+    const slug = typeof body.slug === 'string' ? body.slug : ''
+    const school = selfService.schoolBySlug(slug)
+    if (!school || !eligible(school.schoolUid)) {
+      response.status(403).json({ error: 'school_unavailable', message: '该学校自助服务未开启或模块授权已过期，暂不能更新银行卡' })
+      return
+    }
+    if (!checkSchoolRate(school.schoolUid, response)) return
+    if (!checkPersonLock(school.schoolUid, body.name, response)) return
+    if (!options.identityKeys) {
+      response.status(503).json({ error: 'identity_keys_unavailable', message: '本实例未加载地区密钥，暂不支持自助更新银行卡' })
+      return
+    }
+    let verified: ReturnType<typeof selfService.verifyTeacher>
+    try {
+      verified = selfService.verifyTeacher(slug, body.name, body.identity)
+      clearPersonFailure(school.schoolUid, body.name)
+    } catch (err) {
+      if (isVerifyFailure(err)) recordPersonFailure(school.schoolUid, body.name)
+      throw err
+    }
+    try {
+      const updated = createIcbcPayrollService(db, { now: options.now, identityKeys: options.identityKeys })
+        .updateSelfCard(school.schoolUid, verified, body.cardNo)
+      response.json({
+        schoolName: verified.schoolName,
+        personName: verified.personName,
+        bankCard: { cardNo: updated.cardNo, source: 'teacher_self', updatedAt: updated.updatedAt },
+        warning: updated.warning,
+        changed: updated.changed,
+      })
+    } catch (err) {
+      if (err instanceof IcbcPayrollError) {
+        response.status(err.code === 'conflict' ? 409 : 400).json({ error: err.code, message: err.message })
+        return
+      }
+      throw err
+    }
   })
 
   // Teacher self-service archive inspection pages list (spec §6.3): requires Name + full 18-digit ID.

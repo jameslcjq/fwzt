@@ -11,15 +11,18 @@ const object = (value: unknown): value is Record<string, unknown> => value !== n
 
 function isPolicy(value: unknown): value is TravelPolicy {
   if (!object(value)) return false
-  const { effectiveDate, county, city, province, countyAliases, cityAliases, provinceAliases, towns, allowances, transportDays, hotelRates } = value
+  const { effectiveDate, county, city, province, countyAliases, cityAliases, provinceAliases, towns, urbanZone, allowances, specialMealRates, transportDays, hotelRates } = value
   if (typeof effectiveDate !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(effectiveDate)) return false
   const date = new Date(effectiveDate + 'T00:00:00Z')
   if (!Number.isFinite(date.getTime()) || date.toISOString().slice(0, 10) !== effectiveDate) return false
   if (![county, city, province].every(text) || ![countyAliases, cityAliases, provinceAliases, towns].every(aliases)) return false
+  if (urbanZone !== undefined && !aliases(urbanZone)) return false
   if (!object(allowances) || !reimbursableTravelScopes.every(scope => {
     const pair = allowances[scope]
     return Array.isArray(pair) && pair.length === 2 && pair.every(rate)
   })) return false
+  if (specialMealRates !== undefined && (!Array.isArray(specialMealRates) || specialMealRates.length > 200 || !specialMealRates.every(row =>
+    object(row) && aliases(row.aliases) && row.aliases.length > 0 && rate(row.mealDaily)))) return false
   if (transportDays !== null && (typeof transportDays !== 'number' || !Number.isInteger(transportDays) || transportDays < 1 || transportDays > 365)) return false
   return Array.isArray(hotelRates) && hotelRates.length <= 500 && hotelRates.every(row => object(row) && aliases(row.aliases) && row.aliases.length > 0 && rate(row.normal) &&
     (row.peak === undefined && row.months === undefined || rate(row.peak) && Array.isArray(row.months) && row.months.length > 0 && row.months.length <= 12 &&
@@ -43,10 +46,12 @@ export function createTravelPolicySettings(db: PlatformDatabase, now: () => numb
     const policy: TravelPolicy = {
       effectiveDate: input.effectiveDate, county: input.county, city: input.city, province: input.province,
       countyAliases: input.countyAliases, cityAliases: input.cityAliases, provinceAliases: input.provinceAliases, towns: input.towns,
+      ...(input.urbanZone?.length ? { urbanZone: input.urbanZone } : {}),
       allowances: {
         COUNTY_OUTSIDE: input.allowances.COUNTY_OUTSIDE, CITY_OUTSIDE: input.allowances.CITY_OUTSIDE,
         PROVINCE_OUTSIDE: input.allowances.PROVINCE_OUTSIDE, OUTSIDE_PROVINCE: input.allowances.OUTSIDE_PROVINCE,
       },
+      ...(input.specialMealRates?.length ? { specialMealRates: input.specialMealRates.map(({ aliases, mealDaily }) => ({ aliases, mealDaily })) } : {}),
       transportDays: input.transportDays,
       hotelRates: input.hotelRates.map(({ aliases, normal, peak, months }) => ({ aliases, normal, peak, months })),
     }

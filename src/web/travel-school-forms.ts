@@ -111,7 +111,8 @@ export const schoolFormCss = `
   width: var(--sf-upper-slot, 11.8mm);
   text-align: center;
 }
-.school-form .sf-shift-reason td { position: relative; left: 29.49mm; top: var(--sf-body-top, 0mm); }
+.school-form .sf-shift-reason td.sf-reason-cell { position: relative; left: 29.49mm; top: var(--sf-body-top, 0mm); }
+.school-form .sf-reason td.sf-amount-cell { position: relative; top: var(--sf-body-top, 0mm); }
 .school-form .sf-trip td { position: relative; left: var(--sf-trip-left, 25.28mm); top: calc(var(--sf-body-top, 0mm) + 1.98mm); }
 .school-form .sf-total td { position: relative; top: calc(var(--sf-body-top, 0mm) + 1.98mm); }
 .school-form td.sf-c-start-date { position: relative; left: calc(var(--sf-trip-left, 25.28mm) + 0.85mm); }
@@ -250,4 +251,57 @@ export function renderSchoolForms(
     const pages = Math.max(1, Math.ceil((app.lines || []).length / 4))
     return Array.from({ length: pages }, (_, i) => expense(app, settings, (app.lines || []).slice(i * 4, i * 4 + 4), i + 1, pages)).join('')
   }).join('')
+}
+
+// Non-travel workload / ICBC payroll overprint forms: middle 4 travel lines stay blank, total fills both
+// the 9 digit slots beside the summary row and the bottom total row (upper + lower 9 slots).
+export interface WorkloadSchoolFormItem {
+  unitName: string
+  department?: string
+  subject?: string
+  reason: string
+  totalAmount: number
+  applicant?: string
+  vouchers?: string
+  attachments?: string
+}
+
+function workloadExpense(item: WorkloadSchoolFormItem): string {
+  const total = Math.round(num(item.totalAmount) * 100) / 100
+  const blankTrips = Array.from({ length: 4 }, (_, i) =>
+    `<tr class="sf-trip">${i === 0 ? '<td rowspan="4">差<br>旅<br>费</td>' : ''}${'<td></td>'.repeat(8)}<td colspan="2"></td>${'<td></td>'.repeat(13)}</tr>`,
+  ).join('')
+  return `<section class="school-form"><h1>${esc((item.unitName || '') + '报销单')}</h1>
+    <div class="sf-meta"><span>报销部门：${vFit(item.department || '', FIT.department, FIT_PT.meta, { dx: 35.28, dy: -8.09, minPt: MIN_PT })}</span><span>　　　年　　月　　日</span><span>报销形式：现　　银</span></div>
+    <table class="sf-sign"><tr><td>部门负责人</td><td></td><td>分管领导人</td><td></td><td rowspan="2">校长<br>审批</td><td rowspan="2"></td></tr><tr><td>相关部门负责人</td><td></td><td>财务负责人</td><td></td></tr></table>
+    <table><colgroup>${[3, 2.5, 2.5, 7, 2.5, 2.5, 7, 3, 4, 4, 4, 7, 7, 7, 7].map(width => `<col style="width:${width}%">`).join('')}${'<col style="width:3.333%">'.repeat(9)}</colgroup>
+    <tr><td colspan="15">报　销　事　由　摘　要</td><td colspan="9">金　额</td></tr>
+    <tr class="sf-reason sf-shift-reason"><td colspan="15" rowspan="2" class="sf-left sf-reason-cell">${vFit(item.reason, FIT.reason * 2, FIT_PT.meta, { minPt: MIN_PT, className: 'sf-reason-wrap' })}</td>${digitCells(total)}</tr>
+    <tr class="sf-reason">${'<td></td>'.repeat(9)}</tr>
+    <tr><td rowspan="2"></td><td colspan="3">起点</td><td colspan="3">终点</td><td rowspan="2">人数</td><td rowspan="2">出差天数</td><td colspan="2">伙食补助费</td><td rowspan="2">车船费</td><td rowspan="2">住宿费</td><td rowspan="2">市内交通费</td><td rowspan="2">会务费</td>${'百十万千百十元角分'.split('').map(x => `<td rowspan="2">${x}</td>`).join('')}</tr>
+    <tr><td>月</td><td>日</td><td>地点</td><td>月</td><td>日</td><td>地点</td><td>途中</td><td>住勤</td></tr>${blankTrips}
+    <tr class="sf-total"><td colspan="15" class="sf-left sf-upper-cell">合计（大写）：${upperAmountDigits(total)}</td>${digitCells(total)}</tr></table>
+    <div class="sf-footer"><span>复核：</span><span>出纳：</span><span>审核：</span><span class="sf-payer">报销人：${v(esc(item.applicant || ''))}</span><span>附件　${v(esc(item.attachments || ''))}　张</span></div>
+    </section>`
+}
+
+function workloadAudit(item: WorkloadSchoolFormItem): string {
+  const total = Math.round(num(item.totalAmount) * 100) / 100
+  return `<section class="school-form"><h1>${esc((item.unitName || '') + '财务支出审核监督表')}</h1><div class="sf-meta" style="justify-content:flex-end">　　　年　　月　　日</div>
+    <table class="sf-audit"><tr><td colspan="2">报销内容（按照会计科目分类）：${vFit(item.subject || '', FIT.auditSubject, FIT_PT.audit, { dx: 10.56, minPt: MIN_PT })}</td></tr>
+    <tr><td>报销金额：大写　${vFit(rmbUpper(total), FIT.auditAmount, FIT_PT.audit, { dx: 2.13, minPt: MIN_PT })}</td><td>小写　${vFit(total.toFixed(2), FIT.auditAmount, FIT_PT.audit, { dx: 22.13, minPt: MIN_PT })}</td></tr>
+    <tr><td>单据　${v(esc(item.vouchers || ''))}　张</td><td>附件　${v(esc(item.attachments || ''))}　张</td></tr>
+    <tr class="sf-purpose"><td colspan="2">支出用途说明：${vFit(item.reason, FIT.auditPurpose, FIT_PT.audit, { dx: -6.29, minPt: MIN_PT })}<br><br><br>经办人：　　　　　　　　　　　　　　　复核人：</td></tr>
+    <tr class="sf-review"><td colspan="2">单位民主理财小组审核并签字：</td></tr>
+    <tr><td colspan="2">公示时间及情况：</td></tr><tr><td colspan="2">部门批准人：</td></tr></table>
+    <div class="sf-note">（注：复核人为发生支出科室主要负责人）</div></section>`
+}
+
+export function renderWorkloadSchoolForms(
+  type: SchoolFormType,
+  items: readonly WorkloadSchoolFormItem[],
+): string {
+  return `<style>${schoolFormCss}</style>` + items.map(item =>
+    type === 'school-audit' ? workloadAudit(item) : workloadExpense(item),
+  ).join('')
 }

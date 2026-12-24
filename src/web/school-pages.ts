@@ -1,7 +1,7 @@
 // Registry of the school-side pages. Adding or changing a page is a change to this list only: who may open it
 // (roles), which licensed module it belongs to, and its name. A school without any licence claim shows every page the
 // role allows (modules is undefined); a licensed school shows only pages whose module is currently active.
-export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'reimburseArchived' | 'reimburseBank' | 'reimburseSubject' | 'reimburseSettings' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
+export type SchoolPageKey = 'people' | 'records' | 'payroll' | 'travel' | 'invoice' | 'reimburseArchived' | 'reimburseBank' | 'reimburseSubject' | 'reimburseSettings' | 'icbcPayroll' | 'assessment' | 'teaching' | 'specialties' | 'timetable' | 'verification' | 'import' | 'basicInfo' | 'staffInfo' | 'evidence' | 'accounts' | 'stats'
 
 export type SchoolPageGroup = '人事' | '报账' | '工资' | '管理'
 
@@ -13,6 +13,7 @@ export interface SchoolPage {
   description: string
   module: string | readonly string[]
   roles: readonly string[]
+  spacerBefore?: boolean
 }
 
 export const schoolPages: readonly SchoolPage[] = [
@@ -44,6 +45,8 @@ export const schoolPages: readonly SchoolPage[] = [
     roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
   { key: 'reimburseSettings', group: '报账', label: '设置', description: '集中管理报账明细与报销凭证的打印设置与模板编辑、差旅四联单模板与打印设置、差旅默认参数与扫码二维码。', module: ['invoice', 'travel'],
     roles: ['school_ledger', 'school_cashier', 'school_invoice', 'school_travel'] },
+  { key: 'icbcPayroll', group: '报账', label: '工资代发', description: '管理本校教职工工行储蓄卡库，上传各科室原样工作量表生成工行批量代发 .xls 并套打报销单与审核监督表。', module: ['invoice', 'travel'],
+    roles: ['school_cashier', 'school_ledger', 'school_invoice', 'school_travel'], spacerBefore: true },
   { key: 'payroll', group: '工资', label: '工资管理', description: '导入财政工资明细表、沿用上月生成本月并手工微调、发布教师工资条、人薪核对及查看只读人事信息。', module: 'hr',
     roles: ['school_finance'] },
   // module '' : not tied to a licensed module, so a school can always manage its own accounts.

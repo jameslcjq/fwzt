@@ -20,6 +20,7 @@ import ArchivedBatchPage from './reimbursement/ArchivedBatchPage.vue'
 import BankAccountPage from './reimbursement/BankAccountPage.vue'
 import AccountSubjectPage from './reimbursement/AccountSubjectPage.vue'
 import ReimburseSettingsPage from './reimbursement/ReimburseSettingsPage.vue'
+import IcbcPayrollPage from './IcbcPayrollPage.vue'
 import { schoolPages, type SchoolPageKey } from './school-pages'
 
 const props = defineProps<{ schoolUid: string; schoolName: string; pageKey: SchoolPageKey; roles: string[]; readOnly?: boolean }>()
@@ -76,6 +77,7 @@ onBeforeUnmount(() => document.removeEventListener('keydown', onGuideKey))
       <BankAccountPage v-else-if="pageKey === 'reimburseBank'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
       <AccountSubjectPage v-else-if="pageKey === 'reimburseSubject'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
       <ReimburseSettingsPage v-else-if="pageKey === 'reimburseSettings'" :school-uid="schoolUid" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
+      <IcbcPayrollPage v-else-if="pageKey === 'icbcPayroll'" :school-uid="schoolUid" :school-name="schoolName" :roles="roles" :read-only="readOnly" @expired="emit('expired')" />
       <PayrollLedger v-else-if="pageKey === 'payroll'" :school-uid="schoolUid" :read-only="readOnly" @expired="emit('expired')" />
       <SchoolAccounts v-else-if="pageKey === 'accounts'" :school-uid="schoolUid" @expired="emit('expired')" />
       <StatsPage v-else-if="pageKey === 'stats'" :base="'/api/schools/' + encodeURIComponent(schoolUid) + '/statistics'" :multi-school="false" @expired="emit('expired')" />

@@ -384,6 +384,27 @@ export function createProfileRecords(db: PlatformDatabase, options: { keys?: Per
         }
       }
 
+      if (hasPlatformMigration(db, 50)) {
+        if (nextDigest !== oldDigest) {
+          const cardConflict = db.prepare<[string, string, string, string], { uid: string }>(`
+            SELECT target.uid
+            FROM fin_teacher_bank_cards cur
+            JOIN fin_teacher_bank_cards target
+              ON target.school_uid = cur.school_uid
+             AND target.identity_hmac = ?
+             AND target.uid <> cur.uid
+            WHERE cur.person_uid = ? OR (cur.school_uid = ? AND cur.identity_hmac = ?)
+            LIMIT 1
+          `).get(nextDigest, personUid, schoolUid, oldDigest)
+          if (cardConflict) throw new ProfileConflictError('目标身份证号在本校教职工工行卡库中已有独立记录，请先核对银行卡库')
+        }
+        db.prepare(`
+          UPDATE fin_teacher_bank_cards
+          SET person_uid = ?, teacher_name = ?, identity_hmac = ?, identity_cipher = ?
+          WHERE person_uid = ? OR (school_uid = ? AND identity_hmac = ?)
+        `).run(personUid, nextName, nextDigest, nextCipher, personUid, schoolUid, oldDigest)
+      }
+
       const basicRow = db.prepare<[string, string], Row>("SELECT * FROM hr_records WHERE school_uid = ? AND person_uid = ? AND kind = 'basic'").get(schoolUid, personUid)
       if (basicRow) {
         const old = decode(basicRow)

@@ -195,7 +195,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
         <a class="nav-item" :class="{ current: route.name === 'home' }" :aria-current="route.name === 'home' ? 'page' : undefined" href="/" @click.prevent="go({ name: 'home' })">首页</a>
         <template v-for="entry in grouped" :key="entry.group">
           <p class="nav-group">{{ entry.group }}</p>
-          <a v-for="page in entry.pages" :key="page.key" class="nav-item" :class="{ current: isCurrent(page) }" :aria-current="isCurrent(page) ? 'page' : undefined"
+          <a v-for="page in entry.pages" :key="page.key" class="nav-item" :class="{ current: isCurrent(page), 'nav-item-gap': page.spacerBefore }" :aria-current="isCurrent(page) ? 'page' : undefined"
             :href="'/w/school/' + encodeURIComponent(school?.uid ?? '') + '/' + page.key" @click.prevent="openSchoolPage(page)">{{ page.label }}</a>
         </template>
         <template v-if="tools.length || (data.platformAdmin && data.licenseAdminUrl)">
@@ -275,6 +275,7 @@ const isCurrent = (page: SchoolPage) => openPage.value?.key === page.key
 .portal-nav { position: sticky; top: 0; padding: 20px 12px 20px 24px; display: grid; gap: 2px; max-height: 100vh; overflow-y: auto; }
 .nav-group { margin: 14px 0 4px; padding-left: 10px; font-size: 12px; color: var(--ui-text-3); }
 .nav-item { display: block; padding: 7px 10px; border-radius: 6px; color: var(--ui-text); text-decoration: none; border-left: 3px solid transparent; }
+.nav-item-gap { margin-top: 1.15rem; }
 .nav-item:hover { background: var(--ui-brand-soft); }
 .nav-item.current { background: var(--ui-brand-soft); color: var(--ui-brand); font-weight: 600; border-left-color: var(--ui-brand); }
 .portal-main { width: auto; margin: 0; min-width: 0; }

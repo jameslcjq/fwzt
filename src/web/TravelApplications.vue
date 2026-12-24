@@ -456,7 +456,7 @@ onMounted(() => { void run(async () => { await load(); await loadSettings() }) }
     <!-- The form opens beside the list; a save error is shown inside it, next to the work, not at the top of the page. -->
     <SidePanel v-if="editing" :title="editing.uid ? '编辑差旅登记' : '新增差旅登记'" wide @close="editing = null">
       <p v-if="error" class="ui-error" role="alert">{{ error }}</p>
-      <TravelForm :busy="busy" :initial="editing.initial" :policies="policies" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" @submit="save" @cancel="editing = null" />
+      <TravelForm :busy="busy" :initial="editing.initial" :policies="policies" :default-transport="settings.defaultTransport" :submit-label="editing.uid ? '保存修改' : '保存登记'" audit-mode @submit="save" @cancel="editing = null" />
     </SidePanel>
 
     <!-- Travel Batch Reimbursement Prep Dialog -->

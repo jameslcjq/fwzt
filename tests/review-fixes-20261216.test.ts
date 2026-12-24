@@ -337,7 +337,7 @@ test('Batch 3: migration 049 upgrades 048 DB cleanly, rotates registered + unreg
     db.close()
     rmSync(dir, { recursive: true, force: true })
   })
-  assert.equal(latestMigrationVersion, 49)
+  assert.ok(latestMigrationVersion >= 49)
 
   const personUid = db.prepare("SELECT person_uid FROM people_persons WHERE name = '张老师'").pluck().get() as string
   const ledger = createPayrollLedger(db, { now: () => now2026, identityKeys: oldKeys })

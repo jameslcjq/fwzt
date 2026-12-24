@@ -9,6 +9,7 @@ import type { PersonKeys } from './person-import.js'
 import { createProfileRecords, type Actor, type ProfileRecord } from './profile-records.js'
 import { createCompletenessService } from './completeness.js'
 import { createPayrollAdjustments } from './payroll-adjustments.js'
+import { createIcbcPayrollService } from './icbc-payroll.js'
 import { validateRecord } from './profile-rules.js'
 import { getPublishedTeacherTimetable, isSmartTimetableEnabled } from '../timetable/service.js'
 
@@ -249,6 +250,15 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
       `).get(school.schoolUid, digest, inputName)
       if (archRow) publishedName = archRow.person_name
     }
+    if (!publishedName && hasPlatformMigration(db, 50)) {
+      const cardRow = db.prepare<[string, string, string], { teacher_name: string }>(`
+        SELECT teacher_name
+        FROM fin_teacher_bank_cards
+        WHERE school_uid = ? AND identity_hmac = ? AND teacher_name = ?
+        LIMIT 1
+      `).get(school.schoolUid, digest, inputName)
+      if (cardRow) publishedName = cardRow.teacher_name
+    }
     if (!publishedName) {
       throw new Error('姓名与身份证号码不匹配，请核对后重试')
     }
@@ -269,6 +279,9 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
     const publishedAdjustmentCount = hasPlatformMigration(db, 43)
       ? createPayrollAdjustments(db, { now, identityKeys: options.keys }).countPublishedAdjustments(verified.schoolUid, verified.identityDigest)
       : 0
+    const bankCard = hasPlatformMigration(db, 50)
+      ? createIcbcPayrollService(db, { now, identityKeys: options.keys }).getSelfCard(verified.schoolUid, verified)
+      : null
     if (verified.payrollOnly) {
       return {
         schoolName: verified.schoolName,
@@ -291,6 +304,7 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
           selfEditableMissingCount: 0,
         },
         publishedAdjustmentCount,
+        bankCard,
       }
     }
     const records = (profileRecords.list(verified.schoolUid, verified.personUid) ?? [])
@@ -351,6 +365,7 @@ export function createHrSelfService(db: PlatformDatabase, options: { now?: () =>
         selfEditableMissingCount: completenessEval.selfEditableMissingCount,
       },
       publishedAdjustmentCount,
+      bankCard,
     }
   }
 

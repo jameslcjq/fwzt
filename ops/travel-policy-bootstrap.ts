@@ -1,10 +1,16 @@
 import type { TravelPolicy } from '../src/shared/travel-policy.js'
 
+const urbanZone = ['沭城', '梦溪', '南湖', '十字', '七雄', '章集', '沭阳经开区', '经开区'] as const
+
 const towns = [
-  '沭城', '梦溪', '南湖', '十字', '章集', '七雄', '陇集', '高墟', '耿圩', '韩山', '胡集', '华冲',
+  '沭城', '梦溪', '南湖', '十字', '章集', '七雄', '沭阳经开区', '经开区', '陇集', '高墟', '耿圩', '韩山', '胡集', '华冲',
   '李恒', '刘集', '龙庙', '马厂', '庙头', '钱集', '青伊湖', '桑墟', '塘沟', '潼阳', '吴集', '贤官',
   '新河', '颜集', '悦来', '扎下', '周集', '汤涧', '西圩', '张圩', '东小店',
 ] as const
+
+const specialMealRates: readonly { aliases: readonly string[]; mealDaily: number }[] = [
+  { aliases: ['西藏', '拉萨', '青海', '西宁', '新疆', '乌鲁木齐'], mealDaily: 120 },
+]
 
 const hotel380 = ['南京', '苏州', '无锡', '常州', '镇江'] as const
 const hotel360 = ['徐州', '淮安', '盐城', '连云港', '宿迁', '扬州', '泰州', '南通'] as const
@@ -36,8 +42,9 @@ export const legacyTravelPolicy: TravelPolicy = {
   effectiveDate: '1900-01-01',
   county: '沭阳县', city: '宿迁市', province: '江苏省',
   countyAliases: ['沭阳'], cityAliases: ['宿迁', '宿城', '宿豫', '泗阳', '泗洪'],
-  provinceAliases: ['江苏', ...hotel380, ...hotel360], towns,
-  allowances: { COUNTY_OUTSIDE: [30, 40], CITY_OUTSIDE: [70, 80], PROVINCE_OUTSIDE: [100, 80], OUTSIDE_PROVINCE: [100, 80] },
+  provinceAliases: ['江苏', ...hotel380, ...hotel360], towns, urbanZone,
+  allowances: { COUNTY_OUTSIDE: [0, 40], CITY_OUTSIDE: [70, 80], PROVINCE_OUTSIDE: [100, 80], OUTSIDE_PROVINCE: [100, 80] },
+  specialMealRates,
   transportDays: 2,
   hotelRates: [...cityHotel, { aliases: hotel380, normal: 380 }, { aliases: hotel360, normal: 360 },
     ...provinceHotel.map(([aliases, normal]) => ({ aliases, normal }))],

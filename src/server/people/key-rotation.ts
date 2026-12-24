@@ -18,11 +18,13 @@ export function rotateRegionKeys(db: PlatformDatabase, oldKeys: PersonKeys, newK
     const hasV43 = hasPlatformMigration(db, 43)
     const hasV48 = hasPlatformMigration(db, 48)
     const hasV49 = hasPlatformMigration(db, 49)
+    const hasV50 = hasPlatformMigration(db, 50)
     const extraStoredCount = hasV49
       ? (
         (db.prepare<[], number>('SELECT count(*) FROM fin_payroll_rows WHERE identity_cipher IS NOT NULL').pluck().get() ?? 0)
         + (db.prepare<[], number>('SELECT count(*) FROM fin_payroll_adjustment_rows WHERE identity_cipher IS NOT NULL').pluck().get() ?? 0)
         + (db.prepare<[], number>('SELECT count(*) FROM hr_archive_page_rows WHERE identity_cipher IS NOT NULL').pluck().get() ?? 0)
+        + (hasV50 ? (db.prepare<[], number>('SELECT count(*) FROM fin_teacher_bank_cards WHERE identity_cipher IS NOT NULL').pluck().get() ?? 0) : 0)
       )
       : 0
     if (state === undefined ? (rows.length > 0 || extraStoredCount > 0) : state !== oldKeys.keyId) {
@@ -73,14 +75,14 @@ export function rotateRegionKeys(db: PlatformDatabase, oldKeys: PersonKeys, newK
       return null
     }
 
-    const rotateAssociatedTable = (tableName: string, hasUniqueHmac: boolean) => {
-      const cols = hasV49 ? 'row_uid, person_uid, identity_hmac, identity_cipher' : 'row_uid, person_uid, identity_hmac'
+    const rotateAssociatedTable = (tableName: string, hasUniqueHmac: boolean, idCol = 'row_uid') => {
+      const cols = hasV49 ? `${idCol} AS row_uid, person_uid, identity_hmac, identity_cipher` : `${idCol} AS row_uid, person_uid, identity_hmac`
       const assocRows = db.prepare<[], {
         row_uid: string
         person_uid: string | null
         identity_hmac: string | null
         identity_cipher?: string | null
-      }>(`SELECT ${cols} FROM ${tableName} ORDER BY row_uid`).all()
+      }>(`SELECT ${cols} FROM ${tableName} ORDER BY ${idCol}`).all()
       const updates: { rowUid: string; digest: string; cipher: string }[] = []
       let unrotatable = 0
       for (const r of assocRows) {
@@ -97,14 +99,14 @@ export function rotateRegionKeys(db: PlatformDatabase, oldKeys: PersonKeys, newK
       }
       if (!updates.length) return
       if (hasUniqueHmac) {
-        const parkRow = db.prepare(`UPDATE ${tableName} SET identity_hmac = ? WHERE row_uid = ?`)
-        updates.forEach((u, idx) => parkRow.run('rot_' + idx.toString(16).padStart(60, '0'), u.rowUid))
+        const parkRow = db.prepare(`UPDATE ${tableName} SET identity_hmac = ? WHERE ${idCol} = ?`)
+        updates.forEach((u, idx) => parkRow.run(idx.toString(16).padStart(64, '0'), u.rowUid))
       }
       if (hasV49) {
-        const upd = db.prepare(`UPDATE ${tableName} SET identity_hmac = ?, identity_cipher = ? WHERE row_uid = ?`)
+        const upd = db.prepare(`UPDATE ${tableName} SET identity_hmac = ?, identity_cipher = ? WHERE ${idCol} = ?`)
         for (const u of updates) upd.run(u.digest, u.cipher, u.rowUid)
       } else {
-        const upd = db.prepare(`UPDATE ${tableName} SET identity_hmac = ? WHERE row_uid = ?`)
+        const upd = db.prepare(`UPDATE ${tableName} SET identity_hmac = ? WHERE ${idCol} = ?`)
         for (const u of updates) upd.run(u.digest, u.rowUid)
       }
     }
@@ -112,6 +114,7 @@ export function rotateRegionKeys(db: PlatformDatabase, oldKeys: PersonKeys, newK
     if (hasV37) rotateAssociatedTable('fin_payroll_rows', true)
     if (hasV43) rotateAssociatedTable('fin_payroll_adjustment_rows', true)
     if (hasV48) rotateAssociatedTable('hr_archive_page_rows', false)
+    if (hasV50) rotateAssociatedTable('fin_teacher_bank_cards', true, 'uid')
 
     // Prove the result before committing.
     const check = db.prepare<[], { person_uid: string; identity_digest: string; identity_cipher: string }>(
@@ -138,6 +141,7 @@ export function rotateRegionKeys(db: PlatformDatabase, oldKeys: PersonKeys, newK
       if (hasV37) verifyAssoc('fin_payroll_rows')
       if (hasV43) verifyAssoc('fin_payroll_adjustment_rows')
       if (hasV48) verifyAssoc('hr_archive_page_rows')
+      if (hasV50) verifyAssoc('fin_teacher_bank_cards')
     }
 
     if (state === undefined) {

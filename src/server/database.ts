@@ -49,16 +49,17 @@ import { clientHrSyncMigration } from './migrations/046-client-hr-sync.js'
 import { archiveImagesMigration } from './migrations/047-archive-images.js'
 import { archiveImagesIdentityBindingMigration } from './migrations/048-archive-images-identity-binding.js'
 import { identityCipherOnHmacRowsMigration } from './migrations/049-identity-cipher-on-hmac-rows.js'
+import { teacherBankCardsAndIcbcPayrollMigration } from './migrations/050-teacher-bank-cards-and-icbc-payroll.js'
 export type PlatformDatabase = Database.Database
 
 type MigrationRecord = { version: number; name: string; checksum: string }
 type MigrationSpec = { version: number; name: string; sql: string; disableForeignKeys?: boolean }
-type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49
+type MigrationVersion = 1 | 2 | 3 | 4 | 5 | 6 | 7 | 8 | 9 | 10 | 11 | 12 | 13 | 14 | 15 | 16 | 17 | 18 | 19 | 20 | 21 | 22 | 23 | 24 | 25 | 26 | 27 | 28 | 29 | 30 | 31 | 32 | 33 | 34 | 35 | 36 | 37 | 38 | 39 | 40 | 41 | 42 | 43 | 44 | 45 | 46 | 47 | 48 | 49 | 50
 const migrations = ([
   regionSchoolsMigration, accountsMigration, bureauReportImportsMigration, bureauDesktopReportVersionsMigration,
   bureauFormReportVersionsMigration, bureauSchoolRegistryMigration, peopleMigration,
   peopleKeyStateMigration, hrProfileMigration, hrWorksheetsMigration, travelMigration, invoicesMigration, fundMigration,
-  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration, fixesAndGuardsMigration, standardReferenceLookupsMigration, hrSelfServiceMigration, academicTimetableMigration, hrCompletenessConfigMigration, subjectSpecialtiesMigration, crossSchoolHrAndAssessmentsMigration, customFieldLookupLinkMigration, payrollLedgerAndAnnualReportMigration, schoolBusinessRolesMigration, reimbursementWorkbenchMigration, cashierLedgerRolesMigration, academicRoleSeparationMigration, invoiceMobilePhoneMigration, payrollAdjustmentsMigration, policyStandardVersionsMigration, clientGatewayV1Migration, clientHrSyncMigration, archiveImagesMigration, archiveImagesIdentityBindingMigration, identityCipherOnHmacRowsMigration,
+  licensingMigration, travelFieldsMigration, hrAssessmentsMigration, assessmentSettingsMigration, fieldLabelsMigration, hrEvidenceMigration, academicTermsMigration, verifyEventsMigration, registrationBatchesMigration, hrAttachmentsMigration, registrationImportMigration, schoolVerificationAuditMigration, bindingsAndAttachmentsMigration, districtsAndAdminMigration, customFieldsAndLookupsMigration, fixesAndGuardsMigration, standardReferenceLookupsMigration, hrSelfServiceMigration, academicTimetableMigration, hrCompletenessConfigMigration, subjectSpecialtiesMigration, crossSchoolHrAndAssessmentsMigration, customFieldLookupLinkMigration, payrollLedgerAndAnnualReportMigration, schoolBusinessRolesMigration, reimbursementWorkbenchMigration, cashierLedgerRolesMigration, academicRoleSeparationMigration, invoiceMobilePhoneMigration, payrollAdjustmentsMigration, policyStandardVersionsMigration, clientGatewayV1Migration, clientHrSyncMigration, archiveImagesMigration, archiveImagesIdentityBindingMigration, identityCipherOnHmacRowsMigration, teacherBankCardsAndIcbcPayrollMigration,
 ] as readonly MigrationSpec[]).map(migration => ({
   ...migration,
   checksum: createHash('sha256').update(migration.sql).digest('hex'),

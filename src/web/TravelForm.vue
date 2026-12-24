@@ -2,7 +2,7 @@
 import { ElButton, ElInput } from 'element-plus'
 import { computed, reactive, watch } from 'vue'
 import DateField from './DateField.vue'
-import { calculateTravelPolicy, travelPolicyAt, type ScopeCode, type TravelPolicy } from './travel-policy'
+import { calculateTravelPolicy, collectTravelAuditReminders, travelPolicyAt, type ScopeCode, type TravelPolicy } from './travel-policy'
 
 // The travel registration form, shared by the school staff page and the public QR page.
 // The public and staff forms use the county policy effective on the travel date.
@@ -11,7 +11,7 @@ export interface TravelPayload {
   lines: Record<string, string | number>[]
 }
 
-const props = defineProps<{ busy: boolean; submitLabel: string; initial?: Partial<TravelPayload>; defaultTransport?: string; policies: readonly TravelPolicy[] }>()
+const props = defineProps<{ busy: boolean; submitLabel: string; initial?: Partial<TravelPayload>; defaultTransport?: string; policies: readonly TravelPolicy[]; auditMode?: boolean }>()
 const emit = defineEmits<{ submit: [payload: TravelPayload]; cancel: [] }>()
 
 const feeFields = [
@@ -95,6 +95,52 @@ function onNightsInput(index: number) {
   if (touched[index]) touched[index].hotel_nights = true
 }
 
+function applyTrainingTransit(index: number) {
+  const line = form.lines[index]
+  const flags = touched[index]
+  if (!line || !flags) return
+  const result = policyOf(index)
+  if (result.scope.code === 'UNKNOWN') return
+  const transitDays = Math.min(result.days, 2)
+  flags.meal_allowance = true
+  flags.city_transport_fee = true
+  line.meal_allowance = fmtMoney(result.mealDaily * transitDays * result.travelerCount)
+  line.city_transport_fee = fmtMoney(result.cityTransportDaily * transitDays * result.travelerCount)
+}
+
+function clearMeal(index: number) {
+  const line = form.lines[index]
+  const flags = touched[index]
+  if (!line || !flags) return
+  flags.meal_allowance = true
+  line.meal_allowance = '0.00'
+}
+
+function clearCityTransport(index: number) {
+  const line = form.lines[index]
+  const flags = touched[index]
+  if (!line || !flags) return
+  flags.city_transport_fee = true
+  line.city_transport_fee = '0.00'
+}
+
+function lineReminders(index: number): string[] {
+  if (!props.auditMode) return []
+  const line = form.lines[index]
+  if (!line) return []
+  return collectTravelAuditReminders({
+    travelDate: line.travel_date || today,
+    today,
+    transport: form.transport,
+    purpose: line.purpose,
+    days: Number(line.days) || 0,
+    hotelFee: money(line.hotel_fee),
+    transportFee: money(line.transport_fee),
+    mealAllowance: money(line.meal_allowance),
+    result: policyOf(index),
+  })
+}
+
 function addLine() {
   form.lines.push(blankLine())
   touched.push(makeTouched())
@@ -174,13 +220,25 @@ function submit() {
       <div v-for="[key, label] in feeFields" :key="key" class="ui-field"><label :for="'tl-' + key + '-' + index">{{ label }}（元）</label>
         <ElInput :id="'tl-' + key + '-' + index" v-model="line[key]" type="number" min="0" step="0.01" :disabled="busy" @input="onFeeInput(index, key)" /></div>
       <p v-if="lineWarnings(index).length" class="line-warn" role="alert">{{ lineWarnings(index).join('；') }}</p>
+      <div v-if="auditMode && lineReminders(index).length" class="line-remind" role="note">
+        <strong>审核提醒：</strong>
+        <ul>
+          <li v-for="(tip, tipIdx) in lineReminders(index)" :key="tipIdx">{{ tip }}</li>
+        </ul>
+      </div>
       <div class="line-actions">
         <ElButton size="small" :disabled="busy || policyOf(index).scope.code === 'UNKNOWN'" @click="applyAutoLine(index, true)">按标准重填补助</ElButton>
+        <template v-if="auditMode">
+          <ElButton size="small" plain :disabled="busy || policyOf(index).scope.code === 'UNKNOWN'" @click="applyTrainingTransit(index)">培训包食宿（仅算在途）</ElButton>
+          <ElButton size="small" plain :disabled="busy" @click="clearMeal(index)">公务接待（伙食清零）</ElButton>
+          <ElButton size="small" plain :disabled="busy" @click="clearCityTransport(index)">单位派车（交通清零）</ElButton>
+        </template>
         <ElButton v-if="form.lines.length > 1" size="small" :disabled="busy" @click="removeLine(index)">删除这一条</ElButton>
       </div>
     </fieldset>
     <ElButton :disabled="busy || form.lines.length >= 50" @click="addLine">增加一条明细</ElButton>
     <div class="ui-field"><label for="tf-remark">备注</label><ElInput id="tf-remark" v-model="form.remark" type="textarea" :rows="2" maxlength="500" :disabled="busy" /></div>
+    <p v-if="auditMode" class="audit-checklist"><strong>必齐附件核对：</strong>① 通知/文件　② 事前已审批《出差审批表》　③《差旅费报销单》　④ 交通/住宿原始票据　⑤ 付款结算凭证（纯定额包干无消费票据的留存转账回单）。</p>
     <p class="travel-total">合计 {{ days }} 天，{{ total }} 元（伙食补助与市内交通费按地点、天数与人数自动填入，可手改或改为 0）</p>
     <p v-if="allWarnings.length" class="line-warn" role="alert">存在超标费用（共 {{ allWarnings.length }} 项），请修改至标准以内后再提交。</p>
     <div class="travel-actions">
@@ -194,6 +252,9 @@ function submit() {
 .travel-form { display: grid; gap: 0.75rem; max-width: 46rem; }
 .travel-line { display: grid; grid-template-columns: repeat(auto-fit, minmax(13rem, 1fr)); gap: 0.5rem 0.75rem; padding: 0.75rem; border: 1px solid var(--ui-border-strong); border-radius: var(--ui-control-radius); }
 .line-warn { grid-column: 1 / -1; margin: 0; padding: 0.45rem 0.65rem; border-radius: 6px; background: #fef2f2; border: 1px solid #fecaca; color: #b91c1c; font-size: 0.875rem; }
+.line-remind { grid-column: 1 / -1; margin: 0; padding: 0.45rem 0.65rem; border-radius: 6px; background: #fffbeb; border: 1px solid #fde68a; color: #92400e; font-size: 0.85rem; }
+.line-remind ul { margin: 0.25rem 0 0; padding-left: 1.15rem; display: grid; gap: 0.15rem; }
+.audit-checklist { margin: 0; padding: 0.5rem 0.7rem; border-radius: 6px; background: #f8fafc; border: 1px solid #e2e8f0; color: #334155; font-size: 0.84rem; line-height: 1.5; }
 .line-actions { grid-column: 1 / -1; display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .travel-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; }
 .travel-actions .el-button, .line-actions .el-button { margin-left: 0; justify-self: start; }
